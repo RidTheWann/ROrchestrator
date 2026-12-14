@@ -1,6 +1,7 @@
 package repl
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
@@ -321,5 +323,40 @@ func TestREPLSlashCommandsAndSessionContinuity(t *testing.T) {
 	}
 	if strings.Contains(thirdArgs, "--resume") || strings.Contains(thirdArgs, "claude-sess") {
 		t.Errorf("antigravity invocation must never receive claude session ID: %v", runs[2].Args)
+	}
+}
+
+func TestReadEscapeSeqNonBlocking(t *testing.T) {
+	// 1. Multi-byte CSI / SS3 sequences buffered in reader parse immediately.
+	r := bufio.NewReader(strings.NewReader("[A[200~OH"))
+	if got := readEscapeSeq(r, nil); got != "[A" {
+		t.Fatalf("got %q, want [A", got)
+	}
+	if got := readEscapeSeq(r, nil); got != "[200~" {
+		t.Fatalf("got %q, want [200~", got)
+	}
+	if got := readEscapeSeq(r, nil); got != "OH" {
+		t.Fatalf("got %q, want OH", got)
+	}
+
+	// 2. Standalone ESC on an open pipe returns "" within timeout without blocking.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+
+	start := time.Now()
+	got := readEscapeSeq(bufio.NewReader(pr), pr)
+	elapsed := time.Since(start)
+	if got != "" {
+		t.Fatalf("standalone ESC got %q, want empty", got)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("standalone ESC blocked too long: %v", elapsed)
 	}
 }

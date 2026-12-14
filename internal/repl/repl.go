@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
@@ -16,6 +17,10 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
 	"github.com/RidTheWann/ROrchestrator/internal/version"
 )
+
+// startupDetectTimeout bounds how long interactive startup waits for native
+// provider CLI detection/auth probes before showing the banner anyway.
+const startupDetectTimeout = 8 * time.Second
 
 // Options configure an interactive REPL session.
 type Options struct {
@@ -115,7 +120,27 @@ func New(ctx context.Context, opts Options) *REPL {
 // Run displays the startup screen and enters the interactive prompt loop until
 // the user runs /exit, /quit, sends Ctrl+D (EOF), or ctx is canceled.
 func (r *REPL) Run(ctx context.Context) error {
-	r.refreshProviders(ctx)
+	restoreVT := r.editor.EnableVT()
+	defer restoreVT()
+
+	showLoading := !r.opts.Quiet && r.editor.Interactive()
+	if showLoading {
+		_, _ = io.WriteString(r.opts.Stdout, r.out.Dim("Detecting providers..."))
+	}
+	startupCtx, stopSig := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	detectCtx, cancelDetect := context.WithTimeout(startupCtx, startupDetectTimeout)
+	r.refreshProviders(detectCtx)
+	startupInterrupted := startupCtx.Err() != nil && ctx.Err() == nil
+	cancelDetect()
+	stopSig()
+	if showLoading {
+		_, _ = io.WriteString(r.opts.Stdout, "\r\x1b[2K")
+	}
+	if startupInterrupted {
+		// User pressed Ctrl+C during provider startup detection.
+		r.out.Println("Cancelled.")
+		return nil
+	}
 
 	cachePol := orchestrator.CachePolicy(r.cfg)
 	cacheEntries := 0

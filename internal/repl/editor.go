@@ -7,11 +7,16 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/term"
 )
+
+// escapeSeqTimeout is how long the editor waits after a lone ESC (0x1b) byte
+// for trailing CSI/SS3 sequence bytes before treating it as a standalone Esc.
+const escapeSeqTimeout = 35 * time.Millisecond
 
 // ErrInterrupted is returned when the user presses Ctrl+C while editing input.
 var ErrInterrupted = errors.New("input interrupted")
@@ -25,6 +30,7 @@ type Editor struct {
 	outFile     *os.File
 	interactive bool
 	scanner     *bufio.Reader
+	ttyReader   *bufio.Reader
 	history     *History
 	completer   func(prefix string) []string
 }
@@ -44,10 +50,21 @@ func NewEditor(in io.Reader, out io.Writer, hist *History, completer func(string
 		e.outFile = f
 	}
 	e.interactive = detectInteractive(e.inFile, e.outFile)
-	if !e.interactive {
+	if e.interactive {
+		e.ttyReader = bufio.NewReader(e.inFile)
+	} else {
 		e.scanner = bufio.NewReader(in)
 	}
 	return e
+}
+
+// EnableVT enables ANSI/VT output processing on Windows console hosts (no-op on
+// Unix) and returns a restore callback.
+func (e *Editor) EnableVT() func() {
+	if !e.interactive {
+		return func() {}
+	}
+	return enableVTOutput(e.outFile)
 }
 
 func detectInteractive(inFile, outFile *os.File) bool {
@@ -218,6 +235,9 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 	}
 	defer func() { _ = term.Restore(fd, oldState) }()
 
+	restoreVT := enableVTOutput(e.outFile)
+	defer restoreVT()
+
 	// Enable bracketed paste so multi-line pastes do not auto-submit mid-block.
 	_, _ = io.WriteString(e.out, "\x1b[?2004h")
 	defer func() { _, _ = io.WriteString(e.out, "\x1b[?2004l") }()
@@ -295,7 +315,10 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 
 	redraw()
 
-	reader := bufio.NewReader(e.inFile)
+	if e.ttyReader == nil {
+		e.ttyReader = bufio.NewReader(e.inFile)
+	}
+	reader := e.ttyReader
 	for {
 		b, err := reader.ReadByte()
 		if err != nil {
@@ -306,7 +329,7 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 		// During bracketed paste, accumulate text verbatim (newlines join lines).
 		if inPaste {
 			if b == 0x1b {
-				seq := readEscapeSeq(reader)
+				seq := readEscapeSeq(reader, e.inFile)
 				if seq == "[201~" {
 					inPaste = false
 					redraw()
@@ -455,7 +478,7 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 			}
 
 		case 0x1b: // Escape sequence
-			seq := readEscapeSeq(reader)
+			seq := readEscapeSeq(reader, e.inFile)
 			switch seq {
 			case "[200~": // Bracketed paste start
 				inPaste = true
@@ -530,9 +553,21 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 	}
 }
 
-func readEscapeSeq(r *bufio.Reader) string {
-	b1, err := r.ReadByte()
-	if err != nil {
+func readByteWithTimeout(r *bufio.Reader, inFile *os.File, timeout time.Duration) (byte, bool) {
+	if r.Buffered() > 0 {
+		b, err := r.ReadByte()
+		return b, err == nil
+	}
+	if inFile != nil && !stdinHasPendingInput(inFile, timeout) {
+		return 0, false
+	}
+	b, err := r.ReadByte()
+	return b, err == nil
+}
+
+func readEscapeSeq(r *bufio.Reader, inFile *os.File) string {
+	b1, ok := readByteWithTimeout(r, inFile, escapeSeqTimeout)
+	if !ok {
 		return ""
 	}
 	if b1 == '\r' || b1 == '\n' {
@@ -542,8 +577,8 @@ func readEscapeSeq(r *bufio.Reader) string {
 		var sb strings.Builder
 		sb.WriteByte('[')
 		for i := 0; i < 8; i++ {
-			b, err := r.ReadByte()
-			if err != nil {
+			b, ok := readByteWithTimeout(r, inFile, escapeSeqTimeout)
+			if !ok {
 				break
 			}
 			sb.WriteByte(b)
@@ -554,8 +589,8 @@ func readEscapeSeq(r *bufio.Reader) string {
 		return sb.String()
 	}
 	if b1 == 'O' {
-		b2, err := r.ReadByte()
-		if err != nil {
+		b2, ok := readByteWithTimeout(r, inFile, escapeSeqTimeout)
+		if !ok {
 			return "O"
 		}
 		return "O" + string(b2)
