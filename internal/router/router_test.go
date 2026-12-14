@@ -25,6 +25,9 @@ func TestClassify(t *testing.T) {
 		{"Propose an architecture for plugin providers", TypeArchitecture, Low},
 		{"Update the README installation section", TypeDocs, Low},
 		{"Review the current changes", TypeReview, Low},
+		{"Where is Add implemented?", TypeQuestion, Low},
+		{"Can you add a --verbose flag?", TypeFeature, Low},
+		{"How does the login token refresh work?", TypeQuestion, Low},
 	}
 	for _, c := range cases {
 		got := Classify(c.task, 2)

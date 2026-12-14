@@ -84,7 +84,10 @@ type Decision struct {
 
 var (
 	questionStart = regexp.MustCompile(`(?i)^\s*(what|why|how|where|which|who|when|does|do|is|are|can|could|should|explain|describe|summari[sz]e|tell me|show me|list)\b`)
-	actionWords   = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|fix|change|modify|update|remove|delete|rename|refactor|migrate|replace|introduce|support|convert|upgrade|optimi[sz]e)\b`)
+	// strongQuestion starts are questions even when they mention identifiers
+	// that look like verbs ("Where is Add implemented?").
+	strongQuestion = regexp.MustCompile(`(?i)^\s*(what|why|where|which|who|when|explain|describe|summari[sz]e|how (does|do|is|are|can|did|would)|is there|are there|does|do)\b`)
+	actionWords    = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|fix|change|modify|update|remove|delete|rename|refactor|migrate|replace|introduce|support|convert|upgrade|optimi[sz]e)\b`)
 )
 
 var typeKeywords = []struct {
@@ -110,7 +113,8 @@ var bigWords = []string{"entire", "whole codebase", "all files", "across the", "
 func Classify(task string, candidateFiles int) Classification {
 	l := strings.ToLower(task)
 	c := Classification{Type: TypeFeature}
-	isQuestion := (questionStart.MatchString(task) || strings.HasSuffix(strings.TrimSpace(task), "?")) && !actionWords.MatchString(task)
+	isQuestion := strongQuestion.MatchString(task) ||
+		(questionStart.MatchString(task) || strings.HasSuffix(strings.TrimSpace(task), "?")) && !actionWords.MatchString(task)
 	if isQuestion {
 		c.Type = TypeQuestion
 		c.Signals = append(c.Signals, "phrased as a question without change verbs")

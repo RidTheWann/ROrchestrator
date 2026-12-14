@@ -1,0 +1,103 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/RidTheWann/ROrchestrator/internal/router"
+	"github.com/RidTheWann/ROrchestrator/internal/session"
+	"github.com/RidTheWann/ROrchestrator/internal/store"
+)
+
+// ReviewOptions configure `rorch review`.
+type ReviewOptions struct {
+	Agent     string
+	CrossMode bool   // pick a provider different from the last implementer
+	Base      string // diff base (default HEAD)
+	Paths     []string
+}
+
+// Review reviews current project changes read-only.
+func (e *Engine) Review(ctx context.Context, opts ReviewOptions) (*RunReport, error) {
+	start := time.Now()
+	rep := &RunReport{RunID: store.NewID("run"), Task: "review current changes", WorkDir: e.Root}
+	defer func() { rep.Duration = time.Since(start) }()
+	if e.Git == nil {
+		return rep, errors.New("review requires a git repository")
+	}
+	statuses := e.DetectProviders(ctx, true)
+	var usable []string
+	for _, s := range statuses {
+		if s.Availability().Usable() {
+			usable = append(usable, s.Name)
+		}
+	}
+	if len(usable) == 0 {
+		return rep, fmt.Errorf("%w: no installed and authenticated provider (run `rorch doctor`)", router.ErrNoProvider)
+	}
+	reviewer := ""
+	switch {
+	case opts.Agent != "":
+		for _, u := range usable {
+			if u == opts.Agent {
+				reviewer = u
+			}
+		}
+		if reviewer == "" {
+			return rep, fmt.Errorf("%w: %s is not usable", router.ErrNoProvider, opts.Agent)
+		}
+	case opts.CrossMode:
+		last := e.lastImplementer()
+		for _, u := range usable {
+			if u != last {
+				reviewer = u
+				break
+			}
+		}
+		if reviewer == "" {
+			return rep, fmt.Errorf("cross-agent review needs a provider other than %s, but none is usable", last)
+		}
+		if last != "" {
+			e.Out.Info(fmt.Sprintf("last changes were made with %s; reviewing with %s", last, reviewer))
+		}
+	default:
+		reviewer = usable[0]
+	}
+	rep.Decision = router.Decision{Classification: router.Classification{Type: router.TypeReview, Complexity: router.Medium, Risk: router.Low},
+		Role: "review", Permission: "read-only", Primary: reviewer, BudgetTokens: e.Cfg.Context.BudgetTokens}
+	rep.LogDir = e.RunLogDir(rep.RunID)
+	e.Out.Stage("Review", "read-only review by "+reviewer)
+	text, err := e.review(ctx, rep, reviewer, "Review the current uncommitted changes in this repository for bugs, security problems, missing tests and maintainability issues.",
+		opts.Paths, opts.Base, e.Root, e.Git, e.Cfg.Context.BudgetTokens)
+	rep.ReviewProvider = reviewer
+	if err != nil {
+		rep.Status = StatusProviderError
+		return rep, err
+	}
+	rep.ReviewText, rep.Result, rep.Status = text, text, StatusSuccess
+	return rep, nil
+}
+
+// lastImplementer returns the provider of the most recent implementing turn.
+func (e *Engine) lastImplementer() string {
+	all, err := session.Open(e.Root).List()
+	if err != nil {
+		return ""
+	}
+	for _, s := range all {
+		for i := len(s.Turns) - 1; i >= 0; i-- {
+			if s.Turns[i].Role == "implement" || s.Turns[i].Role == "fix" {
+				return s.Provider
+			}
+		}
+	}
+	return ""
+}
+
+func (e *Engine) fingerprint() string { return session.Fingerprint(e.Root, e.Remote) }
+
+func newSession(providerName, root, fp, branch, workDir string) *session.Session {
+	return session.New(providerName, root, fp, branch, workDir)
+}

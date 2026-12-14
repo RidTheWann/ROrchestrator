@@ -169,8 +169,13 @@ func counterNext() int {
 	return n
 }
 
+// writeEdit writes content to FAKE_WRITE, rewriting the leading
+// "package main" clause to match the target directory so edits compile.
 func writeEdit(content string) {
 	if w := os.Getenv("FAKE_WRITE"); w != "" {
+		if dir := filepath.Base(filepath.Dir(w)); dir != "." && strings.HasPrefix(content, "package main") {
+			content = "package " + dir + strings.TrimPrefix(content, "package main")
+		}
 		os.MkdirAll(filepath.Dir(w), 0o755)
 		os.WriteFile(w, []byte(content), 0o644)
 	}
@@ -285,7 +290,7 @@ func fakeAgy(args []string) int {
 	emit(map[string]any{"event": "step_update", "step_update": map[string]any{"conversation_id": cid, "step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "view_file"}})
 	emit(map[string]any{"event": "step_update", "step_update": map[string]any{"conversation_id": cid, "step_index": 2, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "Reviewed "}})
 	emit(map[string]any{"event": "step_update", "step_update": map[string]any{"conversation_id": cid, "step_index": 2, "state": "DONE", "step_type": "agent_response", "text_delta": "the code.\n"}})
-	if scenario == "edit" {
+	if scenario == "edit" && argAfter(args, "--mode") != "plan" {
 		writeEdit("package main\n\nfunc AgyAdded() int { return 2 }\n")
 	}
 	fmt.Fprintln(os.Stderr, "Notice: permission denied for tool run_command (requires approval)")
