@@ -91,10 +91,20 @@ say "Detected platform: ${OS}/${ARCH}"
 if [ -z "$VERSION" ]; then
     say "Fetching latest stable release from github.com/${REPO}"
     API_URL="https://api.github.com/repos/${REPO}/releases/latest"
-    if ! RELEASE_JSON="$(fetch_text "$API_URL" 2>/dev/null)"; then
-        err "no stable GitHub release found for ${REPO} (${API_URL}). A stable release tag (e.g. v0.3.0) must be published on GitHub before this installer can download prebuilt binaries. To build from source instead: git clone https://github.com/${REPO}.git && go build -o RO ./cmd/RO"
+    TAG=""
+    if RELEASE_JSON="$(fetch_text "$API_URL" 2>/dev/null)"; then
+        TAG="$(printf '%s\n' "$RELEASE_JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
     fi
-    TAG="$(printf '%s\n' "$RELEASE_JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    # Fall back to GitHub's web redirect (no API rate limit) if api.github.com returned 403/429.
+    if [ -z "$TAG" ] && need_cmd curl; then
+        FINAL_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+        case "$FINAL_URL" in
+            */releases/tag/*) TAG="${FINAL_URL##*/releases/tag/}" ;;
+        esac
+    fi
+    if [ -z "$TAG" ]; then
+        err "no stable GitHub release found for ${REPO} (${API_URL}). A stable release tag (e.g. v0.4.0) must be published on GitHub before this installer can download prebuilt binaries. To build from source instead: git clone https://github.com/${REPO}.git && go build -o RO ./cmd/RO"
+    fi
 else
     case "$VERSION" in
         v*) TAG="$VERSION" ;;

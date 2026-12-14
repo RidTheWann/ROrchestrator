@@ -322,3 +322,24 @@ func (g *Git) RemoveWorktree(ctx context.Context, dir string) error {
 	_, err := g.Run(ctx, "worktree", "remove", dir)
 	return err
 }
+
+// ForceRemoveWorktree forcibly removes an ephemeral arena worktree created by
+// ROrchestrator and prunes stale worktree metadata.
+func (g *Git) ForceRemoveWorktree(ctx context.Context, dir string) error {
+	_, err := g.Run(ctx, "worktree", "remove", "--force", dir)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		_, _ = g.Run(ctx, "worktree", "prune")
+	}
+	return nil
+}
+
+// DeleteBranch removes an ephemeral local branch created for an arena run
+// (only branches prefixed with "rorch/" are permitted).
+func (g *Git) DeleteBranch(ctx context.Context, branch string) error {
+	if !strings.HasPrefix(branch, "rorch/") {
+		return fmt.Errorf("refusing to delete non-ephemeral branch %q", branch)
+	}
+	_, err := g.Run(ctx, "branch", "-D", branch)
+	return err
+}

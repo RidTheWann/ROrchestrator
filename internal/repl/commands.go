@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
+	"github.com/RidTheWann/ROrchestrator/internal/checkpoint"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/metrics"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/retrieval"
+	"github.com/RidTheWann/ROrchestrator/internal/rules"
 	"github.com/RidTheWann/ROrchestrator/internal/session"
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
 )
@@ -28,9 +30,16 @@ var slashCommands = []struct {
 }{
 	{"/help", "Show available interactive commands and shortcuts"},
 	{"/status", "Show provider, project, cache, and active session status"},
+	{"/compete", "Dual-Agent Arena: run Claude Code vs Antigravity in parallel worktrees"},
+	{"/apply", "Apply an Arena competitor's changes (/apply best|claude|antigravity)"},
+	{"/plan", "Draft a read-only plan (/plan [--critique] <task>)"},
+	{"/execute", "Execute the approved /plan from this session (alias: /approve)"},
 	{"/diff", "Show uncommitted git changes (/diff [path...])"},
 	{"/review", "Run read-only code review (/review [--cross] [path...])"},
 	{"/undo", "Revert file changes made by the most recent agent turn"},
+	{"/checkpoint", "Save or list named workspace checkpoints (/checkpoint [name|list|restore <id>])"},
+	{"/restore", "Restore a named workspace checkpoint (/restore <id|name>)"},
+	{"/rules", "Show unified project rules loaded for both providers (RO.md/AGENTS.md/CLAUDE.md)"},
 	{"/context", "Inspect project index or explain retrieval (/context [query])"},
 	{"/provider", "Show providers, or switch routing (/provider auto|claude|antigravity)"},
 	{"/session", "Show active session, or manage sessions (/session new|list|resume <id>)"},
@@ -51,7 +60,11 @@ var slashCommands = []struct {
 func SlashCommandCompletions(prefix string) []string {
 	candidates := []string{
 		"/help", "/exit", "/quit", "/clear", "/status",
-		"/diff", "/review", "/review --cross", "/undo", "/context",
+		"/compete ", "/arena ", "/apply best", "/apply claude", "/apply antigravity",
+		"/plan ", "/plan --critique ", "/execute", "/approve",
+		"/diff", "/review", "/review --cross", "/undo",
+		"/checkpoint", "/checkpoint list", "/checkpoint restore ", "/restore ",
+		"/rules", "/context",
 		"/provider", "/provider auto", "/provider claude", "/provider antigravity",
 		"/session", "/session new", "/session list", "/session resume ",
 		"/new", "/stats", "/stats cache", "/doctor", "/config",
@@ -87,12 +100,26 @@ func (r *REPL) handleSlashCommand(ctx context.Context, raw string) (exit bool) {
 		r.renderer.ClearScreen()
 	case "/status":
 		r.cmdStatus(ctx)
+	case "/compete", "/arena":
+		r.cmdCompete(ctx, args)
+	case "/apply":
+		r.cmdApply(ctx, args)
+	case "/plan":
+		r.cmdPlan(ctx, args)
+	case "/execute", "/approve":
+		r.cmdExecutePlan(ctx)
 	case "/diff":
 		r.cmdDiff(ctx, args)
 	case "/review":
 		r.cmdReview(ctx, args)
 	case "/undo":
 		r.cmdUndo(ctx)
+	case "/checkpoint", "/checkpoints":
+		r.cmdCheckpoint(ctx, args)
+	case "/restore":
+		r.cmdCheckpoint(ctx, append([]string{"restore"}, args...))
+	case "/rules":
+		r.cmdRules()
 	case "/context":
 		r.cmdContext(ctx, args)
 	case "/provider":
@@ -695,6 +722,306 @@ func (r *REPL) cmdUpdate(ctx context.Context) {
 	if err := r.opts.UpdateCheckFunc(ctx); err != nil {
 		r.out.Error(err.Error())
 	}
+	r.out.Println()
+}
+
+func (r *REPL) cmdCompete(parentCtx context.Context, args []string) {
+	task := strings.TrimSpace(strings.Join(args, " "))
+	if task == "" {
+		r.out.Error("usage: /compete <task description>")
+		return
+	}
+	// Clean up any previous un-applied arena worktrees before starting a new arena.
+	if r.lastArena != nil {
+		r.engine.CleanupCompete(context.Background(), r.lastArena)
+		r.lastArena = nil
+	}
+
+	arenaCtx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	stopSig := make(chan struct{})
+	go func() {
+		select {
+		case <-sigCh:
+			cancel()
+		case <-stopSig:
+		case <-arenaCtx.Done():
+		}
+	}()
+	defer func() {
+		signal.Stop(sigCh)
+		close(stopSig)
+	}()
+
+	r.engine.Out = NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	rep, err := r.engine.Compete(arenaCtx, orchestrator.CompeteOptions{
+		Task:           task,
+		KeepWorktrees:  true,
+		ModelOverrides: cloneStringMap(r.modelOverrides),
+	})
+	if err != nil {
+		if rep != nil {
+			r.engine.CleanupCompete(context.Background(), rep)
+		}
+		if errors.Is(arenaCtx.Err(), context.Canceled) {
+			r.out.Warn("Arena canceled.")
+		} else {
+			r.out.Error(err.Error())
+		}
+		r.out.Println()
+		return
+	}
+
+	r.lastArena = rep
+	r.out.Println()
+	r.out.Section(fmt.Sprintf("Dual-Agent Arena Scorecard (%s)", rep.Duration.Round(100*time.Millisecond)))
+	rows := [][]string{{"PROVIDER", "STATUS", "SCORE", "CHECKS", "FILES", "DIFF", "DURATION"}}
+	for _, c := range rep.Candidates {
+		checks := "—"
+		if c.Verification != nil {
+			checks = fmt.Sprintf("%d/%d ok", c.Verification.Ran-c.Verification.Failed, c.Verification.Ran)
+		}
+		label := c.Provider
+		if c.Provider == rep.Winner {
+			label = r.out.Green("★ " + c.Provider)
+		}
+		rows = append(rows, []string{
+			label,
+			c.Status,
+			fmt.Sprintf("%d", c.Score),
+			checks,
+			fmt.Sprintf("%d", len(c.ChangedFiles)),
+			fmt.Sprintf("%d lines", c.DiffLines),
+			c.Duration.Round(100 * time.Millisecond).String(),
+		})
+	}
+	r.out.Rows(rows)
+	r.out.Println()
+	if rep.Winner != "" {
+		r.out.Println(r.out.Bold("Winner: ") + r.out.Green(rep.Winner) + " — " + rep.WinnerReason)
+		r.out.Println(r.out.Dim("Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/apply antigravity`."))
+	} else {
+		r.out.Warn("No competitor produced changes to apply.")
+		r.engine.CleanupCompete(context.Background(), rep)
+		r.lastArena = nil
+	}
+	r.out.Println()
+}
+
+func (r *REPL) cmdApply(ctx context.Context, args []string) {
+	if r.lastArena == nil {
+		r.out.Println("No pending Arena result to apply. Run `/compete <task>` first.")
+		return
+	}
+	choice := "best"
+	if len(args) > 0 {
+		choice = strings.ToLower(strings.TrimSpace(args[0]))
+	}
+	if choice == "best" {
+		choice = r.lastArena.Winner
+	}
+	var chosen *orchestrator.CompeteCandidate
+	for i := range r.lastArena.Candidates {
+		if r.lastArena.Candidates[i].Provider == choice {
+			chosen = &r.lastArena.Candidates[i]
+			break
+		}
+	}
+	if chosen == nil {
+		r.out.Error(fmt.Sprintf("unknown candidate %q — choose `best`, `claude`, or `antigravity`", choice))
+		return
+	}
+
+	preTurn := capturePreTurn(ctx, r.engine.Git)
+	if err := r.engine.ApplyCompeteCandidate(ctx, *chosen); err != nil {
+		r.out.Error("apply failed: " + err.Error())
+		return
+	}
+	if u := buildTurnUndo(context.Background(), r.engine.Git, preTurn, r.lastArena.Task, chosen.ChangedFiles); u != nil {
+		r.lastUndo = u
+	}
+	r.engine.CleanupCompete(context.Background(), r.lastArena)
+	r.lastArena = nil
+
+	r.out.Println(r.out.Green(fmt.Sprintf("Applied %s Arena solution (%d file(s)): %s",
+		chosen.Provider, len(chosen.ChangedFiles), strings.Join(chosen.ChangedFiles, ", "))))
+	r.out.Println(r.out.Dim("  Next: /diff · /review --cross · /undo"))
+	r.out.Println()
+}
+
+func (r *REPL) cmdPlan(parentCtx context.Context, args []string) {
+	critique := false
+	var taskParts []string
+	for _, a := range args {
+		if a == "--critique" || a == "-c" {
+			critique = true
+			continue
+		}
+		taskParts = append(taskParts, a)
+	}
+	task := strings.TrimSpace(strings.Join(taskParts, " "))
+	if task == "" {
+		r.out.Error("usage: /plan [--critique] <task description>")
+		return
+	}
+
+	planCtx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	stopSig := make(chan struct{})
+	go func() {
+		select {
+		case <-sigCh:
+			cancel()
+		case <-stopSig:
+		case <-planCtx.Done():
+		}
+	}()
+	defer func() {
+		signal.Stop(sigCh)
+		close(stopSig)
+	}()
+
+	opts := orchestrator.PlanOptions{
+		Task:           task,
+		Critique:       critique,
+		ModelOverrides: cloneStringMap(r.modelOverrides),
+	}
+	if r.providerMode == "claude" || r.providerMode == "antigravity" {
+		opts.Agent = r.providerMode
+	}
+
+	r.engine.Out = NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	rep, err := r.engine.Plan(planCtx, opts)
+	if err != nil {
+		if errors.Is(planCtx.Err(), context.Canceled) {
+			r.out.Warn("Planning canceled.")
+		} else {
+			r.out.Error(err.Error())
+		}
+		r.out.Println()
+		return
+	}
+	r.pendingPlan = rep
+	r.out.Println()
+	r.out.Section(fmt.Sprintf("Plan ready (%s, read-only, %s)", rep.Planner, rep.Duration.Round(100*time.Millisecond)))
+	if rep.Critic != "" {
+		r.out.Println(r.out.Dim("  Independently critiqued by " + rep.Critic + "."))
+	}
+	r.out.Println(r.out.Dim("  Run `/execute` (or `/approve`) to implement this plan, or refine with another `/plan`."))
+	r.out.Println()
+}
+
+func (r *REPL) cmdExecutePlan(ctx context.Context) {
+	if r.pendingPlan == nil {
+		r.out.Println("No pending plan. Run `/plan [--critique] <task>` first.")
+		return
+	}
+	prompt := r.pendingPlan.CombinedPrompt
+	r.pendingPlan = nil
+	r.executeTask(ctx, prompt)
+}
+
+func (r *REPL) cmdCheckpoint(ctx context.Context, args []string) {
+	st := checkpoint.Open(r.root)
+	if len(args) > 0 && (strings.EqualFold(args[0], "list") || strings.EqualFold(args[0], "ls")) {
+		list, err := st.List()
+		if err != nil {
+			r.out.Error("list checkpoints: " + err.Error())
+			return
+		}
+		if len(list) == 0 {
+			r.out.Println("No checkpoints saved. Run `/checkpoint [name]` to capture the current workspace state.")
+			return
+		}
+		r.out.Section("Workspace checkpoints")
+		rows := [][]string{{"ID", "NAME", "FILES", "CREATED"}}
+		for _, cp := range list {
+			name := cp.Name
+			if name == "" {
+				name = "—"
+			}
+			rows = append(rows, []string{
+				cp.ID,
+				name,
+				fmt.Sprintf("%d", len(cp.Files)),
+				cp.CreatedAt.Local().Format("2006-01-02 15:04"),
+			})
+		}
+		r.out.Rows(rows)
+		r.out.Println(r.out.Dim("  Restore any checkpoint with `/restore <id|name>`."))
+		r.out.Println()
+		return
+	}
+	if len(args) > 0 && strings.EqualFold(args[0], "restore") {
+		if len(args) < 2 {
+			r.out.Error("usage: /restore <checkpoint-id|name>")
+			return
+		}
+		cp, err := st.Find(args[1])
+		if err != nil {
+			r.out.Error(err.Error())
+			return
+		}
+		res, err := st.Restore(ctx, r.engine.Git, cp)
+		if err != nil {
+			r.out.Error("restore failed: " + err.Error())
+			return
+		}
+		r.out.Section("Restored checkpoint " + cp.ID)
+		if len(res.Restored) > 0 {
+			r.out.Println("  " + r.out.Green("Restored: ") + strings.Join(res.Restored, ", "))
+		}
+		if len(res.Removed) > 0 {
+			r.out.Println("  " + r.out.Yellow("Removed:  ") + strings.Join(res.Removed, ", "))
+		}
+		r.out.Println()
+		return
+	}
+	name := strings.TrimSpace(strings.Join(args, " "))
+	if strings.EqualFold(name, "create") || strings.EqualFold(name, "save") {
+		name = ""
+	} else if strings.HasPrefix(strings.ToLower(name), "create ") {
+		name = strings.TrimSpace(name[len("create "):])
+	}
+	cp, err := st.Create(ctx, r.engine.Git, name)
+	if err != nil {
+		r.out.Error("checkpoint failed: " + err.Error())
+		return
+	}
+	label := cp.ID
+	if cp.Name != "" {
+		label += " (" + cp.Name + ")"
+	}
+	r.out.Println(r.out.Green("Saved checkpoint ") + label + fmt.Sprintf(" — %d dirty/untracked file(s). Restore anytime with `/restore %s`.", len(cp.Files), cp.ID))
+}
+
+func (r *REPL) cmdRules() {
+	loaded := rules.Load(r.root)
+	r.out.Section("Unified project rules (shared across Claude Code & Antigravity)")
+	if len(loaded) == 0 {
+		r.out.Println("  No project rule files active.")
+		r.out.Println("  " + r.out.Dim("Add any of: "+strings.Join(rules.CandidateFiles, ", ")))
+		r.out.Println()
+		return
+	}
+	rows := [][]string{{"FILE", "SIZE", "REDACTED", "INJECTION FLAGS"}}
+	for _, f := range loaded {
+		red := "no"
+		if f.Redacted {
+			red = "yes"
+		}
+		rows = append(rows, []string{
+			f.Path,
+			formatBytes(int64(f.Bytes)),
+			red,
+			fmt.Sprintf("%d", len(f.Findings)),
+		})
+	}
+	r.out.Rows(rows)
 	r.out.Println()
 }
 

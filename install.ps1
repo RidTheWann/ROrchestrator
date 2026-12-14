@@ -144,32 +144,65 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
 $arch = Get-WindowsArch
 Write-Step "Detected platform: windows/$arch"
 
+$tag = ""
+$archiveDownloadUrl = ""
+$checksumDownloadUrl = ""
+
 if ([string]::IsNullOrWhiteSpace($Version)) {
     Write-Step "Fetching latest stable release from github.com/$Repo"
-    $release = Invoke-GitHubJson "https://api.github.com/repos/$Repo/releases/latest"
-    $tag = $release.tag_name
+    try {
+        $release = Invoke-GitHubJson "https://api.github.com/repos/$Repo/releases/latest"
+        $tag = $release.tag_name
+    } catch {
+        # Fall back to GitHub's web redirect (not subject to API 60 req/hr IP rate limits).
+        try {
+            $req = [System.Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+            $req.Method = "HEAD"
+            $req.AllowAutoRedirect = $false
+            $req.UserAgent = "ROrchestrator-Installer"
+            $resp = $req.GetResponse()
+            $loc = $resp.Headers["Location"]
+            $resp.Close()
+            if ($loc -and $loc -match '/releases/tag/([^/\s]+)$') {
+                $tag = $Matches[1]
+            }
+        } catch {
+            # Re-throw original API error below if redirect resolution also failed.
+        }
+        if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw
+        }
+    }
 } else {
     $tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
     Write-Step "Fetching release $tag from github.com/$Repo"
-    $release = Invoke-GitHubJson "https://api.github.com/repos/$Repo/releases/tags/$tag"
+    try {
+        $release = Invoke-GitHubJson "https://api.github.com/repos/$Repo/releases/tags/$tag"
+    } catch {
+        # Deterministic GitHub release download URL fallback on API rate limit.
+        $release = $null
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($tag)) {
-    throw "Could not determine release tag from GitHub API response."
+    throw "Could not determine release tag from GitHub response."
 }
 
 $verNoV = $tag.TrimStart('v')
 $archiveName = "ROrchestrator_${verNoV}_windows_${arch}.zip"
 $checksumName = "SHA256SUMS"
 
-$archiveAsset = $release.assets | Where-Object { $_.name -eq $archiveName } | Select-Object -First 1
-$checksumAsset = $release.assets | Where-Object { $_.name -eq $checksumName } | Select-Object -First 1
-
-if (-not $archiveAsset) {
-    throw "Release $tag does not contain expected archive '$archiveName'."
+if ($release -and $release.assets) {
+    $archiveAsset = $release.assets | Where-Object { $_.name -eq $archiveName } | Select-Object -First 1
+    $checksumAsset = $release.assets | Where-Object { $_.name -eq $checksumName } | Select-Object -First 1
+    if ($archiveAsset) { $archiveDownloadUrl = $archiveAsset.browser_download_url }
+    if ($checksumAsset) { $checksumDownloadUrl = $checksumAsset.browser_download_url }
 }
-if (-not $checksumAsset) {
-    throw "Release $tag does not contain '$checksumName'. Refusing to install unverified binaries."
+if ([string]::IsNullOrWhiteSpace($archiveDownloadUrl)) {
+    $archiveDownloadUrl = "https://github.com/$Repo/releases/download/$tag/$archiveName"
+}
+if ([string]::IsNullOrWhiteSpace($checksumDownloadUrl)) {
+    $checksumDownloadUrl = "https://github.com/$Repo/releases/download/$tag/$checksumName"
 }
 
 $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("rorch-install-" + [System.Guid]::NewGuid().ToString("N"))
@@ -181,10 +214,10 @@ try {
     $extractDir = Join-Path $tempDir "extract"
 
     Write-Step "Downloading $archiveName"
-    Invoke-WebRequest -Uri $archiveAsset.browser_download_url -OutFile $archivePath -UseBasicParsing
+    Invoke-WebRequest -Uri $archiveDownloadUrl -OutFile $archivePath -UseBasicParsing
 
     Write-Step "Downloading $checksumName"
-    Invoke-WebRequest -Uri $checksumAsset.browser_download_url -OutFile $checksumPath -UseBasicParsing
+    Invoke-WebRequest -Uri $checksumDownloadUrl -OutFile $checksumPath -UseBasicParsing
 
     Write-Step "Verifying SHA-256 checksum"
     $expectedHash = $null

@@ -445,3 +445,74 @@ func TestREPLDiffReviewContextUndoAndCompletion(t *testing.T) {
 		t.Fatalf("expected 0 matches for @.en secret file, got %v", envMatches)
 	}
 }
+
+func TestREPLArenaPlanRulesAndCheckpoints(t *testing.T) {
+	root, _ := newTestRepo(t, "edit")
+	t.Setenv("FAKE_WRITE", "calc/extra.go")
+
+	if err := os.WriteFile(filepath.Join(root, "RO.md"), []byte("Follow Go conventions.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "RO.md"}, {"commit", "-qm", "add rules"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+
+	cfg := config.Default()
+	cfg.Quality.RunTests = false
+	cfg.Quality.RunLint = false
+	cfg.Quality.RunBuild = false
+	cfg.Review.CrossReview = "off"
+
+	script := strings.Join([]string{
+		"/rules",
+		"/checkpoint clean-start",
+		"/compete Add helper to calc",
+		"/apply best",
+		"/checkpoint list",
+		"/restore clean-start",
+		"/plan --critique Add helper to calc",
+		"/restore clean-start",
+		"/exit",
+	}, "\n") + "\n"
+
+	var stdout, stderr bytes.Buffer
+	r := New(context.Background(), Options{
+		Root:      root,
+		Cfg:       cfg,
+		Stdin:     strings.NewReader(script),
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		ColorMode: "never",
+	})
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("REPL.Run: %v", err)
+	}
+
+	out := stdout.String()
+	for _, want := range []string{
+		"Unified project rules",
+		"RO.md",
+		"Saved checkpoint",
+		"clean-start",
+		"Plan ready",
+		"Independently critiqued by",
+		"Dual-Agent Arena Scorecard",
+		"Winner:",
+		"Applied",
+		"Workspace checkpoints",
+		"Restored checkpoint",
+		"Goodbye.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("REPL output missing %q\n--- output ---\n%s", want, out)
+		}
+	}
+	// Restoring clean-start should have removed calc/extra.go applied from the Arena.
+	if _, err := os.Stat(filepath.Join(root, "calc", "extra.go")); !os.IsNotExist(err) {
+		t.Fatalf("calc/extra.go should have been removed by /restore clean-start, err=%v", err)
+	}
+}

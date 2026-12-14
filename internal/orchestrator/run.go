@@ -21,6 +21,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/quality"
 	"github.com/RidTheWann/ROrchestrator/internal/retrieval"
 	"github.com/RidTheWann/ROrchestrator/internal/router"
+	"github.com/RidTheWann/ROrchestrator/internal/rules"
 	"github.com/RidTheWann/ROrchestrator/internal/security"
 	"github.com/RidTheWann/ROrchestrator/internal/session"
 	"github.com/RidTheWann/ROrchestrator/internal/store"
@@ -419,25 +420,31 @@ func (e *Engine) projectSummary(idx *index.Index) string {
 	return idx.Map.Summary(12)
 }
 
-// memorySectionsFor separates stable project-wide architecture decisions
-// (placed in the deterministic prompt prefix) from dynamic task-relevant notes
+// memorySectionsFor separates stable project-wide architecture decisions and
+// unified instruction files (RO.md, AGENTS.md, CLAUDE.md, .rorch/rules.md —
+// placed in the deterministic prompt prefix) from dynamic task-relevant notes
 // and summaries (placed in the dynamic task section).
 func (e *Engine) memorySectionsFor(task string) (conventions, dynamic []contextpack.MemoryItem) {
+	if loadedRules := rules.Load(e.Root); len(loadedRules) > 0 {
+		conventions = append(conventions, rules.ToConventions(loadedRules)...)
+	}
 	if !e.Cfg.Context.IncludeMemory {
-		return nil, nil
+		return conventions, nil
 	}
 	m, err := memory.Load(e.Root)
 	if err != nil {
-		return nil, nil
+		return conventions, nil
 	}
 	convSeen := map[string]bool{}
+	decisions := 0
 	for _, it := range m.Items {
 		if it.Kind != memory.KindDecision {
 			continue
 		}
 		conventions = append(conventions, contextpack.MemoryItem{ID: it.ID, Text: it.Text, Source: it.Source, Summary: it.Summary})
 		convSeen[it.ID] = true
-		if len(conventions) >= 12 {
+		decisions++
+		if decisions >= 12 {
 			break
 		}
 	}
@@ -774,6 +781,9 @@ func mergeUnique(a, b []string) []string {
 
 // knownFiles maps indexed paths for failure attribution.
 func knownFiles(idx *index.Index) map[string]bool {
+	if idx == nil {
+		return nil
+	}
 	m := make(map[string]bool, len(idx.Files))
 	for p := range idx.Files {
 		m[p] = true

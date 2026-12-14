@@ -27,18 +27,18 @@ Launch `RO` inside any Git repository to type natural-language coding tasks inte
 
 ---
 
-## Why ROrchestrator?
+## Why ROrchestrator? *(Beyond Any Single-Agent CLI)*
 
 | Capability | What it does |
 |---|---|
-| **Interactive Terminal (`RO`)** | Launch `RO` directly in any repo, type natural-language prompts, stream output live, switch providers/models with slash commands, and keep native session continuity per provider. |
-| **Smart Dual-Agent Routing** | Classifies tasks by type, complexity, and risk, routing to the best available signed-in provider—or pin a provider manually with `/provider` or `--agent`. |
-| **Cache Intelligence Engine** | Content-addressed SHA-256 local artifact cache (`.rorch/cache/`) for indexing, symbols, project maps, retrieval, and output filtering—kept strictly separate from provider-managed prompt caching. |
-| **Targeted Context & Stable Prefix** | BM25 + symbol/path + import-graph retrieval within complexity-scaled token budgets, assembled with deterministic stable prefixes and session deduplication. |
-| **Automated Verification Loop** | Runs your repo's own `go`, `npm`/`pnpm`/`yarn`/`bun`, `cargo`, `pytest`, or `make` checks after edits. On failure, resumes the same session with filtered failure output for bounded fix attempts. |
-| **Cross-Agent Review** | `RO review --mode cross-agent` runs a read-only review of uncommitted changes using the *other* provider (automatically triggered on high-risk tasks when available). |
-| **Honest, Transparent Metrics** | Separates **provider-reported** usage, **locally measured** cache/dedup counters, and **local heuristic estimates**—never fabricating unreported provider numbers. |
-| **Secure by Default** | Excludes secret files, redacts credentials, fences repo files against prompt injection, blocks destructive verification commands, and collects **zero telemetry**. |
+| **Dual-Agent Arena (`RO compete`)** | Runs **Claude Code AND Antigravity in parallel** inside isolated Git worktrees, verifies both with your project's own build/lint/test suite, ranks them objectively, and lets you apply the winner with one command (`/apply best`). |
+| **Plan + Cross-Provider Critique (`RO plan --critique`)** | Drafts a read-only architecture plan with one provider, has the **other provider critique it for blind spots**, and executes the approved plan with `/execute`—before a single line of code is edited. |
+| **Unified Project Rules (`RO.md` / `AGENTS.md` / `CLAUDE.md`)** | Automatically discovers project instruction files and injects them into the deterministic stable prompt prefix for **both** Claude Code and Antigravity (secret-redacted & injection-scanned). |
+| **Time-Travel Checkpoints (`/checkpoint`, `/restore`)** | Lightweight named workspace snapshots under `.rorch/checkpoints/` (plus single-turn `/undo`) so you can experiment aggressively and roll back in milliseconds without rewriting Git history. |
+| **Interactive Terminal (`RO`)** | Natural-language prompts, `@file` + `Tab` autocomplete, live streaming, `/diff`, `/review --cross`, provider badges, and separate native session continuity per provider. |
+| **Smart Routing & Auto-Failover** | Classifies tasks by complexity/risk, routes automatically, and fails over cleanly to the backup signed-in provider on rate limits or temporary unavailability (`general.auto_failover = true`). |
+| **Cache Intelligence Engine** | Content-addressed SHA-256 local artifact cache (`.rorch/cache/`) + stable prompt prefixes—kept strictly separate from provider-managed prompt caching with honest 3-category reporting. |
+| **Zero Telemetry & Zero Proxy** | Runs official native CLIs locally with strict secret exclusion, prompt-injection fencing, and static Go binaries (no Node.js runtime, no API proxy, no credential extraction). |
 
 ---
 
@@ -64,11 +64,13 @@ cd your-project
 RO                                     # start interactive terminal mode
 ```
 
-Or run a one-shot task without entering interactive mode:
+Or run one-shot and multi-agent workflows directly:
 
 ```sh
 RO "Fix the off-by-one bug in pagination"
-RO "Explain the retry logic" --dry-run # inspect routing, context, and prompt with zero model calls
+RO compete "Add rate limiting middleware" --apply best   # Claude vs Antigravity head-to-head
+RO plan --critique "Migrate auth to JWT rotation"        # read-only plan + 2nd-provider critique
+RO "Explain the retry logic" --dry-run                   # inspect routing/context with zero model calls
 ```
 
 ---
@@ -82,7 +84,7 @@ Running `RO` (or `rorch interactive`) inside a repository opens the interactive 
 |                   RORCHESTRATOR                    |
 |                AI Coding Assistant                 |
 +----------------------------------------------------+
-| Version      : v0.3.0                              |
+| Version      : v0.5.0                              |
 | Claude Code  : Connected                           |
 | Antigravity  : Connected                           |
 | Cache Engine : Active (42 entries)                 |
@@ -93,18 +95,22 @@ Running `RO` (or `rorch interactive`) inside a repository opens the interactive 
 +----------------------------------------------------+
 Type a coding task, or /help for commands. Ctrl+D or /exit to quit.
 
-/RO > Add refresh token rotation to auth middleware
-[INDEX] updating project index
-[CACHE] reusing valid local artifacts (18 reused, 3 cache hits)
-[ROUTE] selected claude (implement, edit)
-[CONTEXT] retrieving relevant context
-[EXECUTE] claude (implement)
+/RO > /compete Add refresh token rotation to auth middleware
+[ARENA] detecting providers and building shared context
+[COMPETE] running antigravity vs claude in parallel isolated worktrees
 ...
-[VERIFY] running project checks
+Dual-Agent Arena Scorecard (18.4s):
+  PROVIDER       STATUS   SCORE  CHECKS  FILES  DIFF      DURATION
+  ★ claude       success  105    3/3 ok  2      64 lines  14.2s
+  antigravity    success  105    3/3 ok  2      71 lines  18.1s
+
+Winner: claude — claude tied on score (105) and won tie-break (faster / cleaner)
+Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/apply antigravity`.
 ```
 
 ### Key Interactive Features
 
+- **Dual-Agent Arena & Plan+Critique**: Pit Claude Code and Antigravity head-to-head with `/compete <task>` + `/apply best`, or draft & cross-critique plans read-only with `/plan --critique <task>` + `/execute`.
 - **Per-Provider Session Continuity**: Follow-up prompts automatically resume the matching native Claude Code (`--resume`) or Antigravity (`--conversation`) session. Switching providers via `/provider` updates the prompt badge (`/RO (claude) > ` / `/RO (agy) > `) and maintains separate histories per provider.
 - **Automatic Provider Failover**: In `auto` routing mode (`general.auto_failover = true`), if the primary provider hits a rate limit or temporary unavailability before modifying files, ROrchestrator automatically fails over to the backup signed-in provider with a clean session.
 - **Line Editing, `@file` Autocomplete & Multiline Input**:
@@ -121,9 +127,16 @@ Type a coding task, or /help for commands. Ctrl+D or /exit to quit.
 |---|---|
 | `/help` | Show interactive commands and keyboard shortcuts |
 | `/status` | Show project, provider availability/auth, cache status, and active sessions |
+| `/compete <task>` *(alias `/arena`)* | Run Claude Code vs Antigravity in parallel worktrees and score both objectively |
+| `/apply [best\|claude\|antigravity]` | Apply an Arena competitor's verified changes into your working tree |
+| `/plan [--critique] <task>` | Draft a read-only plan (with optional second-provider critique) |
+| `/execute` *(alias `/approve`)* | Execute the approved `/plan` from the current session |
 | `/diff [path...]` | Show colorized uncommitted git changes (secret hunks stripped) |
 | `/review [--cross] [path...]` | Run read-only code review (or cross-agent review) directly inside `RO` |
 | `/undo` | Safely revert only the files modified/created by the most recent agent turn |
+| `/checkpoint [name\|list]` | Capture or list named workspace checkpoints (non-destructive) |
+| `/restore <id\|name>` | Time-travel working tree back to any saved checkpoint |
+| `/rules` | Show unified project rule files (`RO.md`, `AGENTS.md`, `CLAUDE.md`, `.rorch/rules.md`) |
 | `/context [query]` | Show index stats or preview which files are retrieved for a query |
 | `/provider` | List available providers and active routing selection |
 | `/provider auto\|claude\|antigravity` | Switch active routing preference |

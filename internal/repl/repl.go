@@ -55,6 +55,8 @@ type REPL struct {
 	activeSessions map[string]string // provider -> ROrchestrator session ID
 	modelOverrides map[string]string // provider -> model override
 	lastUndo       *turnUndo         // pre-turn backup of the most recent editing task
+	pendingPlan    *orchestrator.PlanReport
+	lastArena      *orchestrator.CompeteReport
 }
 
 // New constructs a ready-to-run interactive REPL instance.
@@ -123,6 +125,12 @@ func New(ctx context.Context, opts Options) *REPL {
 func (r *REPL) Run(ctx context.Context) error {
 	restoreVT := r.editor.EnableVT()
 	defer restoreVT()
+	defer func() {
+		if r.lastArena != nil {
+			r.engine.CleanupCompete(context.Background(), r.lastArena)
+			r.lastArena = nil
+		}
+	}()
 
 	showLoading := !r.opts.Quiet && r.editor.Interactive()
 	if showLoading {

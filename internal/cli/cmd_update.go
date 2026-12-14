@@ -83,7 +83,16 @@ func (a *App) cmdUpdate(ctx context.Context, args []string) error {
 	client := &http.Client{Timeout: 2 * time.Minute}
 	rel, err := fetchRelease(ctx, client, relURL)
 	if err != nil {
-		return err
+		// Fall back to GitHub web redirect when unauthenticated api.github.com
+		// hits its 60 req/hr IP rate limit (only for default GitHub host).
+		if apiBase == defaultGitHubAPIBase {
+			if fallbackRel, ferr := fetchReleaseViaRedirect(ctx, client, repo, *targetVer); ferr == nil {
+				rel, err = fallbackRel, nil
+			}
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if rel.TagName == "" {
 		return fmt.Errorf("release metadata did not contain a tag name")
@@ -128,6 +137,11 @@ func (a *App) cmdUpdate(ctx context.Context, args []string) error {
 		case "SHA256SUMS":
 			checksumURL = asset.BrowserDownloadURL
 		}
+	}
+	if archiveURL == "" && apiBase == defaultGitHubAPIBase && len(rel.Assets) == 0 {
+		baseDL := fmt.Sprintf("https://github.com/%s/releases/download/%s", repo, rel.TagName)
+		archiveURL = baseDL + "/" + archiveName
+		checksumURL = baseDL + "/SHA256SUMS"
 	}
 	if archiveURL == "" {
 		return fmt.Errorf("release %s does not include archive %q for %s/%s", rel.TagName, archiveName, runtime.GOOS, runtime.GOARCH)
@@ -218,6 +232,49 @@ func fetchRelease(ctx context.Context, client *http.Client, url string) (*ghRele
 		return nil, fmt.Errorf("parse release metadata: %w", err)
 	}
 	return &rel, nil
+}
+
+// fetchReleaseViaRedirect resolves the latest release tag via github.com's web
+// redirect (which is not subject to api.github.com's 60 req/hr IP rate limit).
+func fetchReleaseViaRedirect(ctx context.Context, client *http.Client, repo, targetVer string) (*ghRelease, error) {
+	if targetVer != "" {
+		tag := targetVer
+		if !strings.HasPrefix(tag, "v") {
+			tag = "v" + tag
+		}
+		return &ghRelease{
+			TagName: tag,
+			HTMLURL: fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, tag),
+		}, nil
+	}
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, fmt.Sprintf("https://github.com/%s/releases/latest", repo), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "ROrchestrator-Updater")
+	resp, err := noRedirect.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	const marker = "/releases/tag/"
+	idx := strings.Index(loc, marker)
+	if idx < 0 {
+		return nil, fmt.Errorf("could not resolve latest release tag from redirect")
+	}
+	tag := strings.TrimSpace(loc[idx+len(marker):])
+	if tag == "" {
+		return nil, fmt.Errorf("empty release tag in redirect")
+	}
+	return &ghRelease{
+		TagName: tag,
+		HTMLURL: loc,
+	}, nil
 }
 
 func httpDownloadBytes(ctx context.Context, client *http.Client, url string, maxBytes int64) ([]byte, error) {
