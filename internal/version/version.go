@@ -13,7 +13,7 @@ import (
 
 // These variables are set via -ldflags at build time.
 var (
-	Version = "0.1.0-dev"
+	Version = "0.3.0-dev"
 	Commit  = ""
 	Date    = ""
 )
@@ -21,7 +21,10 @@ var (
 // Name is the product name.
 const Name = "ROrchestrator"
 
-// Binary is the executable name.
+// PrimaryBinary is the primary interactive executable name.
+const PrimaryBinary = "RO"
+
+// Binary is the legacy CLI executable name (kept for full compatibility).
 const Binary = "rorch"
 
 // Info returns a human-readable version string.

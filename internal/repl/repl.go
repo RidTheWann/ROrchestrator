@@ -1,0 +1,281 @@
+package repl
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/RidTheWann/ROrchestrator/internal/cache"
+	"github.com/RidTheWann/ROrchestrator/internal/config"
+	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
+	"github.com/RidTheWann/ROrchestrator/internal/ui"
+	"github.com/RidTheWann/ROrchestrator/internal/version"
+)
+
+// startupDetectTimeout bounds how long interactive startup waits for native
+// provider CLI detection/auth probes before showing the banner anyway.
+const startupDetectTimeout = 8 * time.Second
+
+// Options configure an interactive REPL session.
+type Options struct {
+	Root        string
+	Cfg         *config.Config
+	Stdin       io.Reader
+	Stdout      io.Writer
+	Stderr      io.Writer
+	ColorMode   string
+	Quiet       bool
+	Verbose     bool
+	HistoryFile string // optional; empty keeps history strictly in memory
+	DoctorFunc  func(ctx context.Context) error
+	// Engine overrides the default orchestrator.New (used by tests).
+	Engine *orchestrator.Engine
+}
+
+// REPL drives the interactive `RO` terminal loop with per-provider session
+// continuity and full integration with ROrchestrator's execution pipeline.
+type REPL struct {
+	opts           Options
+	root           string
+	cfg            *config.Config
+	out            *ui.Printer
+	engine         *orchestrator.Engine
+	history        *History
+	editor         *Editor
+	renderer       *Renderer
+	providerMode   string // auto | claude | antigravity
+	statuses       []orchestrator.ProviderStatus
+	activeSessions map[string]string // provider -> ROrchestrator session ID
+	modelOverrides map[string]string // provider -> model override
+}
+
+// New constructs a ready-to-run interactive REPL instance.
+func New(ctx context.Context, opts Options) *REPL {
+	if opts.Cfg == nil {
+		opts.Cfg = config.Default()
+	}
+	if opts.Stdin == nil {
+		opts.Stdin = os.Stdin
+	}
+	if opts.Stdout == nil {
+		opts.Stdout = os.Stdout
+	}
+	if opts.Stderr == nil {
+		opts.Stderr = os.Stderr
+	}
+	colorMode := opts.ColorMode
+	if colorMode == "" {
+		colorMode = opts.Cfg.General.Color
+	}
+	if colorMode == "" {
+		colorMode = "auto"
+	}
+	out := ui.New(opts.Stdout, colorMode)
+	out.Quiet, out.Verbose = opts.Quiet, opts.Verbose
+
+	histPath := opts.HistoryFile
+	if histPath == "" && opts.Cfg.REPL.PersistHistory {
+		if d, err := config.UserStateDir(); err == nil {
+			histPath = filepath.Join(d, "history")
+		}
+	}
+	hist := NewHistory(opts.Cfg.REPL.MaxHistory, histPath)
+	editor := NewEditor(opts.Stdin, opts.Stdout, hist, SlashCommandCompletions)
+	renderer := NewRenderer(opts.Stdout, out, editor.Interactive(), editor.Width)
+
+	eng := opts.Engine
+	if eng == nil {
+		eng = orchestrator.New(ctx, opts.Root, opts.Cfg, NewTaskReporter(out, opts.Quiet, opts.Verbose))
+	}
+
+	mode := "auto"
+	switch opts.Cfg.General.RoutingMode {
+	case config.ModeClaude:
+		mode = "claude"
+	case config.ModeAntigravity:
+		mode = "antigravity"
+	}
+
+	return &REPL{
+		opts:           opts,
+		root:           opts.Root,
+		cfg:            opts.Cfg,
+		out:            out,
+		engine:         eng,
+		history:        hist,
+		editor:         editor,
+		renderer:       renderer,
+		providerMode:   mode,
+		activeSessions: map[string]string{},
+		modelOverrides: map[string]string{},
+	}
+}
+
+// Run displays the startup screen and enters the interactive prompt loop until
+// the user runs /exit, /quit, sends Ctrl+D (EOF), or ctx is canceled.
+func (r *REPL) Run(ctx context.Context) error {
+	restoreVT := r.editor.EnableVT()
+	defer restoreVT()
+
+	showLoading := !r.opts.Quiet && r.editor.Interactive()
+	if showLoading {
+		_, _ = io.WriteString(r.opts.Stdout, r.out.Dim("Detecting providers..."))
+	}
+	startupCtx, stopSig := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	detectCtx, cancelDetect := context.WithTimeout(startupCtx, startupDetectTimeout)
+	r.refreshProviders(detectCtx)
+	startupInterrupted := startupCtx.Err() != nil && ctx.Err() == nil
+	cancelDetect()
+	stopSig()
+	if showLoading {
+		_, _ = io.WriteString(r.opts.Stdout, "\r\x1b[2K")
+	}
+	if startupInterrupted {
+		// User pressed Ctrl+C during provider startup detection.
+		r.out.Println("Cancelled.")
+		return nil
+	}
+
+	cachePol := orchestrator.CachePolicy(r.cfg)
+	cacheEntries := 0
+	if cachePol.Enabled {
+		if c, err := cache.Open(r.root, cachePol); err == nil {
+			cacheEntries = c.Stats().CurrentEntries
+		}
+	}
+
+	if !r.opts.Quiet {
+		r.renderer.StartupScreen(StartupInfo{
+			Version:      version.Version,
+			Providers:    r.statuses,
+			CacheEnabled: cachePol.Enabled,
+			CacheEntries: cacheEntries,
+			ProjectRoot:  r.root,
+			ProviderMode: r.providerMode,
+			SessionLabel: "Ready",
+		})
+	}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil
+		}
+		input, err := r.editor.ReadPrompt(r.renderer.Prompt(), r.renderer.ContinuationPrompt())
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if r.editor.Interactive() {
+					r.out.Println("Goodbye.")
+				}
+				return nil
+			}
+			if errors.Is(err, ErrInterrupted) {
+				r.out.Println(r.out.Dim("^C (type /exit or press Ctrl+D to quit)"))
+				continue
+			}
+			return err
+		}
+
+		trimmed := strings.TrimSpace(input)
+		if trimmed == "" {
+			continue
+		}
+		r.history.Add(trimmed)
+
+		// Natural-language prompts never trigger slash commands unless they
+		// explicitly begin with "/".
+		if strings.HasPrefix(trimmed, "/") {
+			if exit := r.handleSlashCommand(ctx, trimmed); exit {
+				return nil
+			}
+			continue
+		}
+
+		r.executeTask(ctx, trimmed)
+	}
+}
+
+func (r *REPL) refreshProviders(ctx context.Context) {
+	r.statuses = r.engine.DetectProviders(ctx, true)
+}
+
+// executeTask runs a natural-language prompt through the existing orchestrator
+// pipeline, preserving per-provider session continuity and isolating Ctrl+C
+// cancellation to the running task so the REPL returns to its prompt cleanly.
+func (r *REPL) executeTask(parentCtx context.Context, task string) {
+	taskCtx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+
+	// Catch Ctrl+C during task execution so we cancel the running agent without
+	// terminating the interactive shell.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	stopSig := make(chan struct{})
+	go func() {
+		select {
+		case <-sigCh:
+			cancel()
+		case <-stopSig:
+		case <-taskCtx.Done():
+		}
+	}()
+	defer func() {
+		signal.Stop(sigCh)
+		close(stopSig)
+	}()
+
+	r.engine.Out = NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+
+	runOpts := orchestrator.RunOptions{
+		Task:             task,
+		ProviderSessions: cloneStringMap(r.activeSessions),
+		ModelOverrides:   cloneStringMap(r.modelOverrides),
+	}
+	if r.providerMode == "claude" || r.providerMode == "antigravity" {
+		runOpts.Agent = r.providerMode
+	}
+
+	rep, err := r.engine.Run(taskCtx, runOpts)
+	if rep != nil && rep.Session != "" && rep.ProviderSession != "" && rep.Decision.Primary != "" {
+		r.activeSessions[rep.Decision.Primary] = rep.Session
+	}
+	if rep != nil {
+		r.renderer.RunSummary(rep)
+	}
+	if err != nil {
+		if errors.Is(taskCtx.Err(), context.Canceled) {
+			r.out.Warn("Task canceled.")
+		} else {
+			r.out.Error(err.Error())
+		}
+		r.out.Println()
+	}
+}
+
+func cloneStringMap(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// ActiveSession returns the tracked ROrchestrator session ID for a provider
+// (exposed for diagnostics and testing).
+func (r *REPL) ActiveSession(providerName string) string {
+	return r.activeSessions[providerName]
+}
+
+// ProviderMode returns the active interactive provider selection ("auto",
+// "claude", or "antigravity").
+func (r *REPL) ProviderMode() string {
+	return r.providerMode
+}

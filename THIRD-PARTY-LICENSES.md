@@ -1,12 +1,14 @@
 # Third-party licenses
 
-ROrchestrator's compiled binary includes exactly one third-party Go module.
-The table matches `go.mod`. It covers every direct and indirect dependency
-linked into the binary.
+ROrchestrator's compiled binaries include a minimal set of Go modules matching
+`go.mod`. The table covers every direct and indirect dependency linked into
+`RO` and `rorch`.
 
 | Module | Version | License | Used for |
 |--------|---------|---------|----------|
 | [github.com/BurntSushi/toml](https://github.com/BurntSushi/toml) | v1.6.0 | MIT | Parsing and writing TOML configuration |
+| [golang.org/x/term](https://pkg.go.dev/golang.org/x/term) | v0.28.0 | BSD-3-Clause | Cross-platform TTY detection, terminal size, and raw-mode line editing |
+| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | v0.29.0 | BSD-3-Clause | Low-level OS terminal/console syscalls (indirect via `golang.org/x/term`) |
 
 Everything else comes from the Go standard library, which is distributed under
 Go's BSD-style license (<https://go.dev/LICENSE>).
@@ -18,7 +20,7 @@ governed by their own licenses and terms of service.
 To check this list against the current module graph:
 
 ```sh
-go list -deps -f '{{with .Module}}{{.Path}} {{.Version}}{{end}}' ./cmd/rorch | sort -u
+go list -deps -f '{{with .Module}}{{.Path}} {{.Version}}{{end}}' ./cmd/RO ./cmd/rorch | sort -u
 ```
 
 ---

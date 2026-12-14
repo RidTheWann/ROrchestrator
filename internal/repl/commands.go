@@ -1,0 +1,552 @@
+package repl
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/RidTheWann/ROrchestrator/internal/cache"
+	"github.com/RidTheWann/ROrchestrator/internal/config"
+	"github.com/RidTheWann/ROrchestrator/internal/metrics"
+	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
+	"github.com/RidTheWann/ROrchestrator/internal/session"
+	"github.com/RidTheWann/ROrchestrator/internal/ui"
+)
+
+// slashCommands lists all supported slash commands for help and Tab completion.
+var slashCommands = []struct {
+	cmd  string
+	desc string
+}{
+	{"/help", "Show available interactive commands and shortcuts"},
+	{"/status", "Show provider, project, cache, and active session status"},
+	{"/provider", "Show providers, or switch routing (/provider auto|claude|antigravity)"},
+	{"/session", "Show active session, or manage sessions (/session new|list|resume <id>)"},
+	{"/new", "Start a fresh conversation session"},
+	{"/model", "Show or select model override (/model <name> | /model default)"},
+	{"/stats", "Show usage statistics (/stats cache for Cache Intelligence)"},
+	{"/doctor", "Run environment, provider CLI, and configuration diagnostics"},
+	{"/config", "Show effective merged configuration"},
+	{"/history", "Show prompt history count, or clear (/history clear)"},
+	{"/clear", "Clear the terminal screen"},
+	{"/exit", "Exit ROrchestrator"},
+	{"/quit", "Alias for /exit"},
+}
+
+// SlashCommandCompletions returns matching slash commands (and subcommands)
+// for Tab completion.
+func SlashCommandCompletions(prefix string) []string {
+	candidates := []string{
+		"/help", "/exit", "/quit", "/clear", "/status",
+		"/provider", "/provider auto", "/provider claude", "/provider antigravity",
+		"/session", "/session new", "/session list", "/session resume ",
+		"/new", "/stats", "/stats cache", "/doctor", "/config",
+		"/model", "/model default", "/history", "/history clear",
+	}
+	lower := strings.ToLower(prefix)
+	var out []string
+	for _, c := range candidates {
+		if strings.HasPrefix(c, lower) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// handleSlashCommand parses and executes a built-in slash command.
+// Returns exit=true when the user requests /exit or /quit.
+func (r *REPL) handleSlashCommand(ctx context.Context, raw string) (exit bool) {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return false
+	}
+	cmd := strings.ToLower(fields[0])
+	args := fields[1:]
+
+	switch cmd {
+	case "/help":
+		r.cmdHelp()
+	case "/exit", "/quit":
+		r.out.Println("Goodbye.")
+		return true
+	case "/clear":
+		r.renderer.ClearScreen()
+	case "/status":
+		r.cmdStatus(ctx)
+	case "/provider":
+		r.cmdProvider(ctx, args)
+	case "/session":
+		r.cmdSession(args)
+	case "/new":
+		r.cmdSessionNew()
+	case "/stats":
+		r.cmdStats(args)
+	case "/doctor":
+		r.cmdDoctor(ctx)
+	case "/config":
+		r.cmdConfig()
+	case "/model":
+		r.cmdModel(args)
+	case "/history":
+		r.cmdHistory(args)
+	default:
+		r.out.Error(fmt.Sprintf("unknown command %q — type /help for available commands", fields[0]))
+		if suggestion := suggestSlashCommand(cmd); suggestion != "" {
+			r.out.Println("  " + r.out.Dim("Did you mean "+suggestion+"?"))
+		}
+	}
+	return false
+}
+
+func suggestSlashCommand(cmd string) string {
+	for _, c := range slashCommands {
+		if strings.HasPrefix(c.cmd, cmd) || (len(cmd) >= 3 && strings.Contains(c.cmd, cmd[1:])) {
+			return c.cmd
+		}
+	}
+	return ""
+}
+
+func (r *REPL) cmdHelp() {
+	r.out.Section("Interactive commands")
+	rows := make([][]string, 0, len(slashCommands))
+	for _, c := range slashCommands {
+		rows = append(rows, []string{r.out.Cyan(c.cmd), c.desc})
+	}
+	r.out.Rows(rows)
+	r.out.Println()
+	r.out.Section("Editing & multiline input")
+	r.out.Rows([][]string{
+		{"Enter", "Submit prompt"},
+		{`\ + Enter`, "Continue onto the next line (or wrap with \"\"\" ... \"\"\")"},
+		{"Alt+Enter / Ctrl+J", "Insert newline in interactive mode"},
+		{"Up / Down", "Navigate prompt history"},
+		{"Tab", "Complete slash commands"},
+		{"Ctrl+C", "Cancel current input line or abort running task"},
+		{"Ctrl+D", "Exit when line is empty"},
+	})
+	r.out.Println()
+}
+
+func (r *REPL) cmdStatus(ctx context.Context) {
+	r.refreshProviders(ctx)
+	r.out.Section("Status")
+	cacheStatus := "Disabled"
+	if pol := orchestrator.CachePolicy(r.cfg); pol.Enabled {
+		if c, err := cache.Open(r.root, pol); err == nil {
+			s := c.Stats()
+			cacheStatus = fmt.Sprintf("Active (%s entries, %s)", ui.Num(int64(s.CurrentEntries)), formatBytes(s.CurrentSizeBytes))
+		} else {
+			cacheStatus = "Active"
+		}
+	}
+	rows := [][]string{
+		{"Project", r.root},
+		{"Provider routing", strings.ToUpper(r.providerMode)},
+		{"Cache engine", cacheStatus},
+		{"Permission policy", r.cfg.Permissions.Policy},
+	}
+	for _, st := range r.statuses {
+		rows = append(rows, []string{st.DisplayName, formatProviderDetail(st)})
+	}
+	for _, prov := range []string{"claude", "antigravity"} {
+		if m := r.effectiveModel(prov); m != "" {
+			rows = append(rows, []string{prov + " model", m})
+		}
+	}
+	if len(r.activeSessions) == 0 {
+		rows = append(rows, []string{"Active session", "none (starts on next task)"})
+	} else {
+		for _, prov := range sortedMapKeys(r.activeSessions) {
+			sid := r.activeSessions[prov]
+			detail := sid
+			if s, err := session.Open(r.root).Get(sid); err == nil {
+				detail = fmt.Sprintf("%s (native %s, %d turns)", s.ID, shortID(s.ProviderSessionID), len(s.Turns))
+			}
+			rows = append(rows, []string{"Session (" + prov + ")", detail})
+		}
+	}
+	r.out.Rows(rows)
+	r.out.Println()
+}
+
+func formatProviderDetail(st orchestrator.ProviderStatus) string {
+	if !st.Enabled {
+		return "disabled"
+	}
+	if !st.Installed {
+		return "not installed"
+	}
+	ver := st.Installation.Version
+	if ver == "" {
+		ver = "unknown"
+	}
+	return fmt.Sprintf("v%s — auth: %s", ver, st.Auth.State)
+}
+
+func (r *REPL) cmdProvider(ctx context.Context, args []string) {
+	if len(args) == 0 {
+		r.refreshProviders(ctx)
+		r.out.Section("Providers (active: " + strings.ToUpper(r.providerMode) + ")")
+		rows := [][]string{{r.out.Bold("PROVIDER"), r.out.Bold("STATUS"), r.out.Bold("AUTH"), r.out.Bold("MODEL")}}
+		for _, s := range r.statuses {
+			status := "not installed"
+			if !s.Enabled {
+				status = "disabled"
+			} else if s.Installed {
+				status = "installed (v" + s.Installation.Version + ")"
+			}
+			model := r.effectiveModel(s.Name)
+			if model == "" {
+				model = "(CLI default)"
+			}
+			rows = append(rows, []string{s.Name + " (" + s.DisplayName + ")", status, string(s.Auth.State), model})
+		}
+		r.out.Rows(rows)
+		r.out.Println(r.out.Dim("  Switch with: /provider auto | /provider claude | /provider antigravity"))
+		r.out.Println()
+		return
+	}
+	target := strings.ToLower(args[0])
+	switch target {
+	case "auto":
+		r.providerMode = "auto"
+		r.out.Println("Provider routing set to AUTO.")
+	case "claude", "antigravity":
+		r.providerMode = target
+		r.out.Println("Active provider set to " + target + ".")
+		for _, s := range r.statuses {
+			if s.Name == target {
+				if !s.Installed {
+					r.out.Warn(s.DisplayName + " CLI is not installed on PATH.")
+				} else if s.Auth.State == provider.AuthMissing {
+					r.out.Warn(s.DisplayName + " CLI is not signed in. Sign in with the native CLI first.")
+				}
+			}
+		}
+		if sid := r.activeSessions[target]; sid != "" {
+			r.out.Println("  " + r.out.Dim("Continuing existing "+target+" session "+sid+"."))
+		} else {
+			r.out.Println("  " + r.out.Dim("A fresh "+target+" session will start on your next task (provider histories are separate)."))
+		}
+	default:
+		r.out.Error(fmt.Sprintf("unknown provider %q — use: /provider [auto|claude|antigravity]", args[0]))
+	}
+}
+
+func (r *REPL) cmdSession(args []string) {
+	if len(args) == 0 {
+		r.out.Section("Active session")
+		if len(r.activeSessions) == 0 {
+			r.out.Println("  No active session yet. Submit a task to start one, or run `/session list` / `/session resume <id>`.")
+			r.out.Println()
+			return
+		}
+		st := session.Open(r.root)
+		var rows [][]string
+		for _, prov := range sortedMapKeys(r.activeSessions) {
+			sid := r.activeSessions[prov]
+			if s, err := st.Get(sid); err == nil {
+				model := s.Model
+				if model == "" {
+					model = "(default)"
+				}
+				rows = append(rows, []string{
+					prov,
+					s.ID,
+					"native " + shortID(s.ProviderSessionID),
+					fmt.Sprintf("%d turns", len(s.Turns)),
+					"model " + model,
+				})
+			} else {
+				rows = append(rows, []string{prov, sid, "(not persisted yet)"})
+			}
+		}
+		r.out.Rows(rows)
+		r.out.Println()
+		return
+	}
+
+	sub := strings.ToLower(args[0])
+	switch sub {
+	case "new":
+		r.cmdSessionNew()
+	case "list":
+		all, err := session.Open(r.root).List()
+		if err != nil {
+			r.out.Error("list sessions: " + err.Error())
+			return
+		}
+		if len(all) == 0 {
+			r.out.Println("No saved sessions in this project yet.")
+			return
+		}
+		r.out.Section("Sessions")
+		rows := [][]string{{r.out.Bold("ID"), r.out.Bold("PROVIDER"), r.out.Bold("TURNS"), r.out.Bold("UPDATED"), r.out.Bold("TASK")}}
+		limit := len(all)
+		if limit > 20 {
+			limit = 20
+		}
+		for _, s := range all[:limit] {
+			task := s.State.Task
+			if task == "" && len(s.Turns) > 0 {
+				task = s.Turns[0].Task
+			}
+			rows = append(rows, []string{
+				s.ID, s.Provider, fmt.Sprint(len(s.Turns)),
+				s.UpdatedAt.Local().Format("2006-01-02 15:04"),
+				provider.Truncate(task, 50),
+			})
+		}
+		r.out.Rows(rows)
+		r.out.Println()
+	case "resume":
+		if len(args) < 2 {
+			r.out.Error("usage: /session resume <id>")
+			return
+		}
+		s, err := session.Open(r.root).Get(args[1])
+		if err != nil {
+			r.out.Error(err.Error())
+			return
+		}
+		fp := session.Fingerprint(r.root, r.engine.Remote)
+		warn, err := session.CheckCompatible(s, fp, r.engine.Branch)
+		if err != nil {
+			r.out.Error(err.Error())
+			return
+		}
+		if warn != "" {
+			r.out.Warn(warn)
+		}
+		if aw := session.CheckAffinity(s, r.effectiveModel(s.Provider)); aw != "" {
+			r.out.Warn(aw)
+		}
+		r.activeSessions[s.Provider] = s.ID
+		r.providerMode = s.Provider
+		r.out.Println(fmt.Sprintf("Resumed session %s (%s, native %s). Active provider set to %s.",
+			s.ID, s.Provider, shortID(s.ProviderSessionID), s.Provider))
+	default:
+		r.out.Error(fmt.Sprintf("unknown /session subcommand %q — use: /session [new|list|resume <id>]", args[0]))
+	}
+}
+
+func (r *REPL) cmdSessionNew() {
+	r.activeSessions = map[string]string{}
+	r.out.Println("Started a fresh conversation session. Your next task will open a new native provider session.")
+}
+
+func (r *REPL) cmdStats(args []string) {
+	recs, err := metrics.Load(r.root)
+	if err != nil {
+		r.out.Error("load metrics: " + err.Error())
+		return
+	}
+	if len(args) > 0 && strings.ToLower(args[0]) == "cache" {
+		var localSnap cache.Snapshot
+		if c, err := cache.Open(r.root, orchestrator.CachePolicy(r.cfg)); err == nil {
+			localSnap = c.Stats()
+		}
+		rep := metrics.AggregateCache(recs, localSnap, time.Time{})
+		r.out.Section("Local Cache (locally measured)")
+		r.out.Rows([][]string{
+			{"Hits / Misses", fmt.Sprintf("%s / %s", ui.Num(rep.LocalCache.Hits), ui.Num(rep.LocalCache.Misses))},
+			{"Entries / Size", fmt.Sprintf("%s entries (%s)", ui.Num(int64(rep.LocalCache.CurrentEntries)), formatBytes(rep.LocalCache.CurrentSizeBytes))},
+			{"Bytes Reused / Recomputed", fmt.Sprintf("%s / %s", formatBytes(rep.LocalCache.BytesReused), formatBytes(rep.LocalCache.BytesRecomputed))},
+		})
+		r.out.Println()
+		r.out.Section("Provider Cache (reported by native CLIs)")
+		cl := rep.ProviderCache["claude"]
+		ag := rep.ProviderCache["antigravity"]
+		r.out.Rows([][]string{
+			{"Claude Cache Reads", formatReportedTokens(cl.CacheReadTokens, cl.CacheReadReported)},
+			{"Claude Cache Writes", formatReportedTokens(cl.CacheWriteTokens, cl.CacheWriteReported)},
+			{"Antigravity Cache Reads", formatReportedTokens(ag.CacheReadTokens, ag.CacheReadReported)},
+			{"Antigravity Cache Writes", formatReportedTokens(ag.CacheWriteTokens, ag.CacheWriteReported)},
+		})
+		r.out.Println()
+		return
+	}
+
+	s := metrics.Aggregate(recs, time.Time{})
+	if s.Invocations == 0 {
+		r.out.Println("No recorded agent invocations yet.")
+		return
+	}
+	r.out.Section("Usage summary")
+	r.out.Rows([][]string{
+		{"Runs", fmt.Sprint(s.Runs)},
+		{"Invocations", fmt.Sprint(s.Invocations)},
+		{"Sessions reused", fmt.Sprint(s.Total.Local.SessionReused)},
+		{"Chunks deduplicated", fmt.Sprint(s.ChunksDeduped)},
+	})
+	r.out.Println()
+	r.out.Section("Reported by provider CLIs")
+	rows := [][]string{{r.out.Bold("PROVIDER"), r.out.Bold("CALLS"), r.out.Bold("INPUT"), r.out.Bold("OUTPUT"), r.out.Bold("CACHE READ"), r.out.Bold("CACHE WRITE")}}
+	for _, ps := range append(s.Providers, s.Total) {
+		in, out, cr, cw := "-", "-", "-", "-"
+		if ps.Reported.Reported {
+			in, out = ui.Num(ps.Reported.InputTokens), ui.Num(ps.Reported.OutputTokens)
+			cr = formatReportedShort(ps.Reported.CacheReadTokens, ps.Reported.CacheReadReported)
+			cw = formatReportedShort(ps.Reported.CacheWriteTokens, ps.Reported.CacheWriteReported)
+		}
+		rows = append(rows, []string{ps.Provider, fmt.Sprint(ps.Invocations), in, out, cr, cw})
+	}
+	r.out.Rows(rows)
+	r.out.Println(r.out.Dim("  Use /stats cache for full Cache Intelligence metrics."))
+	r.out.Println()
+}
+
+func (r *REPL) cmdDoctor(ctx context.Context) {
+	if r.opts.DoctorFunc != nil {
+		if err := r.opts.DoctorFunc(ctx); err != nil {
+			r.out.Warn("doctor reported issues: " + err.Error())
+		}
+		r.refreshProviders(ctx)
+		return
+	}
+	r.cmdStatus(ctx)
+}
+
+func (r *REPL) cmdConfig() {
+	b, err := config.Encode(r.cfg)
+	if err != nil {
+		r.out.Error("encode config: " + err.Error())
+		return
+	}
+	r.out.Section("Effective configuration")
+	r.out.Println(strings.TrimRight(string(b), "\n"))
+	r.out.Println()
+}
+
+func (r *REPL) cmdModel(args []string) {
+	if len(args) == 0 {
+		r.out.Section("Model selection")
+		rows := [][]string{}
+		for _, prov := range []string{"claude", "antigravity"} {
+			cfgModel := r.cfg.ProviderConfig(prov).Model
+			ov := r.modelOverrides[prov]
+			val := "(CLI default)"
+			if ov != "" {
+				val = ov + " (interactive override)"
+			} else if cfgModel != "" {
+				val = cfgModel + " (from config)"
+			}
+			rows = append(rows, []string{prov, val})
+		}
+		r.out.Rows(rows)
+		r.out.Println(r.out.Dim("  Change with: /model <name> | /model <claude|antigravity> <name> | /model default"))
+		r.out.Println()
+		return
+	}
+
+	targetProv := r.providerMode
+	modelName := args[0]
+	if len(args) >= 2 && (strings.EqualFold(args[0], "claude") || strings.EqualFold(args[0], "antigravity")) {
+		targetProv = strings.ToLower(args[0])
+		modelName = args[1]
+	}
+
+	if strings.EqualFold(modelName, "default") || strings.EqualFold(modelName, "reset") {
+		if targetProv == "auto" {
+			r.modelOverrides = map[string]string{}
+			r.out.Println("Reset interactive model overrides for all providers.")
+		} else {
+			delete(r.modelOverrides, targetProv)
+			r.out.Println("Reset interactive model override for " + targetProv + ".")
+		}
+		return
+	}
+
+	if targetProv == "auto" {
+		// Infer provider from model prefix when unambiguous, otherwise ask.
+		lower := strings.ToLower(modelName)
+		switch {
+		case strings.Contains(lower, "claude") || strings.Contains(lower, "sonnet") || strings.Contains(lower, "opus") || strings.Contains(lower, "haiku"):
+			targetProv = "claude"
+		case strings.Contains(lower, "gemini") || strings.Contains(lower, "antigravity") || strings.Contains(lower, "agy"):
+			targetProv = "antigravity"
+		default:
+			r.out.Error("active provider is AUTO — specify `/model claude <name>`, `/model antigravity <name>`, or select a provider first with `/provider claude|antigravity`")
+			return
+		}
+	}
+
+	prev := r.effectiveModel(targetProv)
+	r.modelOverrides[targetProv] = modelName
+	r.out.Println(fmt.Sprintf("Set %s model to %q for this interactive session.", targetProv, modelName))
+	if prev != "" && prev != modelName && r.activeSessions[targetProv] != "" {
+		delete(r.activeSessions, targetProv)
+		r.out.Warn("Cleared active " + targetProv + " session to preserve model cache affinity; next task will start a fresh session.")
+	}
+}
+
+func (r *REPL) cmdHistory(args []string) {
+	if len(args) > 0 && strings.ToLower(args[0]) == "clear" {
+		if err := r.history.Clear(); err != nil {
+			r.out.Error("clear history: " + err.Error())
+			return
+		}
+		r.out.Println("Prompt history cleared.")
+		return
+	}
+	mode := "in-memory only"
+	if r.history.Persistent() {
+		mode = "persisted at " + r.history.Path()
+	}
+	r.out.Println(fmt.Sprintf("Prompt history: %d entries (%s). Run `/history clear` to clear.", r.history.Len(), mode))
+}
+
+func (r *REPL) effectiveModel(providerName string) string {
+	if ov := r.modelOverrides[providerName]; ov != "" {
+		return ov
+	}
+	return r.cfg.ProviderConfig(providerName).Model
+}
+
+func sortedMapKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func formatReportedTokens(val int64, reported bool) string {
+	if !reported {
+		return "NOT REPORTED"
+	}
+	return ui.Num(val) + " tokens"
+}
+
+func formatReportedShort(val int64, reported bool) string {
+	if !reported {
+		return "NOT REPORTED"
+	}
+	return ui.Num(val)
+}
+
+func formatBytes(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	const (
+		kb = 1024
+		mb = 1024 * kb
+		gb = 1024 * mb
+	)
+	switch {
+	case n >= gb:
+		return fmt.Sprintf("%.2f GiB", float64(n)/float64(gb))
+	case n >= mb:
+		return fmt.Sprintf("%.2f MiB", float64(n)/float64(mb))
+	case n >= kb:
+		return fmt.Sprintf("%.1f KiB", float64(n)/float64(kb))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}

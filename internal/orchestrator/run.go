@@ -57,6 +57,13 @@ type RunOptions struct {
 	Permission  string
 	Isolate     bool
 	ConfirmFull bool
+	// ProviderSessions maps provider name -> ROrchestrator session ID for
+	// interactive continuity across turns (each provider keeps its own native
+	// session; incompatible sessions are never resumed across providers).
+	ProviderSessions map[string]string
+	// ModelOverrides maps provider name -> model name for interactive /model
+	// selection without mutating persisted configuration.
+	ModelOverrides map[string]string
 }
 
 // Invocation records one provider call.
@@ -166,6 +173,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	}
 	rep.IndexStats = st
 	e.Out.Info(fmt.Sprintf("%d files indexed (%d new, %d updated, %d removed, %d reused, %d excluded)", st.Total, st.Added, st.Updated, st.Removed, st.Reused, st.Excluded))
+	if st.Reused > 0 || st.CacheHits > 0 {
+		e.Out.Stage("Cache", fmt.Sprintf("reusing valid local artifacts (%d reused, %d cache hits)", st.Reused, st.CacheHits))
+	}
 
 	e.Out.Stage("Providers", "detecting native CLIs")
 	statuses := e.DetectProviders(ctx, true)
@@ -199,6 +209,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		sel = e.retrieve(idx, q)
 	}
 	rep.Selection = sel
+	e.Out.Stage("Route", fmt.Sprintf("selected %s (%s, %s)", decision.Primary, decision.Role, decision.Permission))
 	e.Out.Info(fmt.Sprintf("route: %s / %s complexity / %s risk → %s (%s, %s)", decision.Type, decision.Complexity, decision.Risk, decision.Primary, decision.Role, decision.Permission))
 	for _, f := range sel.InjectionFindings {
 		rep.warn(e, fmt.Sprintf("possible prompt injection in %s:%d (%q); content is fenced as untrusted data", f.Source, f.Line, f.Match))
@@ -278,7 +289,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 
 	e.Out.Stage("Execute", fmt.Sprintf("%s (%s)", decision.Primary, decision.Role))
 	inv := e.invoke(ctx, rep, invokeArgs{provider: decision.Primary, role: decision.Role, permission: decision.Permission,
-		pack: pack, sel: sel, sess: sess, resumed: resumed, workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 1})
+		model: opts.ModelOverrides[decision.Primary], pack: pack, sel: sel, sess: sess, resumed: resumed,
+		workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 1})
 	rep.ProviderSession = sess.ProviderSessionID
 	if inv.Result != nil {
 		rep.Result = inv.Result.Text
@@ -428,11 +440,15 @@ func (e *Engine) remember(task string, rep *RunReport) {
 }
 
 // resolveSession picks the session for this run: explicit --session,
-// --continue (latest compatible), optional auto reuse, or a new session.
+// interactive per-provider session map, --continue (latest compatible),
+// optional auto reuse, or a new session.
 func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.Session, bool, error) {
 	st := session.Open(e.Root)
 	fp := session.Fingerprint(e.Root, e.Remote)
 	wantModel := e.Cfg.ProviderConfig(providerName).Model
+	if ov := opts.ModelOverrides[providerName]; ov != "" {
+		wantModel = ov
+	}
 	if opts.SessionID != "" {
 		s, err := st.Get(opts.SessionID)
 		if err != nil {
@@ -452,6 +468,24 @@ func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.
 			return nil, false, fmt.Errorf("session %s belongs to provider %s, but this run routes to %s (use --agent %s)", s.ID, s.Provider, providerName, s.Provider)
 		}
 		return s, true, nil
+	}
+	if !opts.NewSession && opts.ProviderSessions != nil {
+		if sid := opts.ProviderSessions[providerName]; sid != "" {
+			s, err := st.Get(sid)
+			if err == nil && s.Provider == providerName {
+				if w, cerr := session.CheckCompatible(s, fp, e.Branch); cerr == nil {
+					if w != "" {
+						e.Out.Warn(w)
+					}
+					if aw := session.CheckAffinity(s, wantModel); aw != "" {
+						e.Out.Warn(aw)
+					} else {
+						e.Out.Info(fmt.Sprintf("resuming session %s (%s %s)", s.ID, providerName, provider.Truncate(s.ProviderSessionID, 13)))
+						return s, true, nil
+					}
+				}
+			}
+		}
 	}
 	if opts.Continue || (e.Cfg.Session.AutoReuse && !opts.NewSession) {
 		s, err := st.FindReusableForModel(providerName, wantModel, fp, e.Branch, e.Cfg.Session.ReuseWindow.Duration)
@@ -503,6 +537,7 @@ type invokeArgs struct {
 	provider   string
 	role       string
 	permission string
+	model      string
 	pack       contextpack.Output
 	sel        retrieval.Selection
 	sess       *session.Session
@@ -524,8 +559,12 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		return inv
 	}
 	pc := e.Cfg.ProviderConfig(a.provider)
+	model := pc.Model
+	if a.model != "" {
+		model = a.model
+	}
 	req := provider.TaskRequest{
-		Prompt: a.pack.Prompt, WorkDir: a.workDir, Model: pc.Model, Permission: a.permission,
+		Prompt: a.pack.Prompt, WorkDir: a.workDir, Model: model, Permission: a.permission,
 		Timeout: a.timeout, KillGrace: e.Cfg.Execution.KillGrace.Duration, ExtraArgs: pc.ExtraArgs,
 		AllowedTools: e.Cfg.Permissions.ClaudeAllowedTools, DisallowedTools: e.Cfg.Permissions.ClaudeDisallowedTools,
 	}
@@ -537,7 +576,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	}
 	start := time.Now()
 	var res *provider.Result
-	observedModel := pc.Model
+	observedModel := model
 	ch, err := p.Execute(ctx, req)
 	if err == nil {
 		res, err = provider.Collect(ch, func(ev provider.Event) {

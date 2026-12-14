@@ -1,4 +1,4 @@
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.1.0-dev)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.3.0-dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 PKG     := github.com/RidTheWann/ROrchestrator/internal/version
 LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT)
@@ -6,6 +6,7 @@ LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT)
 .PHONY: build test vet fmt check cross
 
 build:
+	go build -trimpath -ldflags "$(LDFLAGS)" -o RO ./cmd/RO
 	go build -trimpath -ldflags "$(LDFLAGS)" -o rorch ./cmd/rorch
 
 test:
@@ -24,8 +25,9 @@ check:
 	go test ./...
 
 cross:
-	GOOS=linux   GOARCH=amd64 go build -o /dev/null ./cmd/rorch
-	GOOS=linux   GOARCH=arm64 go build -o /dev/null ./cmd/rorch
-	GOOS=darwin  GOARCH=amd64 go build -o /dev/null ./cmd/rorch
-	GOOS=darwin  GOARCH=arm64 go build -o /dev/null ./cmd/rorch
-	GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/rorch
+	GOOS=linux   GOARCH=amd64 go build -o /dev/null ./cmd/RO ./cmd/rorch
+	GOOS=linux   GOARCH=arm64 go build -o /dev/null ./cmd/RO ./cmd/rorch
+	GOOS=darwin  GOARCH=amd64 go build -o /dev/null ./cmd/RO ./cmd/rorch
+	GOOS=darwin  GOARCH=arm64 go build -o /dev/null ./cmd/RO ./cmd/rorch
+	GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/RO ./cmd/rorch
+	GOOS=windows GOARCH=arm64 go build -o /dev/null ./cmd/RO ./cmd/rorch

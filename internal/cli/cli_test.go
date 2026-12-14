@@ -556,3 +556,63 @@ func TestCacheCommandsAndStatsCache(t *testing.T) {
 		t.Fatal("index.json should have been removed")
 	}
 }
+
+func (p *project) roWithInput(t *testing.T, stdin string, args ...string) result {
+	t.Helper()
+	var out, errb bytes.Buffer
+	a := &App{
+		Stdout:      &out,
+		Stderr:      &errb,
+		StdinReader: strings.NewReader(stdin),
+		ROMode:      true,
+	}
+	code := a.Run(append([]string{"-C", p.root}, args...))
+	return result{code: code, stdout: out.String(), stderr: errb.String()}
+}
+
+func TestROInvocationModes(t *testing.T) {
+	p := newProject(t, "success")
+
+	// 1. `RO` with no arguments enters interactive mode and respects slash commands.
+	r := p.roWithInput(t, "/help\n/exit\n")
+	if r.code != ExitOK {
+		t.Fatalf("RO interactive: exit %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stdout, "RORCHESTRATOR") || !strings.Contains(r.stdout, "Interactive commands") {
+		t.Fatalf("RO interactive output missing banner/help:\n%s", r.stdout)
+	}
+
+	// 2. `RO --help` displays RO usage without entering interactive mode.
+	r = p.roWithInput(t, "", "--help")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "Launch interactive terminal mode") {
+		t.Fatalf("RO --help: %+v", r)
+	}
+
+	// 3. `RO <subcommand>` dispatches to existing CLI subcommands.
+	r = p.roWithInput(t, "", "doctor")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "READY") {
+		t.Fatalf("RO doctor: %+v", r)
+	}
+	r = p.roWithInput(t, "", "stats", "--cache", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("RO stats --cache --json: %+v", r)
+	}
+	decode(t, r)
+
+	// 4. `RO "<natural-language task>"` executes a one-shot task via the orchestrator.
+	r = p.roWithInput(t, "", "--json", "Explain what calc.Add does", "--dry-run")
+	if r.code != ExitOK {
+		t.Fatalf("RO one-shot dry-run: %+v", r)
+	}
+	m := decode(t, r)
+	if m["status"] != "dry_run" {
+		t.Fatalf("RO one-shot status = %v, want dry_run", m["status"])
+	}
+
+	// 5. Legacy `rorch interactive` also enters interactive mode.
+	var out, errb bytes.Buffer
+	legacy := &App{Stdout: &out, Stderr: &errb, StdinReader: strings.NewReader("/exit\n")}
+	if code := legacy.Run([]string{"-C", p.root, "interactive"}); code != ExitOK {
+		t.Fatalf("rorch interactive: exit %d stderr=%s", code, errb.String())
+	}
+}
