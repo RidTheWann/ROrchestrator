@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 	"github.com/RidTheWann/ROrchestrator/internal/outfilter"
@@ -298,6 +299,7 @@ type RunOptions struct {
 	Policy     security.CommandPolicy
 	KnownFiles map[string]bool // indexed paths, used to extract failing paths
 	NoFilter   bool            // keep full command output (optimization.output_filtering = false)
+	Cache      *cache.Cache    // optional cache for deterministic output filtering (never caches command execution)
 }
 
 var fileRefRe = regexp.MustCompile(`([A-Za-z0-9_\-./]+\.[A-Za-z0-9]{1,5}):(\d+)`)
@@ -333,7 +335,7 @@ func Run(ctx context.Context, checks []Check, opts RunOptions) Report {
 			Timeout: opts.Timeout, KillGrace: 5 * time.Second, MaxStdout: 16 << 20, MaxStderr: 4 << 20})
 		res.ExitCode, res.Duration = pr.ExitCode, pr.Duration
 		combined := security.Redact(strings.TrimRight(string(pr.Stdout), "\n") + "\n" + string(pr.Stderr))
-		res.Output = outfilter.Filter(combined, outfilter.Options{Disabled: opts.NoFilter})
+		res.Output, _ = outfilter.FilterCached(combined, outfilter.Options{Disabled: opts.NoFilter}, opts.Cache)
 		res.Filtered = res.Output.Text
 		rep.Ran++
 		switch {

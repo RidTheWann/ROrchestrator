@@ -18,7 +18,7 @@ import (
 func (e *Engine) qualityOpts(workDir string, idx *index.Index, logDir string) quality.RunOptions {
 	return quality.RunOptions{Dir: workDir, Timeout: e.Cfg.Quality.CommandTimeout.Duration, LogDir: logDir,
 		Policy: security.CommandPolicy{AllowShell: e.Cfg.Security.AllowShellCommands}, KnownFiles: knownFiles(idx),
-		NoFilter: !e.Cfg.Optimization.OutputFiltering}
+		NoFilter: !e.Cfg.Optimization.OutputFiltering, Cache: e.Cache}
 }
 
 // verifyAndFix runs targeted checks for the changed files; on failure it
@@ -43,7 +43,7 @@ func (e *Engine) verifyAndFix(ctx context.Context, rep *RunReport, idx *index.In
 	for attempt := 1; attempt <= e.Cfg.Quality.MaxFixAttempts && ver.Failed > 0 && ctx.Err() == nil; attempt++ {
 		rep.FixAttempts = attempt
 		e.Out.Stage("Fix", fmt.Sprintf("attempt %d/%d: sending focused failure context to %s", attempt, e.Cfg.Quality.MaxFixAttempts, d.Primary))
-		if _, err := idx.Update(ctx, index.Options{MaxFileBytes: e.Cfg.Context.MaxIndexFileBytes, Exclude: e.Cfg.Context.Exclude}); err != nil {
+		if _, err := idx.Update(ctx, index.Options{MaxFileBytes: e.Cfg.Context.MaxIndexFileBytes, Exclude: e.Cfg.Context.Exclude, Cache: e.Cache}); err != nil {
 			e.Out.Warn("index refresh failed: " + err.Error())
 		}
 		focus := mergeUnique(ver.FailingPaths, rep.ChangedFiles)

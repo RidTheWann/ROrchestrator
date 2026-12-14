@@ -183,3 +183,19 @@ func TestParseChoices(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestCacheMetricReportingFlags(t *testing.T) {
+	p := &Parser{}
+	// Cache fields explicitly present (including 0) -> reported=true.
+	p.Line([]byte(`{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":50}}`), false)
+	if p.result == nil || !p.result.Usage.CacheReadReported || !p.result.Usage.CacheWriteReported || p.result.Usage.CacheWriteTokens != 50 {
+		t.Fatalf("expected reported cache fields: %+v", p.result)
+	}
+
+	// Cache fields omitted -> reported=false (must never fabricate).
+	p2 := &Parser{}
+	p2.Line([]byte(`{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":10,"output_tokens":5}}`), false)
+	if p2.result == nil || p2.result.Usage.CacheReadReported || p2.result.Usage.CacheWriteReported {
+		t.Fatalf("omitted cache fields must remain unreported: %+v", p2.result.Usage)
+	}
+}

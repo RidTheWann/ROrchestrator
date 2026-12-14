@@ -1,11 +1,16 @@
 // Package metrics records and aggregates local usage analytics.
 //
-// Two kinds of numbers are kept strictly apart:
+// Three independent categories are kept strictly apart and never mixed:
 //
-//   - Reported: token usage and cost exactly as the provider CLI reported
-//     them. Absent when the provider did not report usage.
-//   - Estimated: local heuristics (prompt size, context withheld, duplicates
-//     removed). These are labelled estimates everywhere they are shown.
+//   - Reported: token usage, cache read/write tokens, thinking tokens, and cost
+//     exactly as the provider CLI reported them. Absent metrics remain marked
+//     as not reported.
+//   - Local: locally measured counts and bytes (local artifact cache hits and
+//     misses, bytes reused/recomputed, chunks retrieved/deduplicated, session
+//     reuse, terminal output lines filtered).
+//   - Estimated: local heuristic token counts (prompt size, context withheld,
+//     estimated token reduction). Never presented as provider measurements and
+//     never derived by converting local bytes directly into provider tokens.
 //
 // Nothing is sent anywhere: analytics stay in .rorch/metrics.jsonl.
 package metrics
@@ -19,11 +24,44 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/store"
 )
 
-const recordVersion = 1
+const recordVersion = 2
+
+// LocalMetrics are locally measured, non-estimated operational counters.
+// They are strictly distinct from provider-reported token metrics.
+type LocalMetrics struct {
+	LocalCacheHits            int64 `json:"local_cache_hits,omitempty"`
+	LocalCacheMisses          int64 `json:"local_cache_misses,omitempty"`
+	BytesReused               int64 `json:"bytes_reused,omitempty"`
+	BytesRecomputed           int64 `json:"bytes_recomputed,omitempty"`
+	FilesRead                 int   `json:"files_read,omitempty"`
+	FilesParsed               int   `json:"files_parsed,omitempty"`
+	ContextRetrievedChunks    int   `json:"context_retrieved_chunks,omitempty"`
+	ContextDeduplicatedChunks int   `json:"context_deduplicated_chunks,omitempty"`
+	OutputFilteredLines       int   `json:"output_filtered_lines,omitempty"`
+	SessionReused             int   `json:"session_reused,omitempty"`
+	StablePrefixBytes         int   `json:"stable_prefix_bytes,omitempty"`
+	StablePrefixMatched       bool  `json:"stable_prefix_matched,omitempty"`
+}
+
+// Add accumulates another LocalMetrics into m.
+func (m *LocalMetrics) Add(o LocalMetrics) {
+	m.LocalCacheHits += o.LocalCacheHits
+	m.LocalCacheMisses += o.LocalCacheMisses
+	m.BytesReused += o.BytesReused
+	m.BytesRecomputed += o.BytesRecomputed
+	m.FilesRead += o.FilesRead
+	m.FilesParsed += o.FilesParsed
+	m.ContextRetrievedChunks += o.ContextRetrievedChunks
+	m.ContextDeduplicatedChunks += o.ContextDeduplicatedChunks
+	m.OutputFilteredLines += o.OutputFilteredLines
+	m.SessionReused += o.SessionReused
+	m.StablePrefixBytes += o.StablePrefixBytes
+}
 
 // Estimates are local, heuristic token counts.
 type Estimates struct {
@@ -34,6 +72,14 @@ type Estimates struct {
 	DedupRemovedTokens     int `json:"dedup_removed_tokens"`
 	CompressionSavedTokens int `json:"compression_saved_tokens"`
 	OutputFilteredTokens   int `json:"output_filtered_tokens"` // command output withheld from follow-up prompts
+	StablePrefixTokens     int `json:"stable_prefix_tokens,omitempty"`
+}
+
+// EstimatedTokenReduction returns the heuristic prompt-token reduction from
+// local deduplication, compression, and output filtering (never mixed with
+// provider billing or local cache byte reuse).
+func (e Estimates) EstimatedTokenReduction() int {
+	return e.DedupRemovedTokens + e.CompressionSavedTokens + e.OutputFilteredTokens
 }
 
 // Record is one provider invocation.
@@ -48,6 +94,7 @@ type Record struct {
 	Resumed         bool           `json:"resumed,omitempty"`
 	DurationMS      int64          `json:"duration_ms"`
 	Reported        provider.Usage `json:"reported"`
+	Local           LocalMetrics   `json:"local,omitempty"`
 	Estimated       Estimates      `json:"estimated"`
 	FilesSelected   int            `json:"files_selected"`
 	FilesReferenced int            `json:"files_referenced"`
@@ -83,7 +130,33 @@ func Append(root string, r Record) error {
 	return err
 }
 
-// Load reads all records, skipping malformed or newer-version lines.
+// migrateRecord upgrades v1 records in memory to v2 semantics without
+// fabricating unavailable provider metrics.
+func migrateRecord(r *Record) {
+	if r.V != 1 {
+		return
+	}
+	if r.Reported.Reported {
+		if r.Reported.CacheReadTokens > 0 || r.Provider == "claude" {
+			r.Reported.CacheReadReported = true
+		}
+		if r.Reported.CacheWriteTokens > 0 || r.Provider == "claude" {
+			r.Reported.CacheWriteReported = true
+		}
+		if r.Reported.ThinkingTokens > 0 {
+			r.Reported.ThinkingReported = true
+		}
+	}
+	if r.Local.ContextDeduplicatedChunks == 0 && r.ChunksDeduped > 0 {
+		r.Local.ContextDeduplicatedChunks = r.ChunksDeduped
+	}
+	if r.Resumed && r.Local.SessionReused == 0 {
+		r.Local.SessionReused = 1
+	}
+}
+
+// Load reads all records, migrating v1 records and skipping malformed or
+// newer-version lines.
 func Load(root string) ([]Record, error) {
 	f, err := os.Open(Path(root))
 	if err != nil {
@@ -101,6 +174,7 @@ func Load(root string) ([]Record, error) {
 		if json.Unmarshal(sc.Bytes(), &r) != nil || r.V < 1 || r.V > recordVersion {
 			continue
 		}
+		migrateRecord(&r)
 		out = append(out, r)
 	}
 	return out, sc.Err()
@@ -114,6 +188,7 @@ type ProviderSummary struct {
 	Resumed         int            `json:"resumed"`
 	ReportedCalls   int            `json:"reported_calls"` // invocations with provider-reported usage
 	Reported        provider.Usage `json:"reported"`
+	Local           LocalMetrics   `json:"local"`
 	Estimated       Estimates      `json:"estimated"`
 	TotalDurationMS int64          `json:"total_duration_ms"`
 }
@@ -146,6 +221,7 @@ func Aggregate(recs []Record, since time.Time) Summary {
 			ps.ReportedCalls++
 			ps.Reported.Add(r.Reported)
 		}
+		ps.Local.Add(r.Local)
 		e := &ps.Estimated
 		e.PromptTokens += r.Estimated.PromptTokens
 		e.ContextTokens += r.Estimated.ContextTokens
@@ -154,6 +230,7 @@ func Aggregate(recs []Record, since time.Time) Summary {
 		e.DedupRemovedTokens += r.Estimated.DedupRemovedTokens
 		e.CompressionSavedTokens += r.Estimated.CompressionSavedTokens
 		e.OutputFilteredTokens += r.Estimated.OutputFilteredTokens
+		e.StablePrefixTokens += r.Estimated.StablePrefixTokens
 		ps.TotalDurationMS += r.DurationMS
 	}
 	for _, r := range recs {
@@ -179,4 +256,75 @@ func Aggregate(recs []Record, since time.Time) Summary {
 	}
 	sort.Slice(s.Providers, func(i, j int) bool { return s.Providers[i].Provider < s.Providers[j].Provider })
 	return s
+}
+
+// ProviderCacheSummary reports provider-managed prompt cache metrics for one
+// provider, strictly preserving whether each metric was actually reported.
+type ProviderCacheSummary struct {
+	Provider           string `json:"provider"`
+	Invocations        int    `json:"invocations"`
+	ReportedCalls      int    `json:"reported_calls"`
+	SessionReuses      int    `json:"session_reuses"`
+	CacheReadTokens    int64  `json:"cache_read_tokens"`
+	CacheReadReported  bool   `json:"cache_read_reported"`
+	CacheWriteTokens   int64  `json:"cache_write_tokens"`
+	CacheWriteReported bool   `json:"cache_write_reported"`
+	ThinkingTokens     int64  `json:"thinking_tokens"`
+	ThinkingReported   bool   `json:"thinking_reported"`
+}
+
+// EstimatedCacheSummary holds heuristic estimates kept separate from both
+// provider-reported metrics and locally measured counts.
+type EstimatedCacheSummary struct {
+	EstimatedTokenReduction     int   `json:"estimated_token_reduction"`
+	EstimatedRedundantContext   int   `json:"estimated_redundant_context_avoided"`
+	EstimatedLocalBytesAvoided  int64 `json:"estimated_local_processing_bytes_avoided"`
+	EstimatedStablePrefixTokens int   `json:"estimated_stable_prefix_tokens"`
+}
+
+// CacheReport separates local cache storage/measurements, provider-reported
+// cache metrics, and heuristic estimates into independent sections.
+type CacheReport struct {
+	Since         time.Time                       `json:"since,omitempty"`
+	LocalCache    cache.Snapshot                  `json:"local_cache"`
+	LocalMeasured LocalMetrics                    `json:"local_measured"`
+	ProviderCache map[string]ProviderCacheSummary `json:"provider_cache"`
+	Estimated     EstimatedCacheSummary           `json:"estimated"`
+}
+
+// AggregateCache constructs a CacheReport keeping local cache metrics,
+// provider-reported cache metrics, and estimates strictly separate.
+func AggregateCache(recs []Record, localSnap cache.Snapshot, since time.Time) CacheReport {
+	s := Aggregate(recs, since)
+	prov := map[string]ProviderCacheSummary{
+		"claude":      {Provider: "claude"},
+		"antigravity": {Provider: "antigravity"},
+	}
+	for _, ps := range s.Providers {
+		prov[ps.Provider] = ProviderCacheSummary{
+			Provider:           ps.Provider,
+			Invocations:        ps.Invocations,
+			ReportedCalls:      ps.ReportedCalls,
+			SessionReuses:      ps.Resumed,
+			CacheReadTokens:    ps.Reported.CacheReadTokens,
+			CacheReadReported:  ps.Reported.CacheReadReported,
+			CacheWriteTokens:   ps.Reported.CacheWriteTokens,
+			CacheWriteReported: ps.Reported.CacheWriteReported,
+			ThinkingTokens:     ps.Reported.ThinkingTokens,
+			ThinkingReported:   ps.Reported.ThinkingReported,
+		}
+	}
+	e := s.Total.Estimated
+	return CacheReport{
+		Since:         since,
+		LocalCache:    localSnap,
+		LocalMeasured: s.Total.Local,
+		ProviderCache: prov,
+		Estimated: EstimatedCacheSummary{
+			EstimatedTokenReduction:     e.EstimatedTokenReduction(),
+			EstimatedRedundantContext:   e.DedupRemovedTokens,
+			EstimatedLocalBytesAvoided:  localSnap.BytesReused,
+			EstimatedStablePrefixTokens: e.StablePrefixTokens,
+		},
+	}
 }

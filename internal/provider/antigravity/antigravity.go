@@ -208,6 +208,7 @@ type Parser struct {
 	sessionID string
 	text      strings.Builder
 	result    *provider.Result
+	usage     provider.Usage
 	toolSeen  map[int]bool
 	badLines  int
 }
@@ -256,20 +257,39 @@ type resultInfo struct {
 	Usage           *usageJSON `json:"usage"`
 }
 
+// usageJSON mirrors the documented Antigravity headless CLI usage payload.
+// Cache write tokens are not documented in agy's output format, so
+// CacheWriteReported remains false unless officially exposed.
 type usageJSON struct {
-	InputTokens     int64 `json:"input_tokens"`
-	OutputTokens    int64 `json:"output_tokens"`
-	ThinkingTokens  int64 `json:"thinking_tokens"`
-	CacheReadTokens int64 `json:"cache_read_tokens"`
-	TotalTokens     int64 `json:"total_tokens"`
+	InputTokens     int64  `json:"input_tokens"`
+	OutputTokens    int64  `json:"output_tokens"`
+	ThinkingTokens  *int64 `json:"thinking_tokens"`
+	CacheReadTokens *int64 `json:"cache_read_tokens"`
+	TotalTokens     int64  `json:"total_tokens"`
 }
 
 func (u *usageJSON) toUsage() provider.Usage {
 	if u == nil {
 		return provider.Usage{}
 	}
-	return provider.Usage{Reported: true, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
-		ThinkingTokens: u.ThinkingTokens, CacheReadTokens: u.CacheReadTokens, TotalTokens: u.TotalTokens}
+	out := provider.Usage{
+		Reported:     true,
+		InputTokens:  u.InputTokens,
+		OutputTokens: u.OutputTokens,
+		TotalTokens:  u.TotalTokens,
+	}
+	if u.ThinkingTokens != nil {
+		out.ThinkingTokens = *u.ThinkingTokens
+		out.ThinkingReported = true
+	}
+	if u.CacheReadTokens != nil {
+		out.CacheReadTokens = *u.CacheReadTokens
+		out.CacheReadReported = true
+	}
+	if out.TotalTokens == 0 && (out.InputTokens > 0 || out.OutputTokens > 0) {
+		out.TotalTokens = out.InputTokens + out.OutputTokens
+	}
+	return out
 }
 
 // Line implements provider.StreamParser.
@@ -303,10 +323,14 @@ func (p *Parser) Line(line []byte, truncated bool) []provider.Event {
 			return nil
 		}
 		r := env.Result
+		usage := p.usage
+		if r.Usage != nil {
+			usage = r.Usage.toUsage()
+		}
 		res := &provider.Result{
 			Text: r.Response, Status: r.Status, IsError: r.Status != "SUCCESS",
 			SessionID: firstNonEmpty(r.ConversationID, p.sessionID), NumTurns: r.NumTurns,
-			Duration: time.Duration(r.DurationSeconds * float64(time.Second)), Usage: r.Usage.toUsage(),
+			Duration: time.Duration(r.DurationSeconds * float64(time.Second)), Usage: usage,
 		}
 		if res.IsError && r.Error != "" {
 			res.Text = firstNonEmpty(r.Response, r.Error)
@@ -323,6 +347,9 @@ func (p *Parser) step(s *stepUpdate) []provider.Event {
 	}
 	if s.ConversationID != "" {
 		p.sessionID = s.ConversationID
+	}
+	if s.Usage != nil {
+		p.usage.Add(s.Usage.toUsage())
 	}
 	switch s.StepType {
 	case "agent_response":

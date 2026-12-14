@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/memory"
 	"github.com/RidTheWann/ROrchestrator/internal/metrics"
@@ -99,8 +100,11 @@ func (a *App) cmdContext(ctx context.Context, args []string) error {
 			return err
 		}
 		cl := router.Classify(task, 0)
-		sel := retrieval.Retrieve(idx, retrieval.Query{Task: task, BudgetTokens: cfg.Context.BudgetTokens, MaxFiles: cfg.Context.MaxFiles,
-			FullFileMaxTokens: cfg.Context.FullFileMaxTokens, DetectInjection: cfg.Security.DetectInjection})
+		sel, _ := retrieval.RetrieveCached(idx, retrieval.Query{Task: task, BudgetTokens: cfg.Context.BudgetTokens, MaxFiles: cfg.Context.MaxFiles,
+			FullFileMaxTokens: cfg.Context.FullFileMaxTokens, DetectInjection: cfg.Security.DetectInjection}, eng.Cache)
+		if eng.Cache != nil {
+			_ = eng.Cache.FlushStats()
+		}
 		if a.jsonOut {
 			for i := range sel.Files {
 				for j := range sel.Files[i].Chunks {
@@ -122,13 +126,18 @@ func (a *App) cmdContext(ctx context.Context, args []string) error {
 }
 
 func (a *App) cmdStats(ctx context.Context, args []string) error {
-	fs := a.newFlags("stats", "stats [--savings] [--since 7d]")
+	fs := a.newFlags("stats", "stats [--savings] [--cache] [--since 7d] [--json]")
 	savings := fs.Bool("savings", false, "show measured provider usage and local optimization estimates separately")
+	cacheFlag := fs.Bool("cache", false, "show local cache and provider-reported cache intelligence separately")
 	since := fs.String("since", "", "only include records newer than this duration (e.g. 24h, 7d)")
+	jsonFlag := fs.Bool("json", false, "output machine-readable JSON")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	root, _, err := a.load(ctx)
+	if *jsonFlag {
+		a.jsonOut = true
+	}
+	root, cfg, err := a.load(ctx)
 	if err != nil {
 		return err
 	}
@@ -143,6 +152,9 @@ func (a *App) cmdStats(ctx context.Context, args []string) error {
 	recs, err := metrics.Load(root)
 	if err != nil {
 		return err
+	}
+	if *cacheFlag {
+		return a.printCacheStats(root, cfg, recs, from)
 	}
 	s := metrics.Aggregate(recs, from)
 	if a.jsonOut {
@@ -165,15 +177,25 @@ func (a *App) cmdStats(ctx context.Context, args []string) error {
 		}
 		in, out, cr, cw := "-", "-", "-", "-"
 		if ps.Reported.Reported {
-			in, out, cr, cw = ui.Num(ps.Reported.InputTokens), ui.Num(ps.Reported.OutputTokens), ui.Num(ps.Reported.CacheReadTokens), ui.Num(ps.Reported.CacheWriteTokens)
+			in, out = ui.Num(ps.Reported.InputTokens), ui.Num(ps.Reported.OutputTokens)
+			if ps.Reported.CacheReadReported {
+				cr = ui.Num(ps.Reported.CacheReadTokens)
+			} else {
+				cr = "NOT REPORTED"
+			}
+			if ps.Reported.CacheWriteReported {
+				cw = ui.Num(ps.Reported.CacheWriteTokens)
+			} else {
+				cw = "NOT REPORTED"
+			}
 		}
 		rows = append(rows, []string{ps.Provider, fmt.Sprint(ps.Invocations), fmt.Sprint(ps.ReportedCalls), in, out, cr, cw, cost})
 	}
 	p.Rows(rows)
-	p.Println(p.Dim("  Costs are shown only when a CLI reports them; subscription usage cannot be derived exactly from token counts."))
+	p.Println(p.Dim("  Costs and cache metrics are shown only when a CLI reports them; subscription usage cannot be derived from token counts."))
 	if !*savings {
 		p.Println()
-		p.Println(p.Dim("Run `rorch stats --savings` for local optimization estimates."))
+		p.Println(p.Dim("Run `rorch stats --savings` for local estimates or `rorch stats --cache` for cache intelligence."))
 		return nil
 	}
 	e := s.Total.Estimated
@@ -181,6 +203,14 @@ func (a *App) cmdStats(ctx context.Context, args []string) error {
 	if withheld < 0 {
 		withheld = 0
 	}
+	p.Println()
+	p.Section("Locally measured (non-billing)")
+	p.Rows([][]string{
+		{"Local cache hits / misses", fmt.Sprintf("%s / %s", ui.Num(s.Total.Local.LocalCacheHits), ui.Num(s.Total.Local.LocalCacheMisses))},
+		{"Bytes reused / recomputed", fmt.Sprintf("%s / %s", formatBytes(s.Total.Local.BytesReused), formatBytes(s.Total.Local.BytesRecomputed))},
+		{"Sessions reused", ui.Num(int64(s.Total.Local.SessionReused))},
+		{"Context chunks deduplicated", ui.Num(int64(s.ChunksDeduped))},
+	})
 	p.Println()
 	p.Section("Local estimates (heuristic token counts, not billing data)")
 	p.Rows([][]string{
@@ -193,6 +223,61 @@ func (a *App) cmdStats(ctx context.Context, args []string) error {
 		{"Command output filtered", "≈" + ui.Num(int64(e.OutputFilteredTokens))},
 	})
 	p.Println(p.Dim("  These are local estimates of prompt size; they are not guaranteed savings and are not provider measurements."))
+	return nil
+}
+
+func (a *App) printCacheStats(root string, cfg *config.Loaded, recs []metrics.Record, since time.Time) error {
+	var localSnap cache.Snapshot
+	if c, err := cache.Open(root, orchestrator.CachePolicy(cfg.Config)); err == nil {
+		localSnap = c.Stats()
+	}
+	rep := metrics.AggregateCache(recs, localSnap, since)
+	if a.jsonOut {
+		return a.printJSON(rep)
+	}
+	p := a.out
+	p.Title("ROrchestrator Cache Intelligence")
+
+	p.Section("Local Cache (locally measured)")
+	p.Rows([][]string{
+		{"Hits", ui.Num(rep.LocalCache.Hits)},
+		{"Misses", ui.Num(rep.LocalCache.Misses)},
+		{"Hit Rate", formatHitRate(rep.LocalCache)},
+		{"Entries", ui.Num(int64(rep.LocalCache.CurrentEntries))},
+		{"Storage Size", formatBytes(rep.LocalCache.CurrentSizeBytes)},
+		{"Bytes Reused", formatBytes(rep.LocalCache.BytesReused)},
+		{"Bytes Recomputed", formatBytes(rep.LocalCache.BytesRecomputed)},
+		{"Invalidated / Evicted", fmt.Sprintf("%s / %s", ui.Num(rep.LocalCache.EntriesInvalidated), ui.Num(rep.LocalCache.EntriesEvicted))},
+		{"Corruption Recoveries", ui.Num(rep.LocalCache.CorruptionRecoveries)},
+	})
+
+	p.Println()
+	p.Section("Provider Cache (reported by native CLIs)")
+	claudeStats := rep.ProviderCache["claude"]
+	agyStats := rep.ProviderCache["antigravity"]
+	p.Rows([][]string{
+		{"Claude Cache Reads", formatCacheMetric(claudeStats.CacheReadTokens, claudeStats.CacheReadReported)},
+		{"Claude Cache Writes", formatCacheMetric(claudeStats.CacheWriteTokens, claudeStats.CacheWriteReported)},
+		{"Antigravity Cache Reads", formatCacheMetric(agyStats.CacheReadTokens, agyStats.CacheReadReported)},
+		{"Antigravity Cache Writes", formatCacheMetric(agyStats.CacheWriteTokens, agyStats.CacheWriteReported)},
+	})
+	p.Println(p.Dim("  Provider cache state is controlled solely by each provider CLI. Unavailable metrics display NOT REPORTED."))
+
+	p.Println()
+	p.Section("Session & Deduplication (locally measured)")
+	p.Rows([][]string{
+		{"Sessions Reused", ui.Num(int64(rep.LocalMeasured.SessionReused))},
+		{"Context Chunks Retrieved", ui.Num(int64(rep.LocalMeasured.ContextRetrievedChunks))},
+		{"Context Chunks Deduplicated", ui.Num(int64(rep.LocalMeasured.ContextDeduplicatedChunks))},
+	})
+
+	p.Println()
+	p.Section("Estimated Reductions (heuristic, not provider billing)")
+	p.Rows([][]string{
+		{"Estimated Token Reduction", "≈" + ui.Num(int64(rep.Estimated.EstimatedTokenReduction))},
+		{"Estimated Redundant Context Avoided", "≈" + ui.Num(int64(rep.Estimated.EstimatedRedundantContext))},
+		{"Estimated Local Processing Avoided", formatBytes(rep.Estimated.EstimatedLocalBytesAvoided)},
+	})
 	return nil
 }
 

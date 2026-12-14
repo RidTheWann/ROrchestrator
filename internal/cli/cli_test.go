@@ -442,3 +442,117 @@ func TestReviewCleanTreeAndChanges(t *testing.T) {
 		t.Fatalf("review was not read-only: %s", last)
 	}
 }
+
+func TestCacheCommandsAndStatsCache(t *testing.T) {
+	p := newProject(t, "edit")
+
+	// Seed index, cache, and provider metrics via a run (Claude) and review (Antigravity).
+	r := p.rorch(t, "run", "Add a helper to the calc package")
+	if r.code != ExitOK {
+		t.Fatalf("run: %+v", r)
+	}
+	r = p.rorch(t, "review", "--agent", "antigravity")
+	if r.code != ExitOK {
+		t.Fatalf("review: %+v", r)
+	}
+
+	// rorch stats --cache displays both Local Cache and Provider Cache,
+	// with Antigravity Cache Writes explicitly marked NOT REPORTED.
+	r = p.rorch(t, "stats", "--cache")
+	if r.code != ExitOK {
+		t.Fatalf("stats --cache: %+v", r)
+	}
+	for _, want := range []string{
+		"ROrchestrator Cache Intelligence",
+		"Local Cache",
+		"Provider Cache",
+		"Claude Cache Reads",
+		"Claude Cache Writes",
+		"Antigravity Cache Reads",
+		"Antigravity Cache Writes",
+		"NOT REPORTED",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("stats --cache missing %q:\n%s", want, r.stdout)
+		}
+	}
+
+	// rorch stats --cache --json works with trailing --json flag too.
+	r = p.rorch(t, "stats", "--cache", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("stats --cache --json: %+v", r)
+	}
+	m := decode(t, r)
+	prov := m["provider_cache"].(map[string]any)
+	agy := prov["antigravity"].(map[string]any)
+	if agy["cache_write_reported"] == true {
+		t.Fatalf("antigravity cache_write_reported must be false: %v", agy)
+	}
+	if agy["cache_read_reported"] != true {
+		t.Fatalf("antigravity cache_read_reported should be true: %v", agy)
+	}
+
+	// rorch cache stats & --json.
+	r = p.rorch(t, "cache", "stats")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "ROrchestrator Local Cache") {
+		t.Fatalf("cache stats: %+v", r)
+	}
+	r = p.rorch(t, "cache", "stats", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("cache stats --json: %+v", r)
+	}
+	decode(t, r)
+
+	// rorch cache inspect never leaks secrets or raw source bodies.
+	r = p.rorch(t, "cache", "inspect")
+	if r.code != ExitOK {
+		t.Fatalf("cache inspect: %+v", r)
+	}
+	if strings.Contains(r.stdout, "do-not-leak") {
+		t.Fatal("cache inspect leaked secret")
+	}
+	r = p.rorch(t, "cache", "inspect", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("cache inspect --json: %+v", r)
+	}
+	decode(t, r)
+
+	// rorch cache prune works in text and JSON modes.
+	r = p.rorch(t, "cache", "prune", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("cache prune --json: %+v", r)
+	}
+	decode(t, r)
+
+	// rorch cache clear without --yes in non-interactive mode must refuse safely.
+	r = p.rorch(t, "cache", "clear")
+	if r.code != ExitNeedsConfirmation {
+		t.Fatalf("cache clear without --yes: exit %d, want %d: %+v", r.code, ExitNeedsConfirmation, r)
+	}
+
+	// rorch cache clear --yes preserves .rorch/index.json by default!
+	r = p.rorch(t, "cache", "clear", "--yes", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("cache clear --yes: %+v", r)
+	}
+	cm := decode(t, r)
+	if cm["index_removed"] != false {
+		t.Fatalf("index should be preserved by default: %v", cm)
+	}
+	if _, err := os.Stat(filepath.Join(p.root, ".rorch", "index.json")); err != nil {
+		t.Fatalf("index.json was unexpectedly removed: %v", err)
+	}
+
+	// rorch cache clear --yes --include-index removes index.json when explicitly requested.
+	r = p.rorch(t, "cache", "clear", "--yes", "--include-index", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("cache clear --include-index: %+v", r)
+	}
+	cm = decode(t, r)
+	if cm["index_removed"] != true {
+		t.Fatalf("expected index_removed=true: %v", cm)
+	}
+	if _, err := os.Stat(filepath.Join(p.root, ".rorch", "index.json")); !os.IsNotExist(err) {
+		t.Fatal("index.json should have been removed")
+	}
+}

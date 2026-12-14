@@ -166,8 +166,16 @@ func (a *App) printUsageBlock(rep *orchestrator.RunReport) {
 	p.Section("Tokens")
 	u := rep.Reported
 	if u.Reported {
-		line := fmt.Sprintf("input %s · output %s · cache read %s · cache write %s", ui.Num(u.InputTokens), ui.Num(u.OutputTokens), ui.Num(u.CacheReadTokens), ui.Num(u.CacheWriteTokens))
-		if u.ThinkingTokens > 0 {
+		cr := "not reported"
+		if u.CacheReadReported {
+			cr = ui.Num(u.CacheReadTokens)
+		}
+		cw := "not reported"
+		if u.CacheWriteReported {
+			cw = ui.Num(u.CacheWriteTokens)
+		}
+		line := fmt.Sprintf("input %s · output %s · cache read %s · cache write %s", ui.Num(u.InputTokens), ui.Num(u.OutputTokens), cr, cw)
+		if u.ThinkingReported && u.ThinkingTokens > 0 {
 			line += " · thinking " + ui.Num(u.ThinkingTokens)
 		}
 		if u.CostReported {

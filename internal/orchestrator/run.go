@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/contextpack"
 	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
@@ -60,15 +61,16 @@ type RunOptions struct {
 
 // Invocation records one provider call.
 type Invocation struct {
-	Provider  string              `json:"provider"`
-	Role      string              `json:"role"`
-	SessionID string              `json:"session_id,omitempty"`
-	Resumed   bool                `json:"resumed"`
-	Status    string              `json:"status"`
-	Error     string              `json:"error,omitempty"`
-	Result    *provider.Result    `json:"result,omitempty"`
-	Estimates metrics.Estimates   `json:"estimates"`
-	Pack      contextpack.Metrics `json:"pack"`
+	Provider  string               `json:"provider"`
+	Role      string               `json:"role"`
+	SessionID string               `json:"session_id,omitempty"`
+	Resumed   bool                 `json:"resumed"`
+	Status    string               `json:"status"`
+	Error     string               `json:"error,omitempty"`
+	Result    *provider.Result     `json:"result,omitempty"`
+	Local     metrics.LocalMetrics `json:"local,omitempty"`
+	Estimates metrics.Estimates    `json:"estimates"`
+	Pack      contextpack.Metrics  `json:"pack"`
 	// err keeps the provider's sentinel error (ErrAuth, ErrUnavailable, ...)
 	// so callers can map it to an exit code; Error is its redacted text.
 	err error
@@ -91,31 +93,33 @@ func (inv Invocation) Err() error {
 
 // RunReport is the outcome of a run.
 type RunReport struct {
-	RunID            string              `json:"run_id"`
-	Status           string              `json:"status"`
-	Task             string              `json:"task"`
-	Decision         router.Decision     `json:"decision"`
-	Session          string              `json:"session,omitempty"`
-	ProviderSession  string              `json:"provider_session,omitempty"`
-	Invocations      []Invocation        `json:"invocations"`
-	Result           string              `json:"result,omitempty"`
-	ChangedFiles     []string            `json:"changed_files,omitempty"`
-	SensitiveChanges []string            `json:"sensitive_changes,omitempty"`
-	Verification     *quality.Report     `json:"verification,omitempty"`
-	VerifyNote       string              `json:"verify_note,omitempty"`
-	FixAttempts      int                 `json:"fix_attempts"`
-	ReviewProvider   string              `json:"review_provider,omitempty"`
-	ReviewText       string              `json:"review,omitempty"`
-	Selection        retrieval.Selection `json:"selection"`
-	Prompt           string              `json:"prompt,omitempty"`
-	Reported         provider.Usage      `json:"reported_usage"`
-	Estimated        metrics.Estimates   `json:"estimated"`
-	Warnings         []string            `json:"warnings,omitempty"`
-	WorkDir          string              `json:"work_dir"`
-	WorktreeBranch   string              `json:"worktree_branch,omitempty"`
-	LogDir           string              `json:"log_dir,omitempty"`
-	IndexStats       index.Stats         `json:"index_stats"`
-	Duration         time.Duration       `json:"duration"`
+	RunID            string               `json:"run_id"`
+	Status           string               `json:"status"`
+	Task             string               `json:"task"`
+	Decision         router.Decision      `json:"decision"`
+	Session          string               `json:"session,omitempty"`
+	ProviderSession  string               `json:"provider_session,omitempty"`
+	Invocations      []Invocation         `json:"invocations"`
+	Result           string               `json:"result,omitempty"`
+	ChangedFiles     []string             `json:"changed_files,omitempty"`
+	SensitiveChanges []string             `json:"sensitive_changes,omitempty"`
+	Verification     *quality.Report      `json:"verification,omitempty"`
+	VerifyNote       string               `json:"verify_note,omitempty"`
+	FixAttempts      int                  `json:"fix_attempts"`
+	ReviewProvider   string               `json:"review_provider,omitempty"`
+	ReviewText       string               `json:"review,omitempty"`
+	Selection        retrieval.Selection  `json:"selection"`
+	Prompt           string               `json:"prompt,omitempty"`
+	Reported         provider.Usage       `json:"reported_usage"`
+	Local            metrics.LocalMetrics `json:"local_measured,omitempty"`
+	LocalCache       cache.Snapshot       `json:"local_cache,omitempty"`
+	Estimated        metrics.Estimates    `json:"estimated"`
+	Warnings         []string             `json:"warnings,omitempty"`
+	WorkDir          string               `json:"work_dir"`
+	WorktreeBranch   string               `json:"worktree_branch,omitempty"`
+	LogDir           string               `json:"log_dir,omitempty"`
+	IndexStats       index.Stats          `json:"index_stats"`
+	Duration         time.Duration        `json:"duration"`
 }
 
 func (r *RunReport) warn(e *Engine, msg string) {
@@ -141,7 +145,13 @@ func baseConstraints(role string) []string {
 func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	start := time.Now()
 	rep := &RunReport{RunID: store.NewID("run"), Task: opts.Task, WorkDir: e.Root}
-	defer func() { rep.Duration = time.Since(start) }()
+	defer func() {
+		rep.Duration = time.Since(start)
+		if e.Cache != nil {
+			rep.LocalCache = e.Cache.SessionStats()
+			_ = e.Cache.FlushStats()
+		}
+	}()
 	if strings.TrimSpace(opts.Task) == "" {
 		return rep, errors.New("task description is empty")
 	}
@@ -227,9 +237,10 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 			}
 		}
 	}
+	conventions, dynMemory := e.memorySectionsFor(opts.Task)
 	pack := contextpack.Build(contextpack.Input{
 		Task: opts.Task, Role: decision.Role, Constraints: baseConstraints(decision.Role),
-		Selection: sel, ProjectSummary: e.projectSummary(idx), Memory: e.memoryFor(opts.Task),
+		Selection: sel, ProjectSummary: e.projectSummary(idx), Conventions: conventions, Memory: dynMemory,
 		Verification: verifyNames, PriorChunks: sess.SentChunks, PriorProjectMapHash: sess.ProjectMapHash,
 		Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression,
 		Resumed: resumed && e.Cfg.Optimization.SessionDedup,
@@ -238,6 +249,20 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		rep.Prompt = pack.Prompt
 		rep.Status = StatusDryRun
 		rep.Estimated = estimates(sel, pack.Metrics, 0)
+		if e.Cache != nil {
+			cs := e.Cache.SessionStats()
+			rep.Local = metrics.LocalMetrics{
+				LocalCacheHits:            cs.Hits,
+				LocalCacheMisses:          cs.Misses,
+				BytesReused:               cs.BytesReused + rep.IndexStats.BytesReused,
+				BytesRecomputed:           cs.BytesRecomputed,
+				FilesRead:                 rep.IndexStats.FilesRead,
+				FilesParsed:               rep.IndexStats.FilesParsed,
+				ContextRetrievedChunks:    pack.Metrics.ChunksIncluded,
+				ContextDeduplicatedChunks: pack.Metrics.ChunksDeduped,
+				StablePrefixBytes:         pack.Metrics.StablePrefixBytes,
+			}
+		}
 		return rep, nil
 	}
 	rep.LogDir = e.RunLogDir(rep.RunID)
@@ -325,7 +350,8 @@ func (e *Engine) retrieve(idx *index.Index, q retrieval.Query) retrieval.Selecti
 		// Without smart retrieval the agent explores the repository itself.
 		return retrieval.Selection{FilesConsidered: len(idx.Files), ProjectTokens: idx.Map.TotalTokens}
 	}
-	return retrieval.Retrieve(idx, q)
+	sel, _ := retrieval.RetrieveCached(idx, q, e.Cache)
+	return sel
 }
 
 func (e *Engine) projectSummary(idx *index.Index) string {
@@ -335,19 +361,35 @@ func (e *Engine) projectSummary(idx *index.Index) string {
 	return idx.Map.Summary(12)
 }
 
-func (e *Engine) memoryFor(task string) []contextpack.MemoryItem {
+// memorySectionsFor separates stable project-wide architecture decisions
+// (placed in the deterministic prompt prefix) from dynamic task-relevant notes
+// and summaries (placed in the dynamic task section).
+func (e *Engine) memorySectionsFor(task string) (conventions, dynamic []contextpack.MemoryItem) {
 	if !e.Cfg.Context.IncludeMemory {
-		return nil
+		return nil, nil
 	}
 	m, err := memory.Load(e.Root)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	var out []contextpack.MemoryItem
+	convSeen := map[string]bool{}
+	for _, it := range m.Items {
+		if it.Kind != memory.KindDecision {
+			continue
+		}
+		conventions = append(conventions, contextpack.MemoryItem{ID: it.ID, Text: it.Text, Source: it.Source, Summary: it.Summary})
+		convSeen[it.ID] = true
+		if len(conventions) >= 12 {
+			break
+		}
+	}
 	for _, it := range m.Relevant(task, 5) {
-		out = append(out, contextpack.MemoryItem{ID: it.ID, Text: it.Text, Source: it.Source, Summary: it.Summary})
+		if convSeen[it.ID] {
+			continue
+		}
+		dynamic = append(dynamic, contextpack.MemoryItem{ID: it.ID, Text: it.Text, Source: it.Source, Summary: it.Summary})
 	}
-	return out
+	return conventions, dynamic
 }
 
 func (e *Engine) remember(task string, rep *RunReport) {
@@ -390,6 +432,7 @@ func (e *Engine) remember(task string, rep *RunReport) {
 func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.Session, bool, error) {
 	st := session.Open(e.Root)
 	fp := session.Fingerprint(e.Root, e.Remote)
+	wantModel := e.Cfg.ProviderConfig(providerName).Model
 	if opts.SessionID != "" {
 		s, err := st.Get(opts.SessionID)
 		if err != nil {
@@ -402,17 +445,23 @@ func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.
 		if w != "" {
 			e.Out.Warn(w)
 		}
+		if aw := session.CheckAffinity(s, wantModel); aw != "" {
+			e.Out.Warn(aw)
+		}
 		if s.Provider != providerName {
 			return nil, false, fmt.Errorf("session %s belongs to provider %s, but this run routes to %s (use --agent %s)", s.ID, s.Provider, providerName, s.Provider)
 		}
 		return s, true, nil
 	}
 	if opts.Continue || (e.Cfg.Session.AutoReuse && !opts.NewSession) {
-		s, err := st.FindReusable(providerName, fp, e.Branch, e.Cfg.Session.ReuseWindow.Duration)
+		s, err := st.FindReusableForModel(providerName, wantModel, fp, e.Branch, e.Cfg.Session.ReuseWindow.Duration)
 		if err != nil {
 			return nil, false, err
 		}
 		if s != nil {
+			if aw := session.CheckAffinity(s, wantModel); aw != "" {
+				e.Out.Warn(aw)
+			}
 			e.Out.Info(fmt.Sprintf("resuming session %s (%s %s)", s.ID, providerName, provider.Truncate(s.ProviderSessionID, 13)))
 			return s, true, nil
 		}
@@ -420,7 +469,9 @@ func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.
 			e.Out.Warn("no compatible recent session to continue; starting a new one")
 		}
 	}
-	return session.New(providerName, e.Root, fp, e.Branch, e.Root), false, nil
+	s := session.New(providerName, e.Root, fp, e.Branch, e.Root)
+	s.Model = wantModel
+	return s, false, nil
 }
 
 func (e *Engine) isolate(ctx context.Context, runID string) (string, string, *gitx.Git, error) {
@@ -486,12 +537,44 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	}
 	start := time.Now()
 	var res *provider.Result
+	observedModel := pc.Model
 	ch, err := p.Execute(ctx, req)
 	if err == nil {
-		res, err = provider.Collect(ch, func(ev provider.Event) { e.Out.AgentEvent(a.provider, ev) })
+		res, err = provider.Collect(ch, func(ev provider.Event) {
+			if ev.Type == provider.EventInit && ev.Model != "" && observedModel == "" {
+				observedModel = ev.Model
+			}
+			e.Out.AgentEvent(a.provider, ev)
+		})
 	}
 	inv.Result = res
 	inv.Estimates = estimates(a.sel, a.pack.Metrics, a.filtered)
+
+	prefixMatched := a.sess != nil && a.sess.PrefixHash != "" && a.pack.PrefixHash != "" && a.sess.PrefixHash == a.pack.PrefixHash
+	local := metrics.LocalMetrics{
+		ContextRetrievedChunks:    a.pack.Metrics.ChunksIncluded,
+		ContextDeduplicatedChunks: a.pack.Metrics.ChunksDeduped,
+		StablePrefixBytes:         a.pack.Metrics.StablePrefixBytes,
+		StablePrefixMatched:       prefixMatched,
+	}
+	if a.resumed {
+		local.SessionReused = 1
+	}
+	// Attribute local cache and index activity to the first step of the run.
+	if a.step == 1 {
+		local.FilesRead = rep.IndexStats.FilesRead
+		local.FilesParsed = rep.IndexStats.FilesParsed
+		if e.Cache != nil {
+			cs := e.Cache.SessionStats()
+			local.LocalCacheHits = cs.Hits
+			local.LocalCacheMisses = cs.Misses
+			local.BytesReused = cs.BytesReused
+			local.BytesRecomputed = cs.BytesRecomputed
+		}
+	}
+	inv.Local = local
+	rep.Local.Add(local)
+
 	status := "ok"
 	if err != nil {
 		status = "error"
@@ -520,6 +603,12 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		if a.pack.ProjectMapHash != "" {
 			a.sess.ProjectMapHash = a.pack.ProjectMapHash
 		}
+		if a.pack.PrefixHash != "" {
+			a.sess.PrefixHash = a.pack.PrefixHash
+		}
+		if observedModel != "" && a.sess.Model == "" {
+			a.sess.Model = observedModel
+		}
 		if a.sess.State.Task == "" {
 			a.sess.State.Task = provider.Truncate(rep.Task, 500)
 		}
@@ -536,7 +625,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	}
 	if e.Cfg.Analytics.Enabled {
 		r := metrics.Record{RunID: rep.RunID, SessionID: a.sess.ID, Provider: a.provider, Role: a.role, Status: status,
-			Resumed: a.resumed, DurationMS: time.Since(start).Milliseconds(), Estimated: inv.Estimates,
+			Resumed: a.resumed, DurationMS: time.Since(start).Milliseconds(), Local: local, Estimated: inv.Estimates,
 			FilesSelected: countMode(a.sel, false), FilesReferenced: a.pack.Metrics.FilesReferenced, ChunksDeduped: a.pack.Metrics.ChunksDeduped}
 		if res != nil {
 			r.Reported = res.Usage
@@ -554,6 +643,7 @@ func estimates(sel retrieval.Selection, m contextpack.Metrics, filtered int) met
 		PromptTokens: m.PromptTokens, ContextTokens: m.ContextTokens, CandidateTokens: sel.CandidateTokens,
 		ProjectTokens: sel.ProjectTokens, DedupRemovedTokens: m.DedupRemovedTokens,
 		CompressionSavedTokens: m.CompressionSavedTokens, OutputFilteredTokens: filtered,
+		StablePrefixTokens: m.StablePrefixTokens,
 	}
 }
 
@@ -565,6 +655,7 @@ func addEstimates(dst *metrics.Estimates, s metrics.Estimates) {
 	dst.DedupRemovedTokens += s.DedupRemovedTokens
 	dst.CompressionSavedTokens += s.CompressionSavedTokens
 	dst.OutputFilteredTokens += s.OutputFilteredTokens
+	dst.StablePrefixTokens += s.StablePrefixTokens
 }
 
 func countMode(sel retrieval.Selection, refs bool) int {
