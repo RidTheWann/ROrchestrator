@@ -1,0 +1,443 @@
+// Package antigravity adapts the official Google Antigravity CLI (`agy`).
+//
+// Documented headless features used (https://antigravity.google/docs/cli/headless/):
+//   - `--input-format stream-json --output-format stream-json`, with the prompt
+//     written to stdin as {"event":"user","message":{"content":"..."}}; when
+//     stream-json input is not available, `-p <prompt>` is used instead.
+//   - `--conversation <id>` to resume a conversation.
+//   - `--mode plan|accept-edits` and `--dangerously-skip-permissions` (only for
+//     the explicit "full" policy).
+//   - `agy login --status` (exit 0 when signed in, 1 otherwise).
+//
+// Authentication is handled solely by `agy`; this adapter never reads the
+// CLI's settings or credential storage.
+package antigravity
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/RidTheWann/ROrchestrator/internal/procexec"
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
+	"github.com/RidTheWann/ROrchestrator/internal/security"
+)
+
+// Name is the provider identifier.
+const Name = "antigravity"
+
+// maxArgPrompt is the largest prompt sent as an argv element. Linux limits a
+// single argument to 128 KiB; stay well below it.
+const maxArgPrompt = 96 << 10
+
+// Adapter implements provider.Provider for the Antigravity CLI.
+type Adapter struct {
+	ConfiguredPath string
+	Env            []string
+}
+
+// New returns an Antigravity adapter.
+func New(path string) *Adapter { return &Adapter{ConfiguredPath: path} }
+
+// Name implements provider.Provider.
+func (a *Adapter) Name() string { return Name }
+
+// DisplayName implements provider.Provider.
+func (a *Adapter) DisplayName() string { return "Antigravity" }
+
+func (a *Adapter) path() (string, error) { return provider.LocateExecutable(a.ConfiguredPath, "agy") }
+
+func (a *Adapter) env() []string {
+	if a.Env != nil {
+		return a.Env
+	}
+	return os.Environ()
+}
+
+// Detect implements provider.Provider.
+func (a *Adapter) Detect(ctx context.Context) (provider.Installation, error) {
+	p, err := a.path()
+	if err != nil {
+		return provider.Installation{}, err
+	}
+	return provider.CachedDetect(Name, p, func() (provider.Installation, error) {
+		inst := provider.Installation{Path: p, Version: "unknown"}
+		// A version flag is not documented; try it and fall back gracefully.
+		if r, err := provider.RunQuick(ctx, p, 15*time.Second, "--version"); err == nil && r.ExitCode == 0 {
+			if v := provider.ParseVersion(string(r.Stdout) + " " + string(r.Stderr)); v != "" {
+				inst.Version = v
+			}
+		}
+		r, err := provider.RunQuick(ctx, p, 15*time.Second, "--help")
+		if err != nil {
+			return inst, fmt.Errorf("agy --help: %w", err)
+		}
+		inst.Capabilities = ParseCapabilities(string(r.Stdout) + "\n" + string(r.Stderr))
+		return inst, nil
+	})
+}
+
+// ParseCapabilities derives capabilities from `agy --help` output.
+func ParseCapabilities(help string) provider.Capabilities {
+	flags := provider.ParseHelpFlags(help)
+	c := provider.Capabilities{Flags: flags}
+	c.StreamJSON = flags["--output-format"] && strings.Contains(help, "stream-json")
+	c.JSONOutput = flags["--output-format"]
+	c.StreamJSONInput = flags["--input-format"] && strings.Contains(help, "stream-json")
+	c.Resume = flags["--conversation"]
+	if flags["--mode"] {
+		for _, m := range []string{"accept-edits", "auto", "plan"} {
+			if strings.Contains(help, m) {
+				c.PermissionModes = append(c.PermissionModes, m)
+			}
+		}
+	}
+	return c
+}
+
+// AuthStatus implements provider.Provider using `agy login --status`.
+func (a *Adapter) AuthStatus(ctx context.Context) (provider.AuthStatus, error) {
+	p, err := a.path()
+	if err != nil {
+		return provider.AuthStatus{State: provider.AuthUnknown}, err
+	}
+	r, err := procexec.Run(ctx, procexec.Spec{Path: p, Args: []string{"login", "--status"}, Env: a.env(),
+		Timeout: 20 * time.Second, KillGrace: time.Second, MaxStdout: 64 << 10})
+	if err != nil {
+		return provider.AuthStatus{State: provider.AuthUnknown, Detail: "auth status check failed: " + err.Error()}, nil
+	}
+	return ParseAuthStatus(r.ExitCode), nil
+}
+
+// ParseAuthStatus maps the documented exit codes of `agy login --status`.
+func ParseAuthStatus(exitCode int) provider.AuthStatus {
+	switch exitCode {
+	case 0:
+		return provider.AuthStatus{State: provider.AuthOK, Method: "native"}
+	case 1:
+		return provider.AuthStatus{State: provider.AuthMissing,
+			Detail: "run `agy login` (or configure Gemini API key / ADC auth as documented by Antigravity)"}
+	default:
+		return provider.AuthStatus{State: provider.AuthUnknown, Detail: fmt.Sprintf("`agy login --status` exited %d", exitCode)}
+	}
+}
+
+// Invocation is the argv plus optional stdin for a task.
+type Invocation struct {
+	Args  []string
+	Stdin []byte
+}
+
+// BuildInvocation constructs the argv/stdin for a task.
+func BuildInvocation(req provider.TaskRequest, caps provider.Capabilities) (Invocation, error) {
+	if !caps.StreamJSON {
+		return Invocation{}, fmt.Errorf("%w: agy --output-format stream-json not detected", provider.ErrUnsupported)
+	}
+	var inv Invocation
+	if caps.StreamJSONInput {
+		msg, err := json.Marshal(map[string]any{"event": "user", "message": map[string]any{"content": req.Prompt}})
+		if err != nil {
+			return inv, err
+		}
+		inv.Args = []string{"--input-format", "stream-json", "--output-format", "stream-json"}
+		inv.Stdin = append(msg, '\n')
+	} else {
+		if !caps.Has("-p") && !caps.Has("--print") && !caps.Has("--prompt") {
+			return inv, fmt.Errorf("%w: agy headless mode (-p) not detected", provider.ErrUnsupported)
+		}
+		if len(req.Prompt) > maxArgPrompt {
+			return inv, fmt.Errorf("%w: prompt of %d bytes exceeds the argument size limit and this agy version lacks --input-format stream-json; lower context.budget_tokens", provider.ErrUnsupported, len(req.Prompt))
+		}
+		inv.Args = []string{"-p", req.Prompt, "--output-format", "stream-json"}
+	}
+	if req.SessionID != "" {
+		if !caps.Resume {
+			return inv, fmt.Errorf("%w: agy --conversation not detected", provider.ErrUnsupported)
+		}
+		inv.Args = append(inv.Args, "--conversation", req.SessionID)
+	}
+	if req.Model != "" && caps.Has("--model") {
+		inv.Args = append(inv.Args, "--model", req.Model)
+	}
+	switch req.Permission {
+	case provider.PermReadOnly:
+		if !caps.HasMode("plan") {
+			return inv, fmt.Errorf("%w: agy --mode plan (read-only) not detected", provider.ErrUnsupported)
+		}
+		inv.Args = append(inv.Args, "--mode", "plan")
+	case provider.PermFull:
+		if !caps.Has("--dangerously-skip-permissions") {
+			return inv, fmt.Errorf("%w: agy --dangerously-skip-permissions not detected", provider.ErrUnsupported)
+		}
+		inv.Args = append(inv.Args, "--dangerously-skip-permissions")
+	default:
+		if caps.HasMode("accept-edits") {
+			inv.Args = append(inv.Args, "--mode", "accept-edits")
+		}
+	}
+	inv.Args = append(inv.Args, req.ExtraArgs...)
+	return inv, nil
+}
+
+// Execute implements provider.Provider.
+func (a *Adapter) Execute(ctx context.Context, req provider.TaskRequest) (<-chan provider.Event, error) {
+	inst, err := a.Detect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	inv, err := BuildInvocation(req, inst.Capabilities)
+	if err != nil {
+		return nil, err
+	}
+	spec := procexec.Spec{Path: inst.Path, Args: inv.Args, Dir: req.WorkDir, Env: a.env(),
+		Timeout: req.Timeout, KillGrace: req.KillGrace}
+	if inv.Stdin != nil {
+		spec.Stdin = bytes.NewReader(inv.Stdin)
+	}
+	return provider.StreamRun(ctx, spec, &Parser{resumeID: req.SessionID}), nil
+}
+
+// Parser converts agy stream-json events into provider events.
+type Parser struct {
+	resumeID  string
+	sessionID string
+	text      strings.Builder
+	result    *provider.Result
+	toolSeen  map[int]bool
+	badLines  int
+}
+
+type envelope struct {
+	Event          string          `json:"event"`
+	ConversationID string          `json:"conversation_id"`
+	Init           *initInfo       `json:"init"`
+	StepUpdate     *stepUpdate     `json:"step_update"`
+	Result         *resultInfo     `json:"result"`
+	Raw            json.RawMessage `json:"-"`
+}
+
+type initInfo struct {
+	Model          string `json:"model"`
+	PermissionMode string `json:"permission_mode"`
+}
+
+type stepUpdate struct {
+	ConversationID string     `json:"conversation_id"`
+	StepIndex      int        `json:"step_index"`
+	State          string     `json:"state"`
+	StepType       string     `json:"step_type"`
+	ToolName       string     `json:"tool_name"`
+	TextDelta      string     `json:"text_delta"`
+	ToolInfo       *toolInfo  `json:"tool_info"`
+	Usage          *usageJSON `json:"usage"`
+}
+
+type toolInfo struct {
+	Name       string          `json:"name"`
+	Parameters json.RawMessage `json:"parameters"`
+	Error      *struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+type resultInfo struct {
+	ConversationID  string     `json:"conversation_id"`
+	Status          string     `json:"status"`
+	Response        string     `json:"response"`
+	Error           string     `json:"error"`
+	DurationSeconds float64    `json:"duration_seconds"`
+	NumTurns        int        `json:"num_turns"`
+	Usage           *usageJSON `json:"usage"`
+}
+
+type usageJSON struct {
+	InputTokens     int64 `json:"input_tokens"`
+	OutputTokens    int64 `json:"output_tokens"`
+	ThinkingTokens  int64 `json:"thinking_tokens"`
+	CacheReadTokens int64 `json:"cache_read_tokens"`
+	TotalTokens     int64 `json:"total_tokens"`
+}
+
+func (u *usageJSON) toUsage() provider.Usage {
+	if u == nil {
+		return provider.Usage{}
+	}
+	return provider.Usage{Reported: true, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+		ThinkingTokens: u.ThinkingTokens, CacheReadTokens: u.CacheReadTokens, TotalTokens: u.TotalTokens}
+}
+
+// Line implements provider.StreamParser.
+func (p *Parser) Line(line []byte, truncated bool) []provider.Event {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return nil
+	}
+	if truncated {
+		return []provider.Event{{Type: provider.EventWarning, Detail: "oversized stream line truncated"}}
+	}
+	var env envelope
+	if err := json.Unmarshal(line, &env); err != nil {
+		p.badLines++
+		return nil
+	}
+	if env.ConversationID != "" {
+		p.sessionID = env.ConversationID
+	}
+	switch env.Event {
+	case "init":
+		ev := provider.Event{Type: provider.EventInit, SessionID: env.ConversationID}
+		if env.Init != nil {
+			ev.Model = env.Init.Model
+		}
+		return []provider.Event{ev}
+	case "step_update":
+		return p.step(env.StepUpdate)
+	case "result":
+		if env.Result == nil {
+			return nil
+		}
+		r := env.Result
+		res := &provider.Result{
+			Text: r.Response, Status: r.Status, IsError: r.Status != "SUCCESS",
+			SessionID: firstNonEmpty(r.ConversationID, p.sessionID), NumTurns: r.NumTurns,
+			Duration: time.Duration(r.DurationSeconds * float64(time.Second)), Usage: r.Usage.toUsage(),
+		}
+		if res.IsError && r.Error != "" {
+			res.Text = firstNonEmpty(r.Response, r.Error)
+			res.StderrTail = security.Redact(r.Error)
+		}
+		p.result = res
+	}
+	return nil
+}
+
+func (p *Parser) step(s *stepUpdate) []provider.Event {
+	if s == nil {
+		return nil
+	}
+	if s.ConversationID != "" {
+		p.sessionID = s.ConversationID
+	}
+	switch s.StepType {
+	case "agent_response":
+		if s.TextDelta != "" {
+			p.text.WriteString(s.TextDelta)
+			return []provider.Event{{Type: provider.EventText, Text: s.TextDelta}}
+		}
+	case "tool":
+		if p.toolSeen == nil {
+			p.toolSeen = map[int]bool{}
+		}
+		var evs []provider.Event
+		name := s.ToolName
+		if name == "" && s.ToolInfo != nil {
+			name = s.ToolInfo.Name
+		}
+		if !p.toolSeen[s.StepIndex] {
+			p.toolSeen[s.StepIndex] = true
+			detail := ""
+			if s.ToolInfo != nil {
+				detail = summarizeParams(s.ToolInfo.Parameters)
+			}
+			evs = append(evs, provider.Event{Type: provider.EventToolUse, Tool: name, Detail: detail})
+		}
+		if s.ToolInfo != nil && s.ToolInfo.Error != nil {
+			evs = append(evs, provider.Event{Type: provider.EventToolResult, Tool: name, IsError: true,
+				Detail: provider.Truncate(security.Redact(s.ToolInfo.Error.Message), 200)})
+		}
+		return evs
+	}
+	return nil
+}
+
+// Finish implements provider.StreamParser.
+func (p *Parser) Finish(res procexec.Result, runErr error) provider.Event {
+	stderr := security.Redact(strings.TrimSpace(string(res.Stderr)))
+	denials := permissionNotices(stderr)
+	if p.result != nil {
+		p.result.ExitCode = res.ExitCode
+		if p.result.StderrTail == "" {
+			p.result.StderrTail = tail(stderr, 2000)
+		}
+		p.result.PermissionDenials = denials
+		if p.result.Duration == 0 {
+			p.result.Duration = res.Duration
+		}
+		if runErr != nil {
+			return provider.Event{Type: provider.EventError, Result: p.result, Err: errors.Join(provider.ErrExecution, runErr)}
+		}
+		if p.result.IsError {
+			cat := provider.ClassifyStderr(p.result.Text + "\n" + stderr)
+			return provider.Event{Type: provider.EventError, Result: p.result,
+				Err: fmt.Errorf("%w: agy status %s: %s", cat, p.result.Status, provider.Truncate(p.result.Text, 300))}
+		}
+		return provider.Event{Type: provider.EventResult, Result: p.result}
+	}
+	partial := &provider.Result{Text: p.text.String(), IsError: true, SessionID: firstNonEmpty(p.sessionID, p.resumeID),
+		Duration: res.Duration, ExitCode: res.ExitCode, StderrTail: tail(stderr, 2000), PermissionDenials: denials}
+	if runErr != nil {
+		return provider.Event{Type: provider.EventError, Result: partial, Err: errors.Join(provider.ErrExecution, runErr)}
+	}
+	msg := lastLine(stderr)
+	if msg == "" {
+		msg = fmt.Sprintf("agy exited with code %d without a result", res.ExitCode)
+	}
+	if p.badLines > 0 {
+		msg += fmt.Sprintf(" (%d unparseable output lines)", p.badLines)
+	}
+	return provider.Event{Type: provider.EventError, Result: partial,
+		Err: fmt.Errorf("%w: %s", provider.ClassifyStderr(stderr), provider.Truncate(msg, 300))}
+}
+
+// permissionNotices extracts soft-deny notices that agy prints to stderr when
+// an action needed approval that a headless run cannot grant.
+func permissionNotices(stderr string) []string {
+	var out []string
+	for _, l := range strings.Split(stderr, "\n") {
+		ll := strings.ToLower(l)
+		if strings.Contains(ll, "permission") && (strings.Contains(ll, "denied") || strings.Contains(ll, "not granted") || strings.Contains(ll, "requires approval")) {
+			out = append(out, provider.Truncate(strings.TrimSpace(l), 200))
+		}
+	}
+	return out
+}
+
+func summarizeParams(raw json.RawMessage) string {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	for _, k := range []string{"path", "file_path", "AbsolutePath", "TargetFile", "command", "CommandLine", "query", "url"} {
+		if v, ok := m[k].(string); ok && v != "" {
+			return provider.Truncate(security.Redact(v), 120)
+		}
+	}
+	return ""
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return "…" + s[len(s)-n:]
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}

@@ -1,0 +1,280 @@
+// Package config loads, merges, validates and persists ROrchestrator
+// configuration. Configuration never contains provider credentials: providers
+// authenticate through their own native CLIs.
+package config
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Routing modes.
+const (
+	ModeAuto        = "auto"
+	ModeClaude      = "claude"
+	ModeAntigravity = "antigravity"
+	ModeManual      = "manual"
+	ModeCrossReview = "cross-review"
+)
+
+// Permission policies.
+const (
+	PolicyReadOnly = "read-only"
+	PolicyEdit     = "edit"
+	PolicyFull     = "full"
+)
+
+// Duration is a time.Duration that (un)marshals as a Go duration string.
+type Duration struct{ time.Duration }
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := time.ParseDuration(strings.TrimSpace(string(b)))
+	if err != nil {
+		return fmt.Errorf("invalid duration %q: %w", b, err)
+	}
+	d.Duration = v
+	return nil
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
+
+// Config is the complete effective configuration.
+type Config struct {
+	General      General              `toml:"general"`
+	Context      Context              `toml:"context"`
+	Optimization Optimization         `toml:"optimization"`
+	Session      Session              `toml:"session"`
+	Execution    Execution            `toml:"execution"`
+	Permissions  Permissions          `toml:"permissions"`
+	Review       Review               `toml:"review"`
+	Quality      Quality              `toml:"quality"`
+	Analytics    Analytics            `toml:"analytics"`
+	Storage      Storage              `toml:"storage"`
+	Security     Security             `toml:"security"`
+	Providers    map[string]*Provider `toml:"providers"`
+}
+
+// General settings.
+type General struct {
+	DefaultProvider string `toml:"default_provider"` // auto|claude|antigravity
+	RoutingMode     string `toml:"routing_mode"`     // auto|claude|antigravity|manual|cross-review
+	LogLevel        string `toml:"log_level"`        // error|warn|info|debug
+	Color           string `toml:"color"`            // auto|always|never
+}
+
+// Context retrieval budget preferences.
+type Context struct {
+	BudgetTokens      int      `toml:"budget_tokens"`
+	MaxFiles          int      `toml:"max_files"`
+	FullFileMaxTokens int      `toml:"full_file_max_tokens"`
+	MaxIndexFileBytes int64    `toml:"max_index_file_bytes"`
+	IncludeProjectMap bool     `toml:"include_project_map"`
+	IncludeMemory     bool     `toml:"include_memory"`
+	Exclude           []string `toml:"exclude"`
+}
+
+// Optimization toggles for the token saver engine.
+type Optimization struct {
+	SmartRetrieval  bool `toml:"smart_retrieval"`
+	Deduplication   bool `toml:"deduplication"`
+	Compression     bool `toml:"compression"`
+	SessionDedup    bool `toml:"session_dedup"`
+	OutputFiltering bool `toml:"output_filtering"`
+	ContextCache    bool `toml:"context_cache"`
+}
+
+// Session settings.
+type Session struct {
+	AutoReuse   bool     `toml:"auto_reuse"`
+	ReuseWindow Duration `toml:"reuse_window"`
+	MaxSessions int      `toml:"max_sessions"`
+}
+
+// Execution limits.
+type Execution struct {
+	Timeout       Duration `toml:"timeout"`
+	ReviewTimeout Duration `toml:"review_timeout"`
+	KillGrace     Duration `toml:"kill_grace"`
+	Isolation     string   `toml:"isolation"` // none|worktree
+}
+
+// Permissions control what agents may do.
+type Permissions struct {
+	Policy                string   `toml:"policy"`
+	ClaudeAllowedTools    []string `toml:"claude_allowed_tools"`
+	ClaudeDisallowedTools []string `toml:"claude_disallowed_tools"`
+}
+
+// Review settings.
+type Review struct {
+	CrossReview string `toml:"cross_review"` // off|auto|always
+	Reviewer    string `toml:"reviewer"`     // auto|claude|antigravity
+}
+
+// Quality verification settings.
+type Quality struct {
+	Enabled        bool     `toml:"enabled"`
+	RunBuild       bool     `toml:"run_build"`
+	RunTests       bool     `toml:"run_tests"`
+	RunLint        bool     `toml:"run_lint"`
+	MaxFixAttempts int      `toml:"max_fix_attempts"`
+	CommandTimeout Duration `toml:"command_timeout"`
+	Commands       Commands `toml:"commands"`
+}
+
+// Commands override auto-detected verification commands. Each command is an
+// argv array; no shell is involved.
+type Commands struct {
+	Build [][]string `toml:"build"`
+	Test  [][]string `toml:"test"`
+	Lint  [][]string `toml:"lint"`
+}
+
+// Analytics settings. Analytics are local-only.
+type Analytics struct {
+	Enabled bool `toml:"enabled"`
+}
+
+// Storage settings.
+type Storage struct {
+	RetentionDays int  `toml:"retention_days"`
+	KeepFullLogs  bool `toml:"keep_full_logs"`
+}
+
+// Security settings.
+type Security struct {
+	AllowShellCommands bool `toml:"allow_shell_commands"`
+	DetectInjection    bool `toml:"detect_injection"`
+}
+
+// Provider settings for one provider CLI.
+type Provider struct {
+	Enabled   bool     `toml:"enabled"`
+	Path      string   `toml:"path"`
+	Model     string   `toml:"model"`
+	ExtraArgs []string `toml:"extra_args"`
+}
+
+// Default returns the built-in default configuration.
+func Default() *Config {
+	return &Config{
+		General: General{DefaultProvider: "auto", RoutingMode: ModeAuto, LogLevel: "info", Color: "auto"},
+		Context: Context{
+			BudgetTokens: 12000, MaxFiles: 12, FullFileMaxTokens: 2500,
+			MaxIndexFileBytes: 512 << 10, IncludeProjectMap: true, IncludeMemory: true,
+		},
+		Optimization: Optimization{
+			SmartRetrieval: true, Deduplication: true, Compression: true,
+			SessionDedup: true, OutputFiltering: true, ContextCache: true,
+		},
+		Session:   Session{AutoReuse: false, ReuseWindow: Duration{2 * time.Hour}, MaxSessions: 200},
+		Execution: Execution{Timeout: Duration{30 * time.Minute}, ReviewTimeout: Duration{10 * time.Minute}, KillGrace: Duration{10 * time.Second}, Isolation: "none"},
+		Permissions: Permissions{
+			Policy: PolicyEdit,
+			ClaudeDisallowedTools: []string{
+				"Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)", "Bash(git reset --hard:*)",
+				"Bash(curl:*)", "Bash(wget:*)",
+			},
+		},
+		Review:    Review{CrossReview: "auto", Reviewer: "auto"},
+		Quality:   Quality{Enabled: true, RunBuild: true, RunTests: true, RunLint: true, MaxFixAttempts: 2, CommandTimeout: Duration{10 * time.Minute}},
+		Analytics: Analytics{Enabled: true},
+		Storage:   Storage{RetentionDays: 30, KeepFullLogs: true},
+		Security:  Security{AllowShellCommands: false, DetectInjection: true},
+		Providers: map[string]*Provider{
+			"claude":      {Enabled: true},
+			"antigravity": {Enabled: true},
+		},
+	}
+}
+
+// Validate checks enum values and ranges.
+func (c *Config) Validate() error {
+	var errs []string
+	oneOf := func(field, v string, allowed ...string) {
+		for _, a := range allowed {
+			if v == a {
+				return
+			}
+		}
+		errs = append(errs, fmt.Sprintf("%s=%q must be one of %s", field, v, strings.Join(allowed, ", ")))
+	}
+	oneOf("general.default_provider", c.General.DefaultProvider, "auto", "claude", "antigravity")
+	oneOf("general.routing_mode", c.General.RoutingMode, ModeAuto, ModeClaude, ModeAntigravity, ModeManual, ModeCrossReview)
+	oneOf("general.log_level", c.General.LogLevel, "error", "warn", "info", "debug")
+	oneOf("general.color", c.General.Color, "auto", "always", "never")
+	oneOf("permissions.policy", c.Permissions.Policy, PolicyReadOnly, PolicyEdit, PolicyFull)
+	oneOf("review.cross_review", c.Review.CrossReview, "off", "auto", "always")
+	oneOf("review.reviewer", c.Review.Reviewer, "auto", "claude", "antigravity")
+	oneOf("execution.isolation", c.Execution.Isolation, "none", "worktree")
+	if c.Context.BudgetTokens < 500 || c.Context.BudgetTokens > 400000 {
+		errs = append(errs, "context.budget_tokens must be between 500 and 400000")
+	}
+	if c.Context.MaxFiles < 1 || c.Context.MaxFiles > 200 {
+		errs = append(errs, "context.max_files must be between 1 and 200")
+	}
+	if c.Context.FullFileMaxTokens < 100 {
+		errs = append(errs, "context.full_file_max_tokens must be at least 100")
+	}
+	if c.Quality.MaxFixAttempts < 0 || c.Quality.MaxFixAttempts > 10 {
+		errs = append(errs, "quality.max_fix_attempts must be between 0 and 10")
+	}
+	if c.Execution.Timeout.Duration <= 0 {
+		errs = append(errs, "execution.timeout must be positive")
+	}
+	if c.Storage.RetentionDays < 0 {
+		errs = append(errs, "storage.retention_days must not be negative")
+	}
+	for name, p := range c.Providers {
+		if p == nil {
+			continue
+		}
+		if name != "claude" && name != "antigravity" {
+			errs = append(errs, fmt.Sprintf("providers.%s: unknown provider", name))
+		}
+		for _, a := range p.ExtraArgs {
+			if forbiddenExtraArg(a) {
+				errs = append(errs, fmt.Sprintf("providers.%s.extra_args: %q is not allowed; use permissions.policy=\"full\" instead", name, a))
+			}
+		}
+	}
+	for _, group := range [][][]string{c.Quality.Commands.Build, c.Quality.Commands.Test, c.Quality.Commands.Lint} {
+		for _, argv := range group {
+			if len(argv) == 0 {
+				errs = append(errs, "quality.commands entries must be non-empty argv arrays")
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid configuration:\n  - %s", strings.Join(errs, "\n  - "))
+	}
+	return nil
+}
+
+// forbiddenExtraArg blocks flags that would silently bypass permission
+// controls, authentication handling, or flags ROrchestrator manages itself.
+func forbiddenExtraArg(a string) bool {
+	l := strings.ToLower(strings.TrimSpace(a))
+	if strings.Contains(l, "dangerously") || strings.Contains(l, "bypasspermissions") {
+		return true
+	}
+	name, _, _ := strings.Cut(l, "=")
+	switch name {
+	case "-p", "--print", "--prompt", "--permission-mode", "--mode", "--resume", "-r",
+		"--continue", "-c", "--conversation", "--output-format", "--input-format",
+		"--api-key", "--settings", "--allowedtools", "--allowed-tools":
+		return true
+	}
+	return false
+}
+
+// ProviderConfig returns the provider settings, never nil.
+func (c *Config) ProviderConfig(name string) *Provider {
+	if p, ok := c.Providers[name]; ok && p != nil {
+		return p
+	}
+	return &Provider{Enabled: true}
+}

@@ -1,0 +1,140 @@
+package antigravity
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
+	"github.com/RidTheWann/ROrchestrator/internal/provider/providertest"
+)
+
+func TestMain(m *testing.M) {
+	providertest.Run()
+	os.Exit(m.Run())
+}
+
+func setup(t *testing.T, scenario string) (*Adapter, string) {
+	t.Helper()
+	provider.ResetCache()
+	_, ap := providertest.Install(t)
+	rec := filepath.Join(t.TempDir(), "rec.jsonl")
+	t.Setenv("FAKE_SCENARIO", scenario)
+	t.Setenv("FAKE_RECORD", rec)
+	return New(ap), rec
+}
+
+func TestDetect(t *testing.T) {
+	a, _ := setup(t, "success")
+	inst, err := a.Detect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := inst.Capabilities
+	if inst.Version != "1.5.9" || !c.StreamJSON || !c.StreamJSONInput || !c.Resume || !c.HasMode("plan") || !c.HasMode("accept-edits") {
+		t.Fatalf("%+v", inst)
+	}
+}
+
+func TestAuth(t *testing.T) {
+	a, _ := setup(t, "success")
+	if st, _ := a.AuthStatus(context.Background()); st.State != provider.AuthOK {
+		t.Fatalf("%+v", st)
+	}
+	t.Setenv("FAKE_SCENARIO", "logged_out")
+	if st, _ := a.AuthStatus(context.Background()); st.State != provider.AuthMissing {
+		t.Fatalf("%+v", st)
+	}
+	if ParseAuthStatus(7).State != provider.AuthUnknown {
+		t.Fatal("unknown exit code")
+	}
+}
+
+func TestExecute(t *testing.T) {
+	a, rec := setup(t, "success")
+	ch, err := a.Execute(context.Background(), provider.TaskRequest{Prompt: "review this", Permission: provider.PermReadOnly, Timeout: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	var tools []string
+	res, err := provider.Collect(ch, func(e provider.Event) {
+		if e.Type == provider.EventText {
+			text.WriteString(e.Text)
+		}
+		if e.Type == provider.EventToolUse {
+			tools = append(tools, e.Tool+":"+e.Detail)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text.String() != "Reviewed the code.\n" || res.Text != "Reviewed the code.\n" {
+		t.Fatalf("text=%q res=%q", text.String(), res.Text)
+	}
+	if len(tools) != 1 || tools[0] != "view_file:main.go" {
+		t.Fatalf("tools %v", tools)
+	}
+	if res.SessionID != "055a398f-db14-4c5f-abbb-1bf03f8120a7" || res.Usage.InputTokens != 10415 || res.Usage.ThinkingTokens != 616 || res.Usage.CacheReadTokens != 8113 || !res.Usage.Reported {
+		t.Fatalf("%+v", res)
+	}
+	if res.Usage.CostReported {
+		t.Fatal("agy does not report cost")
+	}
+	if len(res.PermissionDenials) != 1 {
+		t.Fatalf("denials %v", res.PermissionDenials)
+	}
+	r := providertest.ReadRecords(t, rec)[0]
+	args := strings.Join(r.Args, " ")
+	if !strings.Contains(args, "--input-format stream-json --output-format stream-json") || !strings.Contains(args, "--mode plan") {
+		t.Fatalf("args %q", args)
+	}
+	var msg struct {
+		Event   string                   `json:"event"`
+		Message struct{ Content string } `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(r.Stdin)), &msg); err != nil || msg.Event != "user" || msg.Message.Content != "review this" {
+		t.Fatalf("stdin %q %v", r.Stdin, err)
+	}
+}
+
+func TestResume(t *testing.T) {
+	a, rec := setup(t, "success")
+	ch, _ := provider.Resume(context.Background(), a, "conv-9", provider.TaskRequest{Prompt: "more"})
+	res, err := provider.Collect(ch, nil)
+	if err != nil || res.SessionID != "conv-9" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if !strings.Contains(strings.Join(providertest.ReadRecords(t, rec)[0].Args, " "), "--conversation conv-9 ") {
+		t.Fatal("missing --conversation")
+	}
+}
+
+func TestErrors(t *testing.T) {
+	for scen, want := range map[string]error{"auth_fail": provider.ErrAuth, "error_result": provider.ErrExecution, "garbage": provider.ErrExecution} {
+		t.Run(scen, func(t *testing.T) {
+			a, _ := setup(t, scen)
+			ch, _ := a.Execute(context.Background(), provider.TaskRequest{Prompt: "x", Timeout: 20 * time.Second})
+			if _, err := provider.Collect(ch, nil); !errors.Is(err, want) {
+				t.Fatalf("err=%v", err)
+			}
+		})
+	}
+}
+
+func TestArgvFallback(t *testing.T) {
+	caps := ParseCapabilities("-p, --print\n --output-format text|json|stream-json\n --mode accept-edits|plan")
+	inv, err := BuildInvocation(provider.TaskRequest{Prompt: "hi"}, caps)
+	if err != nil || inv.Args[0] != "-p" || inv.Args[1] != "hi" || inv.Stdin != nil {
+		t.Fatalf("%+v %v", inv, err)
+	}
+	big := strings.Repeat("x", maxArgPrompt+1)
+	if _, err := BuildInvocation(provider.TaskRequest{Prompt: big}, caps); !errors.Is(err, provider.ErrUnsupported) {
+		t.Fatal("oversized argv prompt must fail")
+	}
+}

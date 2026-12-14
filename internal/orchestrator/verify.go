@@ -1,0 +1,262 @@
+package orchestrator
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/RidTheWann/ROrchestrator/internal/contextpack"
+	"github.com/RidTheWann/ROrchestrator/internal/gitx"
+	"github.com/RidTheWann/ROrchestrator/internal/index"
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
+	"github.com/RidTheWann/ROrchestrator/internal/quality"
+	"github.com/RidTheWann/ROrchestrator/internal/router"
+	"github.com/RidTheWann/ROrchestrator/internal/security"
+	"github.com/RidTheWann/ROrchestrator/internal/session"
+)
+
+func (e *Engine) qualityOpts(workDir string, idx *index.Index, logDir string) quality.RunOptions {
+	return quality.RunOptions{Dir: workDir, Timeout: e.Cfg.Quality.CommandTimeout.Duration, LogDir: logDir,
+		Policy: security.CommandPolicy{AllowShell: e.Cfg.Security.AllowShellCommands}, KnownFiles: knownFiles(idx),
+		NoFilter: !e.Cfg.Optimization.OutputFiltering}
+}
+
+// verifyAndFix runs targeted checks for the changed files; on failure it
+// resumes the same provider session with only the focused failure context,
+// then re-runs just the failed checks, and finally the full targeted set once
+// to catch regressions introduced by the fix.
+func (e *Engine) verifyAndFix(ctx context.Context, rep *RunReport, idx *index.Index, sess *session.Session,
+	d router.Decision, workDir string, g *gitx.Git, snap *gitx.Snapshot) {
+	changed := rep.ChangedFiles
+	if g == nil {
+		changed = nil // unknown: verify everything
+	}
+	checks := quality.Detect(workDir, e.Cfg.Quality, changed)
+	if len(checks) == 0 {
+		rep.Status, rep.VerifyNote = StatusUnverified, "no applicable build/test/lint commands detected for the changed files (configure [quality.commands])"
+		e.Out.Warn(rep.VerifyNote)
+		return
+	}
+	e.Out.Stage("Verify", fmt.Sprintf("%d checks", len(checks)))
+	ver := quality.Run(ctx, checks, e.qualityOpts(workDir, idx, rep.LogDir))
+	e.reportChecks(ver)
+	for attempt := 1; attempt <= e.Cfg.Quality.MaxFixAttempts && ver.Failed > 0 && ctx.Err() == nil; attempt++ {
+		rep.FixAttempts = attempt
+		e.Out.Stage("Fix", fmt.Sprintf("attempt %d/%d: sending focused failure context to %s", attempt, e.Cfg.Quality.MaxFixAttempts, d.Primary))
+		if _, err := idx.Update(ctx, index.Options{MaxFileBytes: e.Cfg.Context.MaxIndexFileBytes, Exclude: e.Cfg.Context.Exclude}); err != nil {
+			e.Out.Warn("index refresh failed: " + err.Error())
+		}
+		focus := mergeUnique(ver.FailingPaths, rep.ChangedFiles)
+		fixTask := "The changes you made for the task below fail verification. Fix the failures.\nOriginal task: " + rep.Task
+		q := e.query(fixTask+"\n"+strings.Join(ver.FailingPaths, " "), d.BudgetTokens/2, 6, focus)
+		sel := e.retrieve(idx, q)
+		pack := contextpack.Build(contextpack.Input{
+			Task: fixTask, Role: contextpack.RoleFix, Selection: sel,
+			Attachments: []contextpack.Attachment{{Label: "Failing checks", Content: ver.FailureContext()}},
+			PriorChunks: sess.SentChunks, PriorProjectMapHash: sess.ProjectMapHash,
+			Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression,
+			Resumed: sess.ProviderSessionID != "" && e.Cfg.Optimization.SessionDedup,
+		})
+		inv := e.invoke(ctx, rep, invokeArgs{provider: d.Primary, role: contextpack.RoleFix, permission: d.Permission,
+			pack: pack, sel: sel, sess: sess, resumed: sess.ProviderSessionID != "", workDir: workDir,
+			timeout: e.Cfg.Execution.Timeout.Duration, step: attempt + 1, filtered: ver.FilteredTokensSaved()})
+		if inv.Status != "ok" {
+			rep.warn(e, "fix attempt failed: "+inv.Error)
+			break
+		}
+		if inv.Result != nil {
+			rep.Result = inv.Result.Text
+		}
+		if g != nil && snap != nil {
+			if ch, err := g.ChangedSince(ctx, snap); err == nil {
+				rep.ChangedFiles = ch
+			}
+		}
+		// Re-run only what failed first.
+		e.Out.Stage("Verify", "re-running failed checks")
+		retry := quality.Run(ctx, ver.FailedChecks(), e.qualityOpts(workDir, idx, rep.LogDir))
+		e.reportChecks(retry)
+		if retry.Failed > 0 {
+			ver = mergeReports(ver, retry)
+			continue
+		}
+		// Then the full targeted set for the (possibly larger) change set.
+		e.Out.Stage("Verify", "full targeted re-check after fix")
+		changed = rep.ChangedFiles
+		if g == nil {
+			changed = nil
+		}
+		ver = quality.Run(ctx, quality.Detect(workDir, e.Cfg.Quality, changed), e.qualityOpts(workDir, idx, rep.LogDir))
+		e.reportChecks(ver)
+	}
+	rep.Verification = &ver
+	switch {
+	case ver.Failed > 0:
+		rep.Status = StatusVerificationFailed
+	case ver.Ran == 0:
+		rep.Status, rep.VerifyNote = StatusUnverified, "all checks were skipped (see reasons)"
+	default:
+		rep.Status = StatusSuccess
+	}
+}
+
+// mergeReports replaces results of re-run checks in base.
+func mergeReports(base, retry quality.Report) quality.Report {
+	byCmd := map[string]quality.Result{}
+	for _, r := range retry.Results {
+		byCmd[r.Check.String()] = r
+	}
+	out := quality.Report{FailingPaths: retry.FailingPaths}
+	for _, r := range base.Results {
+		if nr, ok := byCmd[r.Check.String()]; ok {
+			r = nr
+		}
+		out.Results = append(out.Results, r)
+		switch r.Status {
+		case "skipped":
+			out.Skipped++
+		case "failed", "error":
+			out.Ran++
+			out.Failed++
+		default:
+			out.Ran++
+		}
+	}
+	return out
+}
+
+func (e *Engine) reportChecks(r quality.Report) {
+	for _, res := range r.Results {
+		msg := fmt.Sprintf("%-7s %s: %s", res.Status, res.Check.Kind, res.Check.String())
+		if res.Detail != "" {
+			msg += " (" + res.Detail + ")"
+		}
+		if res.Status == "failed" || res.Status == "error" {
+			e.Out.Warn(msg)
+		} else {
+			e.Out.Info(msg)
+		}
+	}
+}
+
+// reviewRun performs the independent read-only review after a run.
+func (e *Engine) reviewRun(ctx context.Context, rep *RunReport, d router.Decision, workDir string, g *gitx.Git) {
+	if g == nil {
+		rep.warn(e, "review skipped: not a git repository")
+		return
+	}
+	e.Out.Stage("Review", "independent read-only review by "+d.Reviewer)
+	text, err := e.review(ctx, rep, d.Reviewer, "Independently review the changes made for this task: "+rep.Task, rep.ChangedFiles, "", workDir, g, d.BudgetTokens)
+	rep.ReviewProvider = d.Reviewer
+	if err != nil {
+		rep.warn(e, "review failed: "+err.Error())
+		return
+	}
+	rep.ReviewText = text
+}
+
+// review builds a diff-based review prompt and runs it read-only in a fresh
+// provider session. It warns if the reviewer modified files anyway.
+func (e *Engine) review(ctx context.Context, rep *RunReport, reviewer, task string, paths []string, base, workDir string, g *gitx.Git, budget int) (string, error) {
+	diff, err := g.Diff(ctx, base, paths)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(diff) == "" {
+		return "", fmt.Errorf("no changes to review")
+	}
+	idx, _, err := e.LoadIndex(ctx)
+	if err != nil {
+		return "", err
+	}
+	diffText, omitted := capDiff(diff, budget)
+	if len(omitted) > 0 {
+		rep.warn(e, fmt.Sprintf("diff exceeds the review budget; %d files listed for the reviewer to read directly", len(omitted)))
+	}
+	focus := changedPathsFromDiff(diff)
+	sel := e.retrieve(idx, e.query(task+" "+strings.Join(focus, " "), budget/3, 4, focus))
+	atts := []contextpack.Attachment{{Label: "Changes under review (git diff)", Content: diffText}}
+	if len(omitted) > 0 {
+		atts = append(atts, contextpack.Attachment{Label: "Changed files not shown in the diff (read them directly)", Content: strings.Join(omitted, "\n")})
+	}
+	pack := contextpack.Build(contextpack.Input{Task: task, Role: contextpack.RoleReview, Constraints: baseConstraints(contextpack.RoleReview),
+		Selection: sel, Attachments: atts, Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression})
+	snap, _ := g.TakeSnapshot(ctx)
+	fp := e.fingerprint()
+	sess := newSession(reviewer, e.Root, fp, e.Branch, workDir)
+	inv := e.invoke(ctx, rep, invokeArgs{provider: reviewer, role: contextpack.RoleReview, permission: provider.PermReadOnly,
+		pack: pack, sel: sel, sess: sess, workDir: workDir, timeout: e.Cfg.Execution.ReviewTimeout.Duration, step: len(rep.Invocations) + 1})
+	if snap != nil {
+		if ch, err := g.ChangedSince(ctx, snap); err == nil && len(ch) > 0 {
+			rep.warn(e, "the reviewer modified files despite read-only mode: "+strings.Join(ch, ", "))
+		}
+	}
+	if inv.Status != "ok" {
+		return "", inv.Err()
+	}
+	if inv.Result == nil {
+		return "", fmt.Errorf("reviewer returned no result")
+	}
+	return inv.Result.Text, nil
+}
+
+// capDiff keeps whole per-file sections until the estimated budget is used.
+func capDiff(diff string, budget int) (string, []string) {
+	sections := splitDiff(diff)
+	var b strings.Builder
+	var omitted []string
+	used := 0
+	for _, s := range sections {
+		t := len(s.text) / 3 // conservative token estimate for diffs
+		if used+t > budget && used > 0 {
+			omitted = append(omitted, s.path)
+			continue
+		}
+		if t > budget {
+			// A single huge file diff: keep its head and say so.
+			s.text = s.text[:budget*3] + "\n[diff truncated: read " + s.path + " directly for the rest]\n"
+			t = budget
+		}
+		used += t
+		b.WriteString(s.text)
+	}
+	return b.String(), omitted
+}
+
+type diffSection struct{ path, text string }
+
+func splitDiff(diff string) []diffSection {
+	var out []diffSection
+	var cur *diffSection
+	for _, l := range strings.SplitAfter(diff, "\n") {
+		if strings.HasPrefix(l, "diff --git ") {
+			if cur != nil {
+				out = append(out, *cur)
+			}
+			f := strings.Fields(l)
+			p := ""
+			if len(f) >= 4 {
+				p = strings.TrimPrefix(f[3], "b/")
+			}
+			cur = &diffSection{path: p}
+		}
+		if cur == nil {
+			cur = &diffSection{}
+		}
+		cur.text += l
+	}
+	if cur != nil {
+		out = append(out, *cur)
+	}
+	return out
+}
+
+func changedPathsFromDiff(diff string) []string {
+	var out []string
+	for _, s := range splitDiff(diff) {
+		if s.path != "" {
+			out = append(out, s.path)
+		}
+	}
+	return out
+}

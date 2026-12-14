@@ -1,0 +1,377 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/RidTheWann/ROrchestrator/internal/config"
+	"github.com/RidTheWann/ROrchestrator/internal/memory"
+	"github.com/RidTheWann/ROrchestrator/internal/metrics"
+	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
+	"github.com/RidTheWann/ROrchestrator/internal/retrieval"
+	"github.com/RidTheWann/ROrchestrator/internal/router"
+	"github.com/RidTheWann/ROrchestrator/internal/ui"
+)
+
+func (a *App) cmdContext(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usagef("usage: rorch context inspect | rorch context explain \"<task>\"")
+	}
+	sub, rest := args[0], args[1:]
+	root, cfg, err := a.load(ctx)
+	if err != nil {
+		return err
+	}
+	eng := orchestrator.New(ctx, root, cfg.Config, nil)
+	switch sub {
+	case "inspect":
+		fs := a.newFlags("context inspect", "context inspect [--files]")
+		files := fs.Bool("files", false, "list every indexed file")
+		if _, err := parse(fs, rest); err != nil {
+			return err
+		}
+		idx, st, err := eng.LoadIndex(ctx)
+		if err != nil {
+			return err
+		}
+		if a.jsonOut {
+			out := map[string]any{"root": root, "updated_at": idx.UpdatedAt, "stats": st, "excluded": idx.Excluded, "map": idx.Map}
+			if *files {
+				out["files"] = idx.SortedPaths()
+			}
+			return a.printJSON(out)
+		}
+		a.out.Title("Project context")
+		a.out.Rows([][]string{
+			{"Root", root}, {"Indexed files", fmt.Sprint(st.Total)},
+			{"Index update", fmt.Sprintf("%d new, %d updated, %d removed, %d reused in %s", st.Added, st.Updated, st.Removed, st.Reused, st.Duration.Round(time.Millisecond))},
+			{"Project size", fmt.Sprintf("≈%s tokens (estimate)", ui.Num(int64(idx.Map.TotalTokens)))},
+		})
+		if len(idx.Excluded) > 0 {
+			var ex []string
+			for k, v := range idx.Excluded {
+				ex = append(ex, fmt.Sprintf("%s: %d", k, v))
+			}
+			sort.Strings(ex)
+			a.out.Rows([][]string{{"Excluded", strings.Join(ex, ", ")}})
+		}
+		a.out.Println()
+		a.out.Println(idx.Map.Summary(0))
+		if len(idx.Map.Interfaces) > 0 {
+			a.out.Println("Interfaces: " + strings.Join(limit(idx.Map.Interfaces, 15), ", "))
+		}
+		if len(idx.Map.ModuleGraph) > 0 {
+			a.out.Println()
+			a.out.Section("Module graph")
+			var keys []string
+			for k := range idx.Map.ModuleGraph {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range limit(keys, 30) {
+				a.out.Println(fmt.Sprintf("  %s → %s", k, strings.Join(idx.Map.ModuleGraph[k], ", ")))
+			}
+		}
+		if *files {
+			a.out.Println()
+			for _, p := range idx.SortedPaths() {
+				f := idx.Files[p]
+				a.out.Println(fmt.Sprintf("  %-60s %-12s %6d lines  ≈%d tok", p, f.Lang, f.Lines, f.Tokens))
+			}
+		}
+		return nil
+	case "explain":
+		fs := a.newFlags("context explain", `context explain "<task>"`)
+		pos, err := parse(fs, rest)
+		if err != nil {
+			return err
+		}
+		task := strings.TrimSpace(strings.Join(pos, " "))
+		if task == "" {
+			return usagef("usage: rorch context explain \"<task>\"")
+		}
+		idx, _, err := eng.LoadIndex(ctx)
+		if err != nil {
+			return err
+		}
+		cl := router.Classify(task, 0)
+		sel := retrieval.Retrieve(idx, retrieval.Query{Task: task, BudgetTokens: cfg.Context.BudgetTokens, MaxFiles: cfg.Context.MaxFiles,
+			FullFileMaxTokens: cfg.Context.FullFileMaxTokens, DetectInjection: cfg.Security.DetectInjection})
+		if a.jsonOut {
+			for i := range sel.Files {
+				for j := range sel.Files[i].Chunks {
+					sel.Files[i].Chunks[j].Content = ""
+				}
+			}
+			return a.printJSON(map[string]any{"classification": cl, "selection": sel})
+		}
+		a.out.Title("Why these files?")
+		a.out.Println(a.out.Dim("Query terms: " + strings.Join(sel.QueryTerms, ", ")))
+		a.out.Println()
+		rep := &orchestrator.RunReport{Selection: sel}
+		a.printSelection(rep)
+		a.out.Println()
+		a.out.Println(a.out.Dim("Modes: full = whole file, excerpt = outline + relevant line ranges, reference = listed only (budget exhausted)."))
+		return nil
+	}
+	return usagef("unknown context subcommand %q (inspect | explain)", sub)
+}
+
+func (a *App) cmdStats(ctx context.Context, args []string) error {
+	fs := a.newFlags("stats", "stats [--savings] [--since 7d]")
+	savings := fs.Bool("savings", false, "show measured provider usage and local optimization estimates separately")
+	since := fs.String("since", "", "only include records newer than this duration (e.g. 24h, 7d)")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	root, _, err := a.load(ctx)
+	if err != nil {
+		return err
+	}
+	var from time.Time
+	if *since != "" {
+		d, err := parseSince(*since)
+		if err != nil {
+			return usagef("invalid --since: %v", err)
+		}
+		from = time.Now().Add(-d)
+	}
+	recs, err := metrics.Load(root)
+	if err != nil {
+		return err
+	}
+	s := metrics.Aggregate(recs, from)
+	if a.jsonOut {
+		return a.printJSON(s)
+	}
+	p := a.out
+	p.Title("ROrchestrator usage")
+	if s.Invocations == 0 {
+		p.Println("No recorded agent invocations yet.")
+		return nil
+	}
+	p.Rows([][]string{{"Runs", fmt.Sprint(s.Runs)}, {"Agent invocations", fmt.Sprint(s.Invocations)}})
+	p.Println()
+	p.Section("Reported by provider CLIs (measured)")
+	rows := [][]string{{p.Bold("PROVIDER"), p.Bold("CALLS"), p.Bold("WITH USAGE"), p.Bold("INPUT"), p.Bold("OUTPUT"), p.Bold("CACHE READ"), p.Bold("CACHE WRITE"), p.Bold("COST")}}
+	for _, ps := range append(s.Providers, s.Total) {
+		cost := "-"
+		if ps.Reported.CostReported {
+			cost = fmt.Sprintf("$%.4f", ps.Reported.CostUSD)
+		}
+		in, out, cr, cw := "-", "-", "-", "-"
+		if ps.Reported.Reported {
+			in, out, cr, cw = ui.Num(ps.Reported.InputTokens), ui.Num(ps.Reported.OutputTokens), ui.Num(ps.Reported.CacheReadTokens), ui.Num(ps.Reported.CacheWriteTokens)
+		}
+		rows = append(rows, []string{ps.Provider, fmt.Sprint(ps.Invocations), fmt.Sprint(ps.ReportedCalls), in, out, cr, cw, cost})
+	}
+	p.Rows(rows)
+	p.Println(p.Dim("  Costs are shown only when a CLI reports them; subscription usage cannot be derived exactly from token counts."))
+	if !*savings {
+		p.Println()
+		p.Println(p.Dim("Run `rorch stats --savings` for local optimization estimates."))
+		return nil
+	}
+	e := s.Total.Estimated
+	withheld := e.CandidateTokens - e.ContextTokens - e.DedupRemovedTokens - e.CompressionSavedTokens
+	if withheld < 0 {
+		withheld = 0
+	}
+	p.Println()
+	p.Section("Local estimates (heuristic token counts, not billing data)")
+	p.Rows([][]string{
+		{"Prompt tokens sent", "≈" + ui.Num(int64(e.PromptTokens))},
+		{"  of which retrieved context", "≈" + ui.Num(int64(e.ContextTokens))},
+		{"Relevant files, if sent whole", "≈" + ui.Num(int64(e.CandidateTokens))},
+		{"Withheld by targeted selection", "≈" + ui.Num(int64(withheld)) + "  (agents may still read these files themselves)"},
+		{"Removed by deduplication", "≈" + ui.Num(int64(e.DedupRemovedTokens)) + fmt.Sprintf("  (%d chunks)", s.ChunksDeduped)},
+		{"Removed by compression", "≈" + ui.Num(int64(e.CompressionSavedTokens))},
+		{"Command output filtered", "≈" + ui.Num(int64(e.OutputFilteredTokens))},
+	})
+	p.Println(p.Dim("  These are local estimates of prompt size; they are not guaranteed savings and are not provider measurements."))
+	return nil
+}
+
+func parseSince(s string) (time.Duration, error) {
+	if strings.HasSuffix(s, "d") {
+		var n int
+		if _, err := fmt.Sscanf(strings.TrimSuffix(s, "d"), "%d", &n); err != nil || n <= 0 {
+			return 0, fmt.Errorf("bad day count %q", s)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	return time.ParseDuration(s)
+}
+
+func (a *App) cmdConfig(ctx context.Context, args []string) error {
+	sub := "show"
+	if len(args) > 0 {
+		sub, args = args[0], args[1:]
+	}
+	root, err := a.projectRoot(ctx)
+	if err != nil {
+		return err
+	}
+	switch sub {
+	case "show":
+		cfg, err := config.Load(root)
+		if err != nil {
+			return err
+		}
+		if a.jsonOut {
+			return a.printJSON(cfg.Config)
+		}
+		b, err := config.Encode(cfg.Config)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Stdout, "# effective configuration (user: %s, project: %s)\n", existsLabel(cfg.UserPath), existsLabel(cfg.ProjectPath))
+		for _, w := range cfg.Warnings {
+			fmt.Fprintln(a.Stdout, "# warning: "+w)
+		}
+		_, err = a.Stdout.Write(b)
+		return err
+	case "path":
+		up, err := config.UserConfigPath()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Stdout, "user:    %s\nproject: %s\n", up, config.ProjectConfigPath(root))
+		return nil
+	case "get":
+		if len(args) != 1 {
+			return usagef("usage: rorch config get <section.key>")
+		}
+		cfg, err := config.Load(root)
+		if err != nil {
+			return err
+		}
+		for _, w := range cfg.Warnings {
+			fmt.Fprintln(a.Stderr, "warning: "+w) // stderr keeps stdout a clean value
+		}
+		v, err := config.GetKey(cfg.Config, args[0])
+		if err != nil {
+			return err
+		}
+		if a.jsonOut {
+			return a.printJSON(v)
+		}
+		fmt.Fprintln(a.Stdout, v)
+		return nil
+	case "set":
+		fs := a.newFlags("config set", "config set <section.key> <value> [--project]")
+		project := fs.Bool("project", false, "write to the project config instead of the user config")
+		pos, err := parse(fs, args)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 2 {
+			return usagef("usage: rorch config set <section.key> <value> [--project]")
+		}
+		path, err := config.UserConfigPath()
+		if err != nil {
+			return err
+		}
+		if *project {
+			path = config.ProjectConfigPath(root)
+		}
+		if err := config.SetKey(path, pos[0], config.ParseValue(pos[1])); err != nil {
+			return err
+		}
+		if *project {
+			if err := config.Trust(root); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintf(a.Stdout, "set %s in %s\n", pos[0], path)
+		return nil
+	case "trust":
+		if _, err := os.Stat(config.ProjectConfigPath(root)); err != nil {
+			return fmt.Errorf("no project config at %s", config.ProjectConfigPath(root))
+		}
+		if err := config.Trust(root); err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Stdout, "trusted %s (any later edit revokes trust)\n", config.ProjectConfigPath(root))
+		return nil
+	}
+	return usagef("unknown config subcommand %q (show | path | get | set | trust)", sub)
+}
+
+func existsLabel(p string) string {
+	if p == "" {
+		return "none"
+	}
+	if _, err := os.Stat(p); err != nil {
+		return p + " (absent)"
+	}
+	return p
+}
+
+func (a *App) cmdMemory(ctx context.Context, args []string) error {
+	sub := "list"
+	if len(args) > 0 {
+		sub, args = args[0], args[1:]
+	}
+	root, _, err := a.load(ctx)
+	if err != nil {
+		return err
+	}
+	m, err := memory.Load(root)
+	if err != nil {
+		return err
+	}
+	switch sub {
+	case "list":
+		if a.jsonOut {
+			return a.printJSON(m.Items)
+		}
+		if len(m.Items) == 0 {
+			a.out.Println("Project memory is empty. Add decisions with `rorch memory add --decision \"...\"`.")
+			return nil
+		}
+		for _, it := range m.Items {
+			label := it.Kind
+			if it.Summary {
+				label += ", summary"
+			}
+			a.out.Println(fmt.Sprintf("%s [%s] %s %s", it.ID, label, it.Text, a.out.Dim(it.Source)))
+		}
+		return nil
+	case "add":
+		fs := a.newFlags("memory add", `memory add [--decision] "text"`)
+		decision := fs.Bool("decision", false, "record an architecture decision (weighted higher in retrieval)")
+		source := fs.String("source", "", "source reference, e.g. docs/adr/001.md")
+		pos, err := parse(fs, args)
+		if err != nil {
+			return err
+		}
+		text := strings.TrimSpace(strings.Join(pos, " "))
+		if text == "" {
+			return usagef("memory text is empty")
+		}
+		kind := memory.KindNote
+		if *decision {
+			kind = memory.KindDecision
+		}
+		it := m.Add(kind, text, *source, false)
+		if err := m.Save(); err != nil {
+			return err
+		}
+		fmt.Fprintln(a.Stdout, "added", it.ID)
+		return nil
+	case "remove", "rm":
+		if len(args) != 1 {
+			return usagef("usage: rorch memory remove <id>")
+		}
+		if !m.Remove(args[0]) {
+			return fmt.Errorf("memory item %s not found", args[0])
+		}
+		return m.Save()
+	}
+	return usagef("unknown memory subcommand %q (list | add | remove)", sub)
+}

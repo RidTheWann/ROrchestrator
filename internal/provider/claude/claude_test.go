@@ -1,0 +1,185 @@
+package claude
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
+	"github.com/RidTheWann/ROrchestrator/internal/provider/providertest"
+)
+
+func TestMain(m *testing.M) {
+	providertest.Run()
+	os.Exit(m.Run())
+}
+
+func setup(t *testing.T, scenario string) (*Adapter, string) {
+	t.Helper()
+	provider.ResetCache()
+	cp, _ := providertest.Install(t)
+	rec := filepath.Join(t.TempDir(), "rec.jsonl")
+	t.Setenv("FAKE_SCENARIO", scenario)
+	t.Setenv("FAKE_RECORD", rec)
+	return New(cp), rec
+}
+
+func TestDetectAndCapabilities(t *testing.T) {
+	a, _ := setup(t, "success")
+	inst, err := a.Detect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst.Version != "2.1.346" {
+		t.Fatalf("version %q", inst.Version)
+	}
+	c := inst.Capabilities
+	if !c.StreamJSON || !c.Resume || !c.HasMode("acceptEdits") || !c.HasMode("dontAsk") || !c.Has("--verbose") {
+		t.Fatalf("caps %+v", c)
+	}
+}
+
+func TestNotInstalled(t *testing.T) {
+	a := New(filepath.Join(t.TempDir(), "nope"))
+	if _, err := a.Detect(context.Background()); !errors.Is(err, provider.ErrNotInstalled) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestAuthStatus(t *testing.T) {
+	a, _ := setup(t, "success")
+	st, err := a.AuthStatus(context.Background())
+	if err != nil || st.State != provider.AuthOK || st.Method != "oauth_token" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if strings.Contains(st.Detail+st.Method, "@") {
+		t.Fatal("auth status leaked account identity")
+	}
+	t.Setenv("FAKE_SCENARIO", "logged_out")
+	st, _ = a.AuthStatus(context.Background())
+	if st.State != provider.AuthMissing {
+		t.Fatalf("%+v", st)
+	}
+	if ParseAuthStatus([]byte("garbage"), 2).State != provider.AuthUnknown {
+		t.Fatal("garbage should be unknown")
+	}
+}
+
+func TestExecuteStreamsAndParses(t *testing.T) {
+	a, rec := setup(t, "success")
+	ch, err := a.Execute(context.Background(), provider.TaskRequest{Prompt: "do the thing", WorkDir: t.TempDir(), Permission: provider.PermEdit, Timeout: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var types []provider.EventType
+	res, err := provider.Collect(ch, func(e provider.Event) { types = append(types, e.Type) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SessionID != "11111111-2222-3333-4444-555555555555" || res.Text != "Done: task complete." {
+		t.Fatalf("%+v", res)
+	}
+	u := res.Usage
+	if !u.Reported || u.InputTokens != 100 || u.OutputTokens != 50 || u.CacheReadTokens != 1000 || u.CacheWriteTokens != 200 || !u.CostReported {
+		t.Fatalf("usage %+v", u)
+	}
+	want := []provider.EventType{provider.EventInit, provider.EventText, provider.EventToolUse, provider.EventResult}
+	if strings.Join(evStr(types), ",") != strings.Join(evStr(want), ",") {
+		t.Fatalf("events %v", types)
+	}
+	r := providertest.ReadRecords(t, rec)
+	if len(r) != 1 || r[0].Stdin != "do the thing" {
+		t.Fatalf("records %+v", r)
+	}
+	args := strings.Join(r[0].Args, " ")
+	for _, want := range []string{"-p", "--output-format stream-json", "--verbose", "--permission-mode acceptEdits", "--permission-prompts none"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("args %q missing %q", args, want)
+		}
+	}
+	if strings.Contains(args, "do the thing") {
+		t.Error("prompt must be sent on stdin, not argv")
+	}
+}
+
+func evStr(ts []provider.EventType) []string {
+	var s []string
+	for _, t := range ts {
+		s = append(s, string(t))
+	}
+	return s
+}
+
+func TestResumeAndReadOnly(t *testing.T) {
+	a, rec := setup(t, "success")
+	ch, err := provider.Resume(context.Background(), a, "abc-123", provider.TaskRequest{Prompt: "review", Permission: provider.PermReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := provider.Collect(ch, nil)
+	if err != nil || res.SessionID != "abc-123" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	args := strings.Join(providertest.ReadRecords(t, rec)[0].Args, " ")
+	for _, want := range []string{"--resume abc-123", "--permission-mode dontAsk", "--allowedTools Read,Grep,Glob", "Edit,Write"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("args %q missing %q", args, want)
+		}
+	}
+}
+
+func TestErrors(t *testing.T) {
+	cases := map[string]error{"auth_fail": provider.ErrAuth, "error_result": provider.ErrUnavailable, "garbage": provider.ErrExecution}
+	for scen, want := range cases {
+		t.Run(scen, func(t *testing.T) {
+			a, _ := setup(t, scen)
+			ch, err := a.Execute(context.Background(), provider.TaskRequest{Prompt: "x", Timeout: 20 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = provider.Collect(ch, nil)
+			if !errors.Is(err, want) {
+				t.Fatalf("err=%v want %v", err, want)
+			}
+		})
+	}
+}
+
+func TestTimeout(t *testing.T) {
+	a, _ := setup(t, "slow")
+	ch, err := a.Execute(context.Background(), provider.TaskRequest{Prompt: "x", Timeout: 300 * time.Millisecond, KillGrace: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := provider.Collect(ch, nil); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err=%v", err)
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatal("not killed")
+	}
+}
+
+func TestBuildArgsUnsupported(t *testing.T) {
+	caps := ParseCapabilities("Usage: claude -p, --print")
+	if _, err := BuildArgs(provider.TaskRequest{}, caps); !errors.Is(err, provider.ErrUnsupported) {
+		t.Fatalf("err=%v", err)
+	}
+	full := ParseCapabilities(providertest.ClaudeHelp)
+	args, err := BuildArgs(provider.TaskRequest{Permission: provider.PermFull}, full)
+	if err != nil || !strings.Contains(strings.Join(args, " "), "bypassPermissions") || strings.Contains(strings.Join(args, " "), "--permission-prompts") {
+		t.Fatalf("%v %v", args, err)
+	}
+}
+
+func TestParseChoices(t *testing.T) {
+	help := "  --permission-mode <mode>  Permission mode (choices: \"acceptEdits\", \"plan\")\n  --other  (default: \"host\")"
+	got := ParseCapabilities("-p --output-format stream-json\n" + help).PermissionModes
+	if strings.Join(got, ",") != "acceptEdits,plan" {
+		t.Fatalf("%v", got)
+	}
+}
