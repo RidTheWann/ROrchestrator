@@ -1,0 +1,42 @@
+name: macOS Tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly Monday 04:00 UTC native macOS validation (decoupled from PR/push CI
+    # so GitHub macOS arm64 runner queue delays never block PRs or CI status).
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-test:
+    name: Test (macos-latest, Go stable)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout (SHA-256 repository)
+        shell: bash
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          SHA: ${{ github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "$REPO_URL"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" fetch --no-tags --depth=1 origin "$SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SHA"
+          git log -1 --format='checked out %H'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - name: go test
+        run: go test -count=1 ./...
