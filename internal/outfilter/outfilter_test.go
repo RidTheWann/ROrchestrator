@@ -66,3 +66,15 @@ func TestFilterCapsLength(t *testing.T) {
 		t.Fatalf("kept %d lines:\n%s", r.KeptLines, r.Text)
 	}
 }
+
+func TestFilterDisabledKeepsEverything(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 300; i++ {
+		b.WriteString("=== RUN   TestX\n--- PASS: TestX (0.00s)\n")
+	}
+	in := "\x1b[31m" + b.String() + "\x1b[0m"
+	r := Filter(in, Options{Disabled: true})
+	if r.KeptLines != r.OriginalLines || strings.Contains(r.Text, "\x1b[") || strings.Count(r.Text, "--- PASS") != 300 {
+		t.Fatalf("disabled filter changed output: kept %d/%d", r.KeptLines, r.OriginalLines)
+	}
+}

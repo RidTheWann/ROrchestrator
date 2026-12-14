@@ -139,6 +139,10 @@ func (a *App) Run(args []string) int {
 		a.printUsage(a.Stderr)
 		return ExitUsage
 	}
+	if h, ok := groupHelp[cmd.name]; ok && len(rest) > 1 && (rest[1] == "--help" || rest[1] == "-h" || rest[1] == "help") {
+		fmt.Fprint(a.Stdout, h)
+		return ExitOK
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err := cmd.run(a, ctx, rest[1:])
@@ -218,10 +222,63 @@ func (a *App) newFlags(name, usage string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(a.Stdout)
 	fs.Usage = func() {
-		fmt.Fprintf(a.Stdout, "Usage: rorch %s\n\nOptions:\n", usage)
-		fs.PrintDefaults()
+		fmt.Fprintf(a.Stdout, "Usage: rorch %s\n", usage)
+		printFlags(a.Stdout, fs)
 	}
 	return fs
+}
+
+// printFlags lists a flag set GNU-style (--name), which is how the CLI
+// documents flags; Go's flag package accepts both -name and --name.
+func printFlags(w io.Writer, fs *flag.FlagSet) {
+	first := true
+	fs.VisitAll(func(f *flag.Flag) {
+		if first {
+			fmt.Fprint(w, "\nOptions:\n")
+			first = false
+		}
+		name, help := flag.UnquoteUsage(f)
+		left := "--" + f.Name
+		if name != "" {
+			left += " " + name
+		}
+		fmt.Fprintf(w, "  %-22s %s\n", left, help)
+	})
+}
+
+// groupHelp documents commands that take a subcommand.
+var groupHelp = map[string]string{
+	"auth": `Usage: rorch auth status
+
+Shows whether each provider CLI reports itself as signed in, using the CLI's
+own status command. ROrchestrator never reads or stores credentials; sign in
+with "claude" (Claude Code) or "agy login" (Antigravity).
+Exit code 3 when no enabled provider is signed in.
+`,
+	"context": `Usage:
+  rorch context inspect            Index statistics, languages and project map
+  rorch context explain "<task>"   Which files would be sent for a task, and why
+`,
+	"session": `Usage:
+  rorch session list                     List sessions (newest first)
+  rorch session show <id>                Show a session's turns and metadata
+  rorch session resume <id> "<task>"     Continue a session with a new task
+`,
+	"config": `Usage:
+  rorch config show                      Effective merged configuration
+  rorch config path                      User and project config file paths
+  rorch config get <section.key>         Print one value
+  rorch config set [--project] <section.key> <value>
+                                         Validate and write a value (user config by default)
+  rorch config trust                     Trust this project's .rorch/config.toml
+                                         (needed for permissions, quality commands,
+                                         security and provider path/args keys)
+`,
+	"memory": `Usage:
+  rorch memory list
+  rorch memory add [--decision] [--source <ref>] "<text>"
+  rorch memory remove <id>
+`,
 }
 
 // parse parses flags allowing them before or after positional arguments.

@@ -17,7 +17,8 @@ import (
 
 func (e *Engine) qualityOpts(workDir string, idx *index.Index, logDir string) quality.RunOptions {
 	return quality.RunOptions{Dir: workDir, Timeout: e.Cfg.Quality.CommandTimeout.Duration, LogDir: logDir,
-		Policy: security.CommandPolicy{AllowShell: e.Cfg.Security.AllowShellCommands}, KnownFiles: knownFiles(idx)}
+		Policy: security.CommandPolicy{AllowShell: e.Cfg.Security.AllowShellCommands}, KnownFiles: knownFiles(idx),
+		NoFilter: !e.Cfg.Optimization.OutputFiltering}
 }
 
 // verifyAndFix runs targeted checks for the changed files; on failure it

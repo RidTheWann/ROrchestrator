@@ -26,6 +26,9 @@ type Result struct {
 type Options struct {
 	MaxLines     int // default 200
 	ContextLines int // lines kept around important lines (default 2)
+	// Disabled keeps every line (ANSI codes are still stripped). Used when
+	// optimization.output_filtering is off.
+	Disabled bool
 }
 
 var (
@@ -48,6 +51,11 @@ func Filter(output string, opts Options) Result {
 	clean := ansiRe.ReplaceAllString(output, "")
 	raw := strings.Split(strings.TrimRight(clean, "\n"), "\n")
 	res := Result{OriginalLines: len(raw), OriginalTokens: tokens.Estimate(output)}
+	if opts.Disabled {
+		res.Text = strings.TrimRight(clean, "\n")
+		res.KeptLines, res.KeptTokens = len(raw), tokens.Estimate(res.Text)
+		return res
+	}
 	// Carriage-return progress updates: keep only the final state of a line.
 	lines := make([]string, 0, len(raw))
 	for _, l := range raw {

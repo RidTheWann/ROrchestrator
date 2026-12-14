@@ -297,6 +297,7 @@ type RunOptions struct {
 	LogDir     string // when set, full redacted logs are saved here
 	Policy     security.CommandPolicy
 	KnownFiles map[string]bool // indexed paths, used to extract failing paths
+	NoFilter   bool            // keep full command output (optimization.output_filtering = false)
 }
 
 var fileRefRe = regexp.MustCompile(`([A-Za-z0-9_\-./]+\.[A-Za-z0-9]{1,5}):(\d+)`)
@@ -332,7 +333,7 @@ func Run(ctx context.Context, checks []Check, opts RunOptions) Report {
 			Timeout: opts.Timeout, KillGrace: 5 * time.Second, MaxStdout: 16 << 20, MaxStderr: 4 << 20})
 		res.ExitCode, res.Duration = pr.ExitCode, pr.Duration
 		combined := security.Redact(strings.TrimRight(string(pr.Stdout), "\n") + "\n" + string(pr.Stderr))
-		res.Output = outfilter.Filter(combined, outfilter.Options{})
+		res.Output = outfilter.Filter(combined, outfilter.Options{Disabled: opts.NoFilter})
 		res.Filtered = res.Output.Text
 		rep.Ran++
 		switch {
