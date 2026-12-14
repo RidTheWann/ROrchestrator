@@ -1,0 +1,300 @@
+// Package checkpoint provides lightweight, non-destructive workspace snapshots
+// under .rorch/checkpoints/ so users can experiment freely across multiple
+// agent turns and time-travel back to any named state without rewriting git
+// history.
+package checkpoint
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
+	"github.com/RidTheWann/ROrchestrator/internal/gitx"
+	"github.com/RidTheWann/ROrchestrator/internal/security"
+	"github.com/RidTheWann/ROrchestrator/internal/store"
+)
+
+const (
+	maxCheckpointFileBytes = 2 << 20 // 2 MiB per dirty file
+	maxCheckpoints         = 30
+)
+
+// SavedFile stores one dirty/untracked file's exact state at checkpoint time.
+type SavedFile struct {
+	Exists  bool   `json:"exists"`
+	Content []byte `json:"content,omitempty"`
+	Mode    uint32 `json:"mode,omitempty"`
+}
+
+// Checkpoint captures the working tree delta relative to git HEAD.
+type Checkpoint struct {
+	ID        string               `json:"id"`
+	Name      string               `json:"name,omitempty"`
+	Head      string               `json:"head"`
+	Branch    string               `json:"branch,omitempty"`
+	CreatedAt time.Time            `json:"created_at"`
+	Files     map[string]SavedFile `json:"files,omitempty"`
+	Skipped   []string             `json:"skipped,omitempty"`
+}
+
+// Store manages checkpoints inside <root>/.rorch/checkpoints.
+type Store struct {
+	root string
+	dir  string
+}
+
+// Open opens the checkpoint store for project root.
+func Open(root string) *Store {
+	return &Store{
+		root: root,
+		dir:  filepath.Join(store.Dir(root), "checkpoints"),
+	}
+}
+
+// Create snapshots all current uncommitted changes relative to git HEAD.
+func (s *Store) Create(ctx context.Context, g *gitx.Git, name string) (*Checkpoint, error) {
+	if g == nil {
+		return nil, errors.New("checkpoints require a git repository")
+	}
+	if _, err := store.Ensure(s.root); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return nil, err
+	}
+	st, err := g.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cp := &Checkpoint{
+		ID:        store.NewID("cp"),
+		Name:      strings.TrimSpace(name),
+		Head:      g.Head(ctx),
+		Branch:    g.Branch(ctx),
+		CreatedAt: time.Now().UTC(),
+		Files:     map[string]SavedFile{},
+	}
+	for _, c := range st {
+		if strings.HasPrefix(c.Path, ".rorch/") || security.IsSecretPath(c.Path) {
+			continue
+		}
+		full := filepath.Join(g.Root, filepath.FromSlash(c.Path))
+		info, err := os.Stat(full)
+		if os.IsNotExist(err) {
+			cp.Files[c.Path] = SavedFile{Exists: false}
+			continue
+		}
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if info.Size() > maxCheckpointFileBytes {
+			cp.Skipped = append(cp.Skipped, c.Path)
+			continue
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		cp.Files[c.Path] = SavedFile{
+			Exists:  true,
+			Content: data,
+			Mode:    uint32(info.Mode().Perm()),
+		}
+	}
+	b, err := json.MarshalIndent(cp, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := fsutil.AtomicWrite(filepath.Join(s.dir, cp.ID+".json"), b, 0o600); err != nil {
+		return nil, err
+	}
+	s.prune()
+	return cp, nil
+}
+
+// List returns saved checkpoints newest first.
+func (s *Store) List() ([]*Checkpoint, error) {
+	entries, err := os.ReadDir(s.dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []*Checkpoint
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(s.dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var cp Checkpoint
+		if err := json.Unmarshal(data, &cp); err != nil {
+			continue
+		}
+		out = append(out, &cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+// Find resolves a checkpoint by exact ID, ID prefix, or exact Name.
+func (s *Store) Find(query string) (*Checkpoint, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, errors.New("checkpoint ID or name is required")
+	}
+	all, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	for _, cp := range all {
+		if cp.ID == q || (cp.Name != "" && strings.EqualFold(cp.Name, q)) {
+			return cp, nil
+		}
+	}
+	var prefixMatches []*Checkpoint
+	for _, cp := range all {
+		if strings.HasPrefix(cp.ID, q) {
+			prefixMatches = append(prefixMatches, cp)
+		}
+	}
+	if len(prefixMatches) == 1 {
+		return prefixMatches[0], nil
+	}
+	if len(prefixMatches) > 1 {
+		return nil, fmt.Errorf("ambiguous checkpoint prefix %q (%d matches)", q, len(prefixMatches))
+	}
+	return nil, fmt.Errorf("checkpoint %q not found", q)
+}
+
+// RestoreResult describes what Restore changed.
+type RestoreResult struct {
+	Restored []string `json:"restored,omitempty"`
+	Removed  []string `json:"removed,omitempty"`
+}
+
+// Restore reverts the working tree to the exact state captured in cp without
+// touching git history or secret files.
+func (s *Store) Restore(ctx context.Context, g *gitx.Git, cp *Checkpoint) (*RestoreResult, error) {
+	if g == nil || cp == nil {
+		return nil, errors.New("invalid git repository or checkpoint")
+	}
+	if curHead := g.Head(ctx); curHead != cp.Head {
+		return nil, fmt.Errorf("HEAD changed since checkpoint %s (saved %s, current %s); refusing to overwrite across commits",
+			cp.ID, shortSHA(cp.Head), shortSHA(curHead))
+	}
+	rootAbs, err := filepath.Abs(g.Root)
+	if err != nil {
+		return nil, err
+	}
+	safePath := func(rel string) (string, error) {
+		full, err := filepath.Abs(filepath.Join(rootAbs, filepath.FromSlash(rel)))
+		if err != nil || (full != rootAbs && !strings.HasPrefix(full, rootAbs+string(filepath.Separator))) {
+			return "", fmt.Errorf("path outside repository: %q", rel)
+		}
+		return full, nil
+	}
+
+	res := &RestoreResult{}
+	st, err := g.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// 1. Clean up any dirty/untracked files that were NOT dirty at checkpoint time.
+	var checkoutClean []string
+	for _, c := range st {
+		if strings.HasPrefix(c.Path, ".rorch/") || security.IsSecretPath(c.Path) {
+			continue
+		}
+		if _, inCP := cp.Files[c.Path]; inCP {
+			continue
+		}
+		if c.Code == "??" {
+			full, err := safePath(c.Path)
+			if err != nil {
+				return res, err
+			}
+			if rerr := os.Remove(full); rerr != nil && !os.IsNotExist(rerr) {
+				return res, fmt.Errorf("remove %s: %w", c.Path, rerr)
+			}
+			res.Removed = append(res.Removed, c.Path)
+		} else {
+			checkoutClean = append(checkoutClean, c.Path)
+		}
+	}
+	if len(checkoutClean) > 0 {
+		args := append([]string{"checkout", "HEAD", "--"}, checkoutClean...)
+		if _, err := g.Run(ctx, args...); err != nil {
+			return res, fmt.Errorf("restore tracked files: %w", err)
+		}
+		res.Restored = append(res.Restored, checkoutClean...)
+	}
+
+	// 2. Reapply the exact file states saved in the checkpoint.
+	paths := make([]string, 0, len(cp.Files))
+	for p := range cp.Files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		if security.IsSecretPath(p) {
+			continue
+		}
+		sf := cp.Files[p]
+		full, err := safePath(p)
+		if err != nil {
+			return res, err
+		}
+		if !sf.Exists {
+			if rerr := os.Remove(full); rerr != nil && !os.IsNotExist(rerr) {
+				return res, fmt.Errorf("remove %s: %w", p, rerr)
+			}
+			res.Removed = append(res.Removed, p)
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return res, err
+		}
+		mode := os.FileMode(sf.Mode)
+		if mode == 0 {
+			mode = 0o644
+		}
+		if err := os.WriteFile(full, sf.Content, mode); err != nil {
+			return res, fmt.Errorf("restore %s: %w", p, err)
+		}
+		res.Restored = append(res.Restored, p)
+	}
+	sort.Strings(res.Restored)
+	sort.Strings(res.Removed)
+	return res, nil
+}
+
+func (s *Store) prune() {
+	all, err := s.List()
+	if err != nil || len(all) <= maxCheckpoints {
+		return
+	}
+	for _, old := range all[maxCheckpoints:] {
+		_ = os.Remove(filepath.Join(s.dir, old.ID+".json"))
+	}
+}
+
+func shortSHA(s string) string {
+	if len(s) > 10 {
+		return s[:10]
+	}
+	return s
+}

@@ -38,7 +38,7 @@ _rorch_complete() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
     cword=$COMP_CWORD
 
-    local cmds="interactive init doctor auth providers run review stats cache context config session memory update completion version help"
+    local cmds="interactive init doctor auth providers run compete plan review checkpoint rules stats cache context config session memory update completion version help"
     if [[ $cword -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$cmds --help --version --json --no-color --quiet --verbose --project" -- "$cur") )
         return 0
@@ -47,6 +47,9 @@ _rorch_complete() {
     case "${COMP_WORDS[1]}" in
         auth)       COMPREPLY=( $(compgen -W "status" -- "$cur") ) ;;
         cache)      COMPREPLY=( $(compgen -W "stats inspect prune clear" -- "$cur") ) ;;
+        checkpoint) COMPREPLY=( $(compgen -W "create list restore" -- "$cur") ) ;;
+        compete)    COMPREPLY=( $(compgen -W "--apply --no-verify --json" -- "$cur") ) ;;
+        plan)       COMPREPLY=( $(compgen -W "--agent --critique --json" -- "$cur") ) ;;
         context)    COMPREPLY=( $(compgen -W "inspect explain" -- "$cur") ) ;;
         config)     COMPREPLY=( $(compgen -W "show path get set trust" -- "$cur") ) ;;
         session)    COMPREPLY=( $(compgen -W "list show resume" -- "$cur") ) ;;
