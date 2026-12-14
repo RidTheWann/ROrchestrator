@@ -104,6 +104,7 @@ type RunReport struct {
 	Status           string               `json:"status"`
 	Task             string               `json:"task"`
 	Decision         router.Decision      `json:"decision"`
+	FailoverFrom     string               `json:"failover_from,omitempty"`
 	Session          string               `json:"session,omitempty"`
 	ProviderSession  string               `json:"provider_session,omitempty"`
 	Invocations      []Invocation         `json:"invocations"`
@@ -299,11 +300,56 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		}
 	}
 	if inv.Status != "ok" {
-		rep.Status = StatusProviderError
-		if ctx.Err() != nil {
-			rep.Status = StatusCanceled
+		if ctx.Err() == nil {
+			if backup := e.pickFailoverProvider(inv, opts, avail, decision.Primary); backup != "" {
+				dirty := false
+				if g != nil && snap != nil {
+					if changed, cerr := g.ChangedSince(ctx, snap); cerr == nil && len(changed) > 0 {
+						dirty = true
+						rep.warn(e, fmt.Sprintf("skipping automatic failover to %s because %s already modified %d file(s)", backup, decision.Primary, len(changed)))
+					}
+				}
+				if !dirty {
+					primaryName := decision.Primary
+					e.Out.Stage("Failover", fmt.Sprintf("%s unavailable — switching to %s", primaryName, backup))
+					rep.warn(e, fmt.Sprintf("%s failed (%s); automatically failing over to %s", primaryName, inv.Error, backup))
+					rep.FailoverFrom = primaryName
+					decision.Primary = backup
+					rep.Decision = decision
+
+					backupSess, backupResumed, serr := e.resolveSession(opts, backup)
+					if serr == nil {
+						sess, resumed = backupSess, backupResumed
+						rep.Session = sess.ID
+						backupPack := contextpack.Build(contextpack.Input{
+							Task: opts.Task, Role: decision.Role, Constraints: baseConstraints(decision.Role),
+							Selection: sel, ProjectSummary: e.projectSummary(idx), Conventions: conventions, Memory: dynMemory,
+							Verification: verifyNames, PriorChunks: sess.SentChunks, PriorProjectMapHash: sess.ProjectMapHash,
+							Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression,
+							Resumed: resumed && e.Cfg.Optimization.SessionDedup,
+						})
+						e.Out.Stage("Execute", fmt.Sprintf("%s (%s, failover)", backup, decision.Role))
+						inv = e.invoke(ctx, rep, invokeArgs{provider: backup, role: decision.Role, permission: decision.Permission,
+							model: opts.ModelOverrides[backup], pack: backupPack, sel: sel, sess: sess, resumed: resumed,
+							workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 2})
+						rep.ProviderSession = sess.ProviderSessionID
+						if inv.Result != nil {
+							rep.Result = inv.Result.Text
+							for _, d := range inv.Result.PermissionDenials {
+								rep.warn(e, "provider denied an action that needed approval: "+d)
+							}
+						}
+					}
+				}
+			}
 		}
-		return rep, fmt.Errorf("%s: %w", decision.Primary, inv.Err())
+		if inv.Status != "ok" {
+			rep.Status = StatusProviderError
+			if ctx.Err() != nil {
+				rep.Status = StatusCanceled
+			}
+			return rep, fmt.Errorf("%s: %w", decision.Primary, inv.Err())
+		}
 	}
 
 	if decision.Role != contextpack.RoleImplement {
@@ -733,4 +779,48 @@ func knownFiles(idx *index.Index) map[string]bool {
 		m[p] = true
 	}
 	return m
+}
+
+// pickFailoverProvider selects an alternate usable provider when the primary
+// fails due to temporary unavailability, rate limits, or quota exhaustion.
+// Never overrides an explicitly pinned provider (--agent or non-auto mode).
+func (e *Engine) pickFailoverProvider(inv Invocation, opts RunOptions, avail []router.Availability, primary string) string {
+	if !e.Cfg.General.AutoFailover || opts.Agent != "" {
+		return ""
+	}
+	mode := opts.Mode
+	if mode == "" {
+		mode = e.Cfg.General.RoutingMode
+	}
+	switch mode {
+	case "", "auto", "cross-review", "cross-agent":
+	default:
+		return ""
+	}
+	if !isRetryableAvailabilityError(inv) {
+		return ""
+	}
+	for _, a := range avail {
+		if a.Name != primary && a.Usable() {
+			return a.Name
+		}
+	}
+	return ""
+}
+
+func isRetryableAvailabilityError(inv Invocation) bool {
+	if inv.err != nil && errors.Is(inv.err, provider.ErrUnavailable) {
+		return true
+	}
+	low := strings.ToLower(inv.Error)
+	for _, kw := range []string{
+		"rate limit", "rate_limit", "too many requests", "429",
+		"overloaded", "529", "service unavailable", "503",
+		"quota exceeded", "capacity", "temporarily unavailable",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
 }

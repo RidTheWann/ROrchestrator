@@ -451,28 +451,46 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 			prevCursorRow = 0
 			redraw()
 
-		case 0x09: // Tab (slash command completion)
+		case 0x09: // Tab (slash command & @file completion)
 			if e.completer != nil && cursor == len(buf) {
 				prefix := string(buf)
-				if strings.HasPrefix(prefix, "/") {
-					matches := e.completer(prefix)
-					if len(matches) == 1 {
-						buf = []rune(matches[0])
+				matches := e.completer(prefix)
+				if len(matches) == 1 {
+					buf = []rune(matches[0])
+					cursor = len(buf)
+					redraw()
+				} else if len(matches) > 1 {
+					lcp := longestCommonPrefix(matches)
+					if len(lcp) > len(prefix) {
+						buf = []rune(lcp)
 						cursor = len(buf)
 						redraw()
-					} else if len(matches) > 1 {
-						lcp := longestCommonPrefix(matches)
-						if len(lcp) > len(prefix) {
-							buf = []rune(lcp)
-							cursor = len(buf)
-							redraw()
-						} else {
-							finishLine()
-							_, _ = fmt.Fprintf(e.out, "  %s\r\n", strings.Join(matches, "  "))
-							prevRows = 1
-							prevCursorRow = 0
-							redraw()
+					} else {
+						finishLine()
+						display := matches
+						const maxShow = 12
+						extra := 0
+						if len(display) > maxShow {
+							extra = len(display) - maxShow
+							display = display[:maxShow]
 						}
+						// For @file completions mid-sentence, show just the trailing token.
+						labels := make([]string, len(display))
+						for i, m := range display {
+							if idx := strings.LastIndex(m, " @"); idx >= 0 {
+								labels[i] = m[idx+1:]
+							} else {
+								labels[i] = m
+							}
+						}
+						lineStr := "  " + strings.Join(labels, "  ")
+						if extra > 0 {
+							lineStr += fmt.Sprintf("  (+%d more)", extra)
+						}
+						_, _ = io.WriteString(e.out, lineStr+"\r\n")
+						prevRows = 1
+						prevCursorRow = 0
+						redraw()
 					}
 				}
 			}

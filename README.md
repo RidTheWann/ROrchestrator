@@ -105,9 +105,11 @@ Type a coding task, or /help for commands. Ctrl+D or /exit to quit.
 
 ### Key Interactive Features
 
-- **Per-Provider Session Continuity**: Follow-up prompts automatically resume the matching native Claude Code (`--resume`) or Antigravity (`--conversation`) session. Switching providers via `/provider` starts or resumes that provider's own history—never leaking sessions across providers.
-- **Line Editing & Multiline Input**:
-  - Arrows, `Home`/`End` (`Ctrl+A`/`Ctrl+E`), `Alt+B`/`Alt+F` word jump, `Ctrl+U`/`K`/`W` edit keys, `Up`/`Down` history, and `Tab` slash-command completion.
+- **Per-Provider Session Continuity**: Follow-up prompts automatically resume the matching native Claude Code (`--resume`) or Antigravity (`--conversation`) session. Switching providers via `/provider` updates the prompt badge (`/RO (claude) > ` / `/RO (agy) > `) and maintains separate histories per provider.
+- **Automatic Provider Failover**: In `auto` routing mode (`general.auto_failover = true`), if the primary provider hits a rate limit or temporary unavailability before modifying files, ROrchestrator automatically fails over to the backup signed-in provider with a clean session.
+- **Line Editing, `@file` Autocomplete & Multiline Input**:
+  - Arrows, `Home`/`End` (`Ctrl+A`/`Ctrl+E`), `Alt+B`/`Alt+F` word jump, `Ctrl+U`/`K`/`W` edit keys, and `Up`/`Down` history.
+  - Press `Tab` to autocomplete slash commands, saved `/session resume <id>` IDs, and **`@file` project paths** anywhere inside a prompt (secret files are automatically excluded).
   - Multiline prompts via trailing `\`, triple-quoted blocks (`""" ... """`), `Alt+Enter` / `Ctrl+J`, or bracketed paste.
   - `Ctrl+C` cancels the current input line or aborts only the running agent task and returns to `/RO > `. `Ctrl+D` on an empty line exits cleanly.
 - **Non-TTY Fallback**: Piped stdin/stdout, CI environments, or `TERM=dumb` automatically fall back to a clean plain-text line reader with zero raw terminal escape codes.
@@ -119,17 +121,22 @@ Type a coding task, or /help for commands. Ctrl+D or /exit to quit.
 |---|---|
 | `/help` | Show interactive commands and keyboard shortcuts |
 | `/status` | Show project, provider availability/auth, cache status, and active sessions |
+| `/diff [path...]` | Show colorized uncommitted git changes (secret hunks stripped) |
+| `/review [--cross] [path...]` | Run read-only code review (or cross-agent review) directly inside `RO` |
+| `/undo` | Safely revert only the files modified/created by the most recent agent turn |
+| `/context [query]` | Show index stats or preview which files are retrieved for a query |
 | `/provider` | List available providers and active routing selection |
 | `/provider auto\|claude\|antigravity` | Switch active routing preference |
 | `/session` | Show active ROrchestrator and native provider session IDs |
 | `/session new` (or `/new`) | Start a fresh conversation session |
 | `/session list` | List saved sessions in the current project |
-| `/session resume <id>` | Resume a compatible saved session |
+| `/session resume <id>` | Resume a compatible saved session (`Tab` completes saved IDs) |
 | `/model` / `/model <name>` | Show or override model for the current session (`/model default` resets) |
 | `/stats` / `/stats cache` | Display usage analytics or Cache Intelligence breakdown |
 | `/doctor` | Run environment, provider CLI, and configuration diagnostics |
 | `/config` | Display effective merged configuration |
 | `/history` / `/history clear` | Show prompt history count or clear history |
+| `/update` | Check if a newer ROrchestrator release is available |
 | `/clear` | Clear the terminal screen |
 | `/exit` / `/quit` | Exit ROrchestrator |
 
@@ -200,16 +207,39 @@ go install github.com/RidTheWann/ROrchestrator/cmd/RO@latest
 go install github.com/RidTheWann/ROrchestrator/cmd/rorch@latest
 ```
 
+### Shell Autocompletion
+
+Enable `Tab` completion for both `RO` and `rorch` in your shell:
+
+```sh
+# Bash (~/.bashrc)
+eval "$(RO completion bash)"
+
+# Zsh (~/.zshrc)
+eval "$(RO completion zsh)"
+
+# Fish
+RO completion fish > ~/.config/fish/completions/RO.fish
+
+# PowerShell ($PROFILE)
+RO completion powershell | Out-String | Invoke-Expression
+```
+
 ### Updating & Uninstalling
 
-- **Update**: Re-run `install.ps1` (Windows) or `install.sh` (Linux/macOS). Existing binaries are replaced atomically only after SHA-256 verification succeeds.
+- **Built-in self-update**:
+  ```sh
+  RO update --check            # check latest release without modifying binaries
+  RO update                    # download, verify SHA-256, and atomically update RO & rorch
+  ```
+  You can also re-run `install.ps1` (Windows) or `install.sh` (Linux/macOS).
 - **Uninstall**:
   - Windows: `Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\ROrchestrator"`
   - Linux / macOS: `rm -f "$HOME/.local/bin/RO" "$HOME/.local/bin/rorch"`
   - Optional data cleanup: remove `~/.config/rorchestrator`, `~/.local/state/rorchestrator`, and `.rorch/` inside projects.
 
 > [!NOTE]
-> **Native binaries first (no Node.js required).** ROrchestrator distributes static Go binaries via checksum-verified native installers. Node.js is not a runtime dependency, and an optional npm wrapper is intentionally omitted in v0.3.0.
+> **Native binaries first (no Node.js required).** ROrchestrator distributes static Go binaries via checksum-verified native installers and `RO update`. Node.js is not a runtime dependency.
 
 ---
 
@@ -231,7 +261,7 @@ RO providers        # detected CLI versions and capabilities (read from --help)
 
 ## CLI Reference
 
-Every subcommand works identically under both **`RO`** and legacy **`rorch`**. Global flags: `-C/--project DIR`, `--json`, `--no-color`, `-q/--quiet`, `-v/--verbose`.
+Every subcommand works identically under both **`RO`** and legacy **`rorch`**. Global flags (`--json`, `--no-color`, `-q`/`--quiet`) work before or after subcommands (e.g. `RO doctor --json`, `RO -V`). Other global flags: `-C/--project DIR`, `-v/--verbose`, `-V/--version`.
 
 ### Core Execution & Review
 
@@ -241,10 +271,13 @@ RO "Fix the authentication bug"                      # one-shot natural-language
 RO "Explain the retry logic" --dry-run --show-prompt # inspect routing, context, and prompt only
 
 RO init                                              # initialize .rorch/ config and project index
-RO doctor                                            # check git, providers, auth, and checks
+RO doctor --json                                     # check git, providers, auth, and checks
 RO review                                            # read-only review of uncommitted changes
 RO review --mode cross-agent                         # reviewed by the other provider
 RO review --base main src/auth                       # diff against main scoped to a path
+RO update --check                                    # check for newer releases
+RO completion zsh                                    # generate shell completion script
+RO --version                                         # show version info (alias: -V)
 
 # Legacy `rorch` scripting interface remains 100% compatible
 rorch run "Add pagination to /users"
@@ -425,6 +458,7 @@ Configuration merges in three layers (unknown keys are rejected and values are v
 [general]
 routing_mode = "auto"            # auto | claude | antigravity | manual | cross-review
 default_provider = "auto"        # preferred provider when routing ties
+auto_failover = true             # auto-switch to backup provider on rate-limit/unavailability
 
 [context]
 budget_tokens = 12000            # upper bound for retrieved context (scaled by task complexity)

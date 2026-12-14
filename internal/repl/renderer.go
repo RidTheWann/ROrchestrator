@@ -44,10 +44,25 @@ func NewRenderer(w io.Writer, out *ui.Printer, interactive bool, widthFn func() 
 
 // Prompt returns the styled primary interactive prompt string.
 func (r *Renderer) Prompt() string {
+	return r.PromptFor("auto")
+}
+
+// PromptFor returns the prompt string with an active provider badge when pinned.
+func (r *Renderer) PromptFor(providerMode string) string {
+	tag := ""
+	switch providerMode {
+	case "claude":
+		tag = " (claude)"
+	case "antigravity":
+		tag = " (agy)"
+	}
 	if r.interactive {
+		if tag != "" {
+			return r.out.Cyan("/RO") + r.out.Dim(tag) + " " + r.out.Bold(">") + " "
+		}
 		return r.out.Cyan("/RO") + " " + r.out.Bold(">") + " "
 	}
-	return "/RO > "
+	return "/RO" + tag + " > "
 }
 
 // ContinuationPrompt returns the prompt shown for multiline continuations.
@@ -264,6 +279,9 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 	}
 	r.out.Println(strings.Join(parts, " · "))
 
+	if rep.FailoverFrom != "" {
+		r.out.Println("  " + r.out.Yellow(fmt.Sprintf("Failover: %s → %s", rep.FailoverFrom, rep.Decision.Primary)))
+	}
 	if len(rep.ChangedFiles) > 0 {
 		files := rep.ChangedFiles
 		suffix := ""
@@ -272,6 +290,7 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 			suffix = fmt.Sprintf(" (+%d more)", len(rep.ChangedFiles)-8)
 		}
 		r.out.Println("  " + r.out.Dim("Changed: "+strings.Join(files, ", ")+suffix))
+		r.out.Println("  " + r.out.Dim("Actions: /diff · /review --cross · /undo"))
 	}
 	if v := rep.Verification; v != nil {
 		r.out.Println("  " + r.out.Dim(fmt.Sprintf("Verification: %d ran, %d failed, %d skipped", v.Ran, v.Failed, v.Skipped)))

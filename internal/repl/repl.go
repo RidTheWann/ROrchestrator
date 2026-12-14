@@ -24,16 +24,17 @@ const startupDetectTimeout = 8 * time.Second
 
 // Options configure an interactive REPL session.
 type Options struct {
-	Root        string
-	Cfg         *config.Config
-	Stdin       io.Reader
-	Stdout      io.Writer
-	Stderr      io.Writer
-	ColorMode   string
-	Quiet       bool
-	Verbose     bool
-	HistoryFile string // optional; empty keeps history strictly in memory
-	DoctorFunc  func(ctx context.Context) error
+	Root            string
+	Cfg             *config.Config
+	Stdin           io.Reader
+	Stdout          io.Writer
+	Stderr          io.Writer
+	ColorMode       string
+	Quiet           bool
+	Verbose         bool
+	HistoryFile     string // optional; empty keeps history strictly in memory
+	DoctorFunc      func(ctx context.Context) error
+	UpdateCheckFunc func(ctx context.Context) error
 	// Engine overrides the default orchestrator.New (used by tests).
 	Engine *orchestrator.Engine
 }
@@ -53,6 +54,7 @@ type REPL struct {
 	statuses       []orchestrator.ProviderStatus
 	activeSessions map[string]string // provider -> ROrchestrator session ID
 	modelOverrides map[string]string // provider -> model override
+	lastUndo       *turnUndo         // pre-turn backup of the most recent editing task
 }
 
 // New constructs a ready-to-run interactive REPL instance.
@@ -86,8 +88,6 @@ func New(ctx context.Context, opts Options) *REPL {
 		}
 	}
 	hist := NewHistory(opts.Cfg.REPL.MaxHistory, histPath)
-	editor := NewEditor(opts.Stdin, opts.Stdout, hist, SlashCommandCompletions)
-	renderer := NewRenderer(opts.Stdout, out, editor.Interactive(), editor.Width)
 
 	eng := opts.Engine
 	if eng == nil {
@@ -102,19 +102,20 @@ func New(ctx context.Context, opts Options) *REPL {
 		mode = "antigravity"
 	}
 
-	return &REPL{
+	r := &REPL{
 		opts:           opts,
 		root:           opts.Root,
 		cfg:            opts.Cfg,
 		out:            out,
 		engine:         eng,
 		history:        hist,
-		editor:         editor,
-		renderer:       renderer,
 		providerMode:   mode,
 		activeSessions: map[string]string{},
 		modelOverrides: map[string]string{},
 	}
+	r.editor = NewEditor(opts.Stdin, opts.Stdout, hist, r.newCompleter())
+	r.renderer = NewRenderer(opts.Stdout, out, r.editor.Interactive(), r.editor.Width)
+	return r
 }
 
 // Run displays the startup screen and enters the interactive prompt loop until
@@ -166,7 +167,7 @@ func (r *REPL) Run(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
-		input, err := r.editor.ReadPrompt(r.renderer.Prompt(), r.renderer.ContinuationPrompt())
+		input, err := r.editor.ReadPrompt(r.renderer.PromptFor(r.providerMode), r.renderer.ContinuationPrompt())
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				if r.editor.Interactive() {
@@ -230,6 +231,7 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 	}()
 
 	r.engine.Out = NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	preTurn := capturePreTurn(taskCtx, r.engine.Git)
 
 	runOpts := orchestrator.RunOptions{
 		Task:             task,
@@ -243,6 +245,11 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 	rep, err := r.engine.Run(taskCtx, runOpts)
 	if rep != nil && rep.Session != "" && rep.ProviderSession != "" && rep.Decision.Primary != "" {
 		r.activeSessions[rep.Decision.Primary] = rep.Session
+	}
+	if rep != nil && len(rep.ChangedFiles) > 0 {
+		if u := buildTurnUndo(context.Background(), r.engine.Git, preTurn, task, rep.ChangedFiles); u != nil {
+			r.lastUndo = u
+		}
 	}
 	if rep != nil {
 		r.renderer.RunSummary(rep)
