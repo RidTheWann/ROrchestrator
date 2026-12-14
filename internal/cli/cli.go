@@ -19,6 +19,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
+	"github.com/RidTheWann/ROrchestrator/internal/repl"
 	"github.com/RidTheWann/ROrchestrator/internal/router"
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
 	"github.com/RidTheWann/ROrchestrator/internal/version"
@@ -48,6 +49,12 @@ type App struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	Stdin  *os.File
+	// StdinReader, when non-nil, overrides Stdin for non-TTY interactive tests.
+	StdinReader io.Reader
+	// ROMode enables primary `RO` invocation semantics: no args launches
+	// interactive mode, and unrecognized leading positional arguments are
+	// treated as one-shot natural-language tasks.
+	ROMode bool
 	out    *ui.Printer
 	errOut *ui.Printer
 	// global flags
@@ -66,6 +73,7 @@ type command struct {
 
 func commands() []command {
 	return []command{
+		{"interactive", "Launch interactive terminal mode (default when running `RO`)", (*App).cmdInteractive},
 		{"init", "Initialize ROrchestrator in the current project", (*App).cmdInit},
 		{"doctor", "Check dependencies, provider CLIs, versions and configuration", (*App).cmdDoctor},
 		{"auth", "Show native provider authentication status (auth status)", (*App).cmdAuth},
@@ -82,15 +90,23 @@ func commands() []command {
 	}
 }
 
-// Main runs the CLI and returns the process exit code.
+// Main runs the legacy `rorch` CLI and returns the process exit code.
 func Main(args []string) int {
 	a := &App{Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin}
 	return a.Run(args)
 }
 
+// MainRO runs the primary `RO` executable and returns the process exit code.
+// With no arguments it starts interactive mode; with a natural-language task
+// it runs a one-shot task; with any known subcommand it dispatches directly.
+func MainRO(args []string) int {
+	a := &App{Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin, ROMode: true}
+	return a.Run(args)
+}
+
 // Run parses global flags and dispatches.
 func (a *App) Run(args []string) int {
-	fs := flag.NewFlagSet("rorch", flag.ContinueOnError)
+	fs := flag.NewFlagSet(a.binaryName(), flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&a.project, "C", "", "")
 	fs.StringVar(&a.project, "project", "", "")
@@ -112,14 +128,8 @@ func (a *App) Run(args []string) int {
 		a.color = "never"
 	}
 	rest := fs.Args()
-	if *help || len(rest) == 0 || rest[0] == "help" {
-		if len(rest) > 1 {
-			rest = []string{rest[1], "--help"}
-		} else {
-			a.printUsage(a.Stdout)
-			return ExitOK
-		}
-	}
+
+	// Initialize printers early so interactive mode and errors share styling.
 	mode := a.color
 	if mode == "" {
 		mode = "auto"
@@ -127,6 +137,33 @@ func (a *App) Run(args []string) int {
 	a.out = ui.New(a.Stdout, mode)
 	a.out.Quiet, a.out.Verbose = a.quiet, a.verbose
 	a.errOut = ui.New(a.Stderr, mode)
+
+	if *help || (len(rest) > 0 && rest[0] == "help") {
+		if len(rest) > 1 {
+			rest = []string{rest[1], "--help"}
+		} else {
+			a.printUsage(a.Stdout)
+			return ExitOK
+		}
+	}
+
+	if len(rest) == 0 {
+		if a.ROMode {
+			// Primary `RO` with no arguments launches interactive mode.
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+			defer stop()
+			err := a.cmdInteractive(ctx, nil)
+			a.out.Flush()
+			return a.exitCode(ctx, err)
+		}
+		a.printUsage(a.Stdout)
+		return ExitOK
+	}
+
+	// Alias `repl` to `interactive`.
+	if rest[0] == "repl" {
+		rest[0] = "interactive"
+	}
 
 	var cmd *command
 	for _, c := range commands() {
@@ -136,6 +173,15 @@ func (a *App) Run(args []string) int {
 		}
 	}
 	if cmd == nil {
+		if a.ROMode && !strings.HasPrefix(rest[0], "-") {
+			// In `RO` mode, a non-subcommand positional argument is executed as
+			// a one-shot natural-language coding task.
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			err := a.cmdRun(ctx, rest)
+			a.out.Flush()
+			return a.exitCode(ctx, err)
+		}
 		fmt.Fprintf(a.Stderr, "error: unknown command %q\n\n", rest[0])
 		a.printUsage(a.Stderr)
 		return ExitUsage
@@ -144,11 +190,55 @@ func (a *App) Run(args []string) int {
 		fmt.Fprint(a.Stdout, h)
 		return ExitOK
 	}
+	if cmd.name == "interactive" {
+		// Interactive mode handles os.Interrupt internally per prompt/task.
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+		defer stop()
+		err := cmd.run(a, ctx, rest[1:])
+		a.out.Flush()
+		return a.exitCode(ctx, err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err := cmd.run(a, ctx, rest[1:])
 	a.out.Flush()
 	return a.exitCode(ctx, err)
+}
+
+func (a *App) binaryName() string {
+	if a.ROMode {
+		return version.PrimaryBinary
+	}
+	return version.Binary
+}
+
+func (a *App) cmdInteractive(ctx context.Context, args []string) error {
+	fs := a.newFlags("interactive", "interactive")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	root, cfg, err := a.load(ctx)
+	if err != nil {
+		return err
+	}
+	var in io.Reader = a.Stdin
+	if a.StdinReader != nil {
+		in = a.StdinReader
+	}
+	r := repl.New(ctx, repl.Options{
+		Root:      root,
+		Cfg:       cfg.Config,
+		Stdin:     in,
+		Stdout:    a.Stdout,
+		Stderr:    a.Stderr,
+		ColorMode: a.color,
+		Quiet:     a.quiet,
+		Verbose:   a.verbose,
+		DoctorFunc: func(dctx context.Context) error {
+			return a.cmdDoctor(dctx, nil)
+		},
+	})
+	return r.Run(ctx)
 }
 
 func (a *App) exitCode(ctx context.Context, err error) int {
@@ -179,10 +269,10 @@ func (a *App) exitCode(ctx context.Context, err error) int {
 	} else if !errors.Is(err, errReported) {
 		a.errOut.Error(err.Error())
 		if errors.Is(err, provider.ErrAuth) {
-			fmt.Fprintln(a.Stderr, "hint: sign in with the provider's own CLI (`claude` / `agy login`), then run `rorch auth status`.")
+			fmt.Fprintln(a.Stderr, "hint: sign in with the provider's own CLI (`claude` / `agy login`), then run `RO auth status`.")
 		}
 		if code == ExitUsage {
-			fmt.Fprintln(a.Stderr, "run `rorch help` for usage")
+			fmt.Fprintf(a.Stderr, "run `%s help` for usage\n", a.binaryName())
 		}
 	}
 	return code
@@ -192,12 +282,17 @@ func (a *App) exitCode(ctx context.Context, err error) int {
 var errReported = errors.New("reported")
 
 func (a *App) printUsage(w io.Writer) {
-	fmt.Fprintf(w, "%s — local-first orchestrator for Claude Code and Antigravity\n\n", version.Name)
-	fmt.Fprintf(w, "Usage:\n  rorch [global flags] <command> [arguments]\n\nCommands:\n")
-	for _, c := range commands() {
-		fmt.Fprintf(w, "  %-10s %s\n", c.name, c.summary)
+	bin := a.binaryName()
+	fmt.Fprintf(w, "%s — local-first AI coding assistant for Claude Code and Antigravity\n\n", version.Name)
+	if a.ROMode {
+		fmt.Fprintf(w, "Usage:\n  RO                                   Launch interactive terminal mode\n  RO \"<task>\" [options]                Run a one-shot natural-language task\n  RO [global flags] <command> [args]   Run a subcommand\n\nCommands:\n")
+	} else {
+		fmt.Fprintf(w, "Usage:\n  %s [global flags] <command> [arguments]\n\nCommands:\n", bin)
 	}
-	fmt.Fprint(w, `
+	for _, c := range commands() {
+		fmt.Fprintf(w, "  %-12s %s\n", c.name, c.summary)
+	}
+	fmt.Fprintf(w, `
 Global flags:
   -C, --project DIR   Project directory (default: git root of the current directory)
   --json              Machine-readable JSON output where supported
@@ -206,16 +301,16 @@ Global flags:
   -v, --verbose       Print more detail
 
 Examples:
-  rorch init
-  rorch doctor
-  rorch run "fix the failing login test"
+  RO
+  RO "fix the failing login test"
+  RO doctor
+  RO stats --cache
+  RO cache stats
   rorch run "add pagination to the users endpoint" --agent claude
-  rorch run "explain the retry logic" --dry-run
   rorch review --mode cross-agent
-  rorch stats --savings
 
-Run 'rorch <command> --help' for command options.
-`)
+Run '%s <command> --help' for command options.
+`, bin)
 }
 
 // newFlags creates a command flag set with consistent help output.

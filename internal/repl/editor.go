@@ -1,0 +1,663 @@
+package repl
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/term"
+)
+
+// ErrInterrupted is returned when the user presses Ctrl+C while editing input.
+var ErrInterrupted = errors.New("input interrupted")
+
+// Editor provides cross-platform terminal line editing with graceful plain-text
+// fallback whenever stdin or stdout is not an interactive TTY (or TERM=dumb).
+type Editor struct {
+	in          io.Reader
+	out         io.Writer
+	inFile      *os.File
+	outFile     *os.File
+	interactive bool
+	scanner     *bufio.Reader
+	history     *History
+	completer   func(prefix string) []string
+}
+
+// NewEditor creates a line editor bound to in and out.
+func NewEditor(in io.Reader, out io.Writer, hist *History, completer func(string) []string) *Editor {
+	e := &Editor{
+		in:        in,
+		out:       out,
+		history:   hist,
+		completer: completer,
+	}
+	if f, ok := in.(*os.File); ok {
+		e.inFile = f
+	}
+	if f, ok := out.(*os.File); ok {
+		e.outFile = f
+	}
+	e.interactive = detectInteractive(e.inFile, e.outFile)
+	if !e.interactive {
+		e.scanner = bufio.NewReader(in)
+	}
+	return e
+}
+
+func detectInteractive(inFile, outFile *os.File) bool {
+	if inFile == nil || outFile == nil {
+		return false
+	}
+	if os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	return term.IsTerminal(int(inFile.Fd())) && term.IsTerminal(int(outFile.Fd()))
+}
+
+// Interactive reports whether raw-mode terminal editing is active.
+func (e *Editor) Interactive() bool { return e.interactive }
+
+// Width returns the current terminal column width, defaulting to 80.
+func (e *Editor) Width() int {
+	if e.outFile != nil && term.IsTerminal(int(e.outFile.Fd())) {
+		if w, _, err := term.GetSize(int(e.outFile.Fd())); err == nil && w > 0 {
+			return w
+		}
+	}
+	return 80
+}
+
+// ReadPrompt reads a complete single-line or multiline user prompt.
+//
+// Multiline entry is supported via:
+//   - trailing backslash (`\`) at the end of a line,
+//   - triple-quote block (`"""` ... `"""`),
+//   - Alt+Enter or Ctrl+J in interactive TTY mode, or
+//   - bracketed paste in interactive TTY mode.
+func (e *Editor) ReadPrompt(prompt, contPrompt string) (string, error) {
+	if !e.interactive {
+		return e.readPlain(prompt, contPrompt)
+	}
+	return e.readTTY(prompt, contPrompt)
+}
+
+// readPlain reads input in non-TTY / piped / dumb-terminal mode with zero raw
+// terminal sequences.
+func (e *Editor) readPlain(prompt, contPrompt string) (string, error) {
+	var lines []string
+	inBlock := false
+	first := true
+	for {
+		if first {
+			fmt.Fprint(e.out, prompt)
+			first = false
+		} else {
+			fmt.Fprint(e.out, contPrompt)
+		}
+		line, err := e.scanner.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		eof := errors.Is(err, io.EOF)
+		line = strings.TrimRight(line, "\r\n")
+		if eof && line == "" && len(lines) == 0 {
+			return "", io.EOF
+		}
+
+		trimmed := strings.TrimSpace(line)
+		if !inBlock && len(lines) == 0 && strings.HasPrefix(trimmed, `"""`) {
+			rest := strings.TrimPrefix(trimmed, `"""`)
+			if strings.HasSuffix(rest, `"""`) && len(rest) >= 3 {
+				return strings.TrimSuffix(rest, `"""`), nil
+			}
+			inBlock = true
+			if rest != "" {
+				lines = append(lines, rest)
+			}
+			if eof {
+				return strings.Join(lines, "\n"), nil
+			}
+			continue
+		}
+		if inBlock {
+			if strings.HasSuffix(trimmed, `"""`) {
+				before := strings.TrimSuffix(line, `"""`)
+				if strings.TrimSpace(before) != "" {
+					lines = append(lines, before)
+				}
+				return strings.Join(lines, "\n"), nil
+			}
+			lines = append(lines, line)
+			if eof {
+				return strings.Join(lines, "\n"), nil
+			}
+			continue
+		}
+
+		if strings.HasSuffix(line, `\`) && !strings.HasSuffix(line, `\\`) {
+			lines = append(lines, strings.TrimSuffix(line, `\`))
+			if eof {
+				return strings.Join(lines, "\n"), nil
+			}
+			continue
+		}
+		lines = append(lines, line)
+		return strings.Join(lines, "\n"), nil
+	}
+}
+
+// readTTY reads a prompt in interactive TTY mode using raw mode ONLY while
+// reading, restoring cooked mode immediately before returning so agent output
+// and subprocesses behave normally.
+func (e *Editor) readTTY(prompt, contPrompt string) (string, error) {
+	var lines []string
+	inBlock := false
+	for {
+		p := prompt
+		if len(lines) > 0 || inBlock {
+			p = contPrompt
+		}
+		line, extraNewline, err := e.readLineRaw(p)
+		if err != nil {
+			return "", err
+		}
+		if extraNewline {
+			lines = append(lines, line)
+			continue
+		}
+
+		trimmed := strings.TrimSpace(line)
+		if !inBlock && len(lines) == 0 && strings.HasPrefix(trimmed, `"""`) {
+			rest := strings.TrimPrefix(trimmed, `"""`)
+			if strings.HasSuffix(rest, `"""`) && len(rest) >= 3 {
+				return strings.TrimSuffix(rest, `"""`), nil
+			}
+			inBlock = true
+			if rest != "" {
+				lines = append(lines, rest)
+			}
+			continue
+		}
+		if inBlock {
+			if strings.HasSuffix(trimmed, `"""`) {
+				before := strings.TrimSuffix(line, `"""`)
+				if strings.TrimSpace(before) != "" {
+					lines = append(lines, before)
+				}
+				return strings.Join(lines, "\n"), nil
+			}
+			lines = append(lines, line)
+			continue
+		}
+
+		if strings.HasSuffix(line, `\`) && !strings.HasSuffix(line, `\\`) {
+			lines = append(lines, strings.TrimSuffix(line, `\`))
+			continue
+		}
+		lines = append(lines, line)
+		return strings.Join(lines, "\n"), nil
+	}
+}
+
+// readLineRaw edits one visual line in raw mode and returns (line, continueMultiline, err).
+func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
+	fd := int(e.inFile.Fd())
+	oldState, err := term.MakeRaw(fd)
+	if err != nil {
+		// Fallback to plain line reading if raw mode fails on an unusual terminal.
+		e.interactive = false
+		e.scanner = bufio.NewReader(e.in)
+		s, perr := e.readPlain(prompt, prompt)
+		return s, false, perr
+	}
+	defer func() { _ = term.Restore(fd, oldState) }()
+
+	// Enable bracketed paste so multi-line pastes do not auto-submit mid-block.
+	_, _ = io.WriteString(e.out, "\x1b[?2004h")
+	defer func() { _, _ = io.WriteString(e.out, "\x1b[?2004l") }()
+
+	if e.history != nil {
+		e.history.ResetNav()
+	}
+
+	var buf []rune
+	cursor := 0
+	prevRows := 1
+	prevCursorRow := 0
+	inPaste := false
+	var pastedLines []string
+
+	redraw := func() {
+		width := e.Width()
+		if width < 10 {
+			width = 80
+		}
+		promptLen := visibleLen(prompt)
+
+		// Move back to the top row of our previous render, then clear below.
+		var sb strings.Builder
+		if prevCursorRow > 0 {
+			fmt.Fprintf(&sb, "\x1b[%dA", prevCursorRow)
+		}
+		sb.WriteString("\r\x1b[J")
+		sb.WriteString(prompt)
+		sb.WriteString(string(buf))
+
+		totalCols := promptLen + runeDisplayLen(buf)
+		totalRows := 1
+		if totalCols > 0 {
+			totalRows = (totalCols-1)/width + 1
+			if totalCols%width == 0 {
+				// Terminal cursor sits on the next row after filling exact width.
+				totalRows++
+				sb.WriteString(" \b")
+			}
+		}
+
+		cursorCols := promptLen + runeDisplayLen(buf[:cursor])
+		cursorRow := cursorCols / width
+		cursorCol := cursorCols % width
+		endRow := totalCols / width
+
+		if diff := endRow - cursorRow; diff > 0 {
+			fmt.Fprintf(&sb, "\x1b[%dA", diff)
+		}
+		sb.WriteByte('\r')
+		if cursorCol > 0 {
+			fmt.Fprintf(&sb, "\x1b[%dC", cursorCol)
+		}
+
+		prevRows = totalRows
+		prevCursorRow = cursorRow
+		_, _ = io.WriteString(e.out, sb.String())
+	}
+
+	finishLine := func() {
+		// Move to end of current input before printing CRLF so wrapped lines stay intact.
+		width := e.Width()
+		if width < 10 {
+			width = 80
+		}
+		totalCols := visibleLen(prompt) + runeDisplayLen(buf)
+		endRow := totalCols / width
+		if diff := endRow - prevCursorRow; diff > 0 {
+			_, _ = fmt.Fprintf(e.out, "\x1b[%dB", diff)
+		}
+		_, _ = io.WriteString(e.out, "\r\n")
+		_ = prevRows
+	}
+
+	redraw()
+
+	reader := bufio.NewReader(e.inFile)
+	for {
+		b, err := reader.ReadByte()
+		if err != nil {
+			finishLine()
+			return "", false, err
+		}
+
+		// During bracketed paste, accumulate text verbatim (newlines join lines).
+		if inPaste {
+			if b == 0x1b {
+				seq := readEscapeSeq(reader)
+				if seq == "[201~" {
+					inPaste = false
+					redraw()
+					continue
+				}
+			}
+			if b == '\r' || b == '\n' {
+				pastedLines = append(pastedLines, string(buf))
+				buf = nil
+				cursor = 0
+				continue
+			}
+			r := readUTF8Rune(b, reader)
+			if r != utf8.RuneError && (r >= 0x20 || r == '\t') {
+				buf = insertRune(buf, cursor, r)
+				cursor++
+			}
+			continue
+		}
+
+		switch b {
+		case 0x03: // Ctrl+C
+			finishLine()
+			return "", false, ErrInterrupted
+
+		case 0x04: // Ctrl+D
+			if len(buf) == 0 && len(pastedLines) == 0 {
+				finishLine()
+				return "", false, io.EOF
+			}
+			if cursor < len(buf) {
+				buf = append(buf[:cursor], buf[cursor+1:]...)
+				redraw()
+			}
+
+		case '\r': // Enter
+			finishLine()
+			if len(pastedLines) > 0 {
+				pastedLines = append(pastedLines, string(buf))
+				return strings.Join(pastedLines, "\n"), false, nil
+			}
+			return string(buf), false, nil
+
+		case '\n': // Ctrl+J -> multiline continuation
+			finishLine()
+			return string(buf), true, nil
+
+		case 0x7f, 0x08: // Backspace
+			if cursor > 0 {
+				buf = append(buf[:cursor-1], buf[cursor:]...)
+				cursor--
+				redraw()
+			}
+
+		case 0x01: // Ctrl+A (Home)
+			cursor = 0
+			redraw()
+
+		case 0x05: // Ctrl+E (End)
+			cursor = len(buf)
+			redraw()
+
+		case 0x02: // Ctrl+B (Left)
+			if cursor > 0 {
+				cursor--
+				redraw()
+			}
+
+		case 0x06: // Ctrl+F (Right)
+			if cursor < len(buf) {
+				cursor++
+				redraw()
+			}
+
+		case 0x10: // Ctrl+P (History Up)
+			if e.history != nil {
+				if prev, ok := e.history.Prev(string(buf)); ok {
+					buf = []rune(prev)
+					cursor = len(buf)
+					redraw()
+				}
+			}
+
+		case 0x0e: // Ctrl+N (History Down)
+			if e.history != nil {
+				if next, ok := e.history.Next(); ok {
+					buf = []rune(next)
+					cursor = len(buf)
+					redraw()
+				}
+			}
+
+		case 0x15: // Ctrl+U (Clear line)
+			buf = nil
+			cursor = 0
+			redraw()
+
+		case 0x0b: // Ctrl+K (Kill to end of line)
+			buf = buf[:cursor]
+			redraw()
+
+		case 0x17: // Ctrl+W (Kill previous word)
+			if cursor > 0 {
+				newCur := cursor
+				for newCur > 0 && unicode.IsSpace(buf[newCur-1]) {
+					newCur--
+				}
+				for newCur > 0 && !unicode.IsSpace(buf[newCur-1]) {
+					newCur--
+				}
+				buf = append(buf[:newCur], buf[cursor:]...)
+				cursor = newCur
+				redraw()
+			}
+
+		case 0x0c: // Ctrl+L (Clear screen and redraw)
+			_, _ = io.WriteString(e.out, "\x1b[2J\x1b[H")
+			prevRows = 1
+			prevCursorRow = 0
+			redraw()
+
+		case 0x09: // Tab (slash command completion)
+			if e.completer != nil && cursor == len(buf) {
+				prefix := string(buf)
+				if strings.HasPrefix(prefix, "/") {
+					matches := e.completer(prefix)
+					if len(matches) == 1 {
+						buf = []rune(matches[0])
+						cursor = len(buf)
+						redraw()
+					} else if len(matches) > 1 {
+						lcp := longestCommonPrefix(matches)
+						if len(lcp) > len(prefix) {
+							buf = []rune(lcp)
+							cursor = len(buf)
+							redraw()
+						} else {
+							finishLine()
+							_, _ = fmt.Fprintf(e.out, "  %s\r\n", strings.Join(matches, "  "))
+							prevRows = 1
+							prevCursorRow = 0
+							redraw()
+						}
+					}
+				}
+			}
+
+		case 0x1b: // Escape sequence
+			seq := readEscapeSeq(reader)
+			switch seq {
+			case "[200~": // Bracketed paste start
+				inPaste = true
+			case "\r", "\n": // Alt+Enter -> multiline continuation
+				finishLine()
+				return string(buf), true, nil
+			case "[A": // Up
+				if e.history != nil {
+					if prev, ok := e.history.Prev(string(buf)); ok {
+						buf = []rune(prev)
+						cursor = len(buf)
+						redraw()
+					}
+				}
+			case "[B": // Down
+				if e.history != nil {
+					if next, ok := e.history.Next(); ok {
+						buf = []rune(next)
+						cursor = len(buf)
+						redraw()
+					}
+				}
+			case "[C": // Right
+				if cursor < len(buf) {
+					cursor++
+					redraw()
+				}
+			case "[D": // Left
+				if cursor > 0 {
+					cursor--
+					redraw()
+				}
+			case "[H", "[1~", "OH": // Home
+				cursor = 0
+				redraw()
+			case "[F", "[4~", "OF": // End
+				cursor = len(buf)
+				redraw()
+			case "[3~": // Delete
+				if cursor < len(buf) {
+					buf = append(buf[:cursor], buf[cursor+1:]...)
+					redraw()
+				}
+			case "b", "[1;5D", "[5D": // Alt+B / Ctrl+Left (word left)
+				for cursor > 0 && unicode.IsSpace(buf[cursor-1]) {
+					cursor--
+				}
+				for cursor > 0 && !unicode.IsSpace(buf[cursor-1]) {
+					cursor--
+				}
+				redraw()
+			case "f", "[1;5C", "[5C": // Alt+F / Ctrl+Right (word right)
+				for cursor < len(buf) && !unicode.IsSpace(buf[cursor]) {
+					cursor++
+				}
+				for cursor < len(buf) && unicode.IsSpace(buf[cursor]) {
+					cursor++
+				}
+				redraw()
+			}
+
+		default:
+			if b >= 0x20 {
+				r := readUTF8Rune(b, reader)
+				if r != utf8.RuneError {
+					buf = insertRune(buf, cursor, r)
+					cursor++
+					redraw()
+				}
+			}
+		}
+	}
+}
+
+func readEscapeSeq(r *bufio.Reader) string {
+	b1, err := r.ReadByte()
+	if err != nil {
+		return ""
+	}
+	if b1 == '\r' || b1 == '\n' {
+		return string(b1)
+	}
+	if b1 == '[' {
+		var sb strings.Builder
+		sb.WriteByte('[')
+		for i := 0; i < 8; i++ {
+			b, err := r.ReadByte()
+			if err != nil {
+				break
+			}
+			sb.WriteByte(b)
+			if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '~' {
+				break
+			}
+		}
+		return sb.String()
+	}
+	if b1 == 'O' {
+		b2, err := r.ReadByte()
+		if err != nil {
+			return "O"
+		}
+		return "O" + string(b2)
+	}
+	return string(b1)
+}
+
+func readUTF8Rune(first byte, r *bufio.Reader) rune {
+	if first < 0x80 {
+		return rune(first)
+	}
+	var seq [4]byte
+	seq[0] = first
+	need := 2
+	switch {
+	case first&0xe0 == 0xc0:
+		need = 2
+	case first&0xf0 == 0xe0:
+		need = 3
+	case first&0xf8 == 0xf0:
+		need = 4
+	default:
+		return utf8.RuneError
+	}
+	for i := 1; i < need; i++ {
+		b, err := r.ReadByte()
+		if err != nil {
+			return utf8.RuneError
+		}
+		seq[i] = b
+	}
+	ru, _ := utf8.DecodeRune(seq[:need])
+	return ru
+}
+
+func insertRune(buf []rune, idx int, r rune) []rune {
+	buf = append(buf, 0)
+	copy(buf[idx+1:], buf[idx:])
+	buf[idx] = r
+	return buf
+}
+
+// visibleLen returns the printable column width of s, stripping ANSI escape
+// sequences.
+func visibleLen(s string) int {
+	inEsc := false
+	n := 0
+	for _, r := range s {
+		if inEsc {
+			if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
+				inEsc = false
+			}
+			continue
+		}
+		if r == 0x1b {
+			inEsc = true
+			continue
+		}
+		n += runeWidth(r)
+	}
+	return n
+}
+
+func runeDisplayLen(rs []rune) int {
+	n := 0
+	for _, r := range rs {
+		n += runeWidth(r)
+	}
+	return n
+}
+
+func runeWidth(r rune) int {
+	if r < 0x20 || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+		return 0
+	}
+	// Wide East Asian / emoji code points occupy 2 terminal columns.
+	if r >= 0x1100 && (r <= 0x115f || r == 0x2329 || r == 0x232a ||
+		(r >= 0x2e80 && r <= 0xa4cf && r != 0x303f) ||
+		(r >= 0xac00 && r <= 0xd7a3) ||
+		(r >= 0xf900 && r <= 0xfaff) ||
+		(r >= 0xfe10 && r <= 0xfe19) ||
+		(r >= 0xfe30 && r <= 0xfe6f) ||
+		(r >= 0xff00 && r <= 0xff60) ||
+		(r >= 0xffe0 && r <= 0xffe6) ||
+		(r >= 0x1f300 && r <= 0x1f9ff)) {
+		return 2
+	}
+	return 1
+}
+
+func longestCommonPrefix(ss []string) string {
+	if len(ss) == 0 {
+		return ""
+	}
+	p := ss[0]
+	for _, s := range ss[1:] {
+		for !strings.HasPrefix(s, p) {
+			if p == "" {
+				return ""
+			}
+			p = p[:len(p)-1]
+		}
+	}
+	return p
+}

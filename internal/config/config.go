@@ -47,6 +47,7 @@ type Config struct {
 	Context      Context              `toml:"context"`
 	Optimization Optimization         `toml:"optimization"`
 	Cache        Cache                `toml:"cache"`
+	REPL         REPL                 `toml:"repl"`
 	Session      Session              `toml:"session"`
 	Execution    Execution            `toml:"execution"`
 	Permissions  Permissions          `toml:"permissions"`
@@ -94,6 +95,14 @@ type Cache struct {
 	MaxSizeMB  int      `toml:"max_size_mb"`
 	MaxEntries int      `toml:"max_entries"`
 	TTL        Duration `toml:"ttl"`
+}
+
+// REPL settings control interactive terminal mode (`RO`).
+// Prompt history stays in memory by default; persistent history is opt-in and
+// stored outside the project directory with 0600 permissions.
+type REPL struct {
+	PersistHistory bool `toml:"persist_history"`
+	MaxHistory     int  `toml:"max_history"`
 }
 
 // Session settings.
@@ -181,6 +190,7 @@ func Default() *Config {
 			SessionDedup: true, OutputFiltering: true, ContextCache: true,
 		},
 		Cache:     Cache{Enabled: true, MaxSizeMB: 256, MaxEntries: 10000, TTL: Duration{7 * 24 * time.Hour}},
+		REPL:      REPL{PersistHistory: false, MaxHistory: 500},
 		Session:   Session{AutoReuse: false, ReuseWindow: Duration{2 * time.Hour}, MaxSessions: 200},
 		Execution: Execution{Timeout: Duration{30 * time.Minute}, ReviewTimeout: Duration{10 * time.Minute}, KillGrace: Duration{10 * time.Second}, Isolation: "none"},
 		Permissions: Permissions{
@@ -238,6 +248,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Cache.TTL.Duration < 0 {
 		errs = append(errs, "cache.ttl must not be negative")
+	}
+	if c.REPL.MaxHistory < 0 || c.REPL.MaxHistory > 10000 {
+		errs = append(errs, "repl.max_history must be between 0 and 10000")
 	}
 	if c.Quality.MaxFixAttempts < 0 || c.Quality.MaxFixAttempts > 10 {
 		errs = append(errs, "quality.max_fix_attempts must be between 0 and 10")
