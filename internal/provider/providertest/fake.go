@@ -1,0 +1,306 @@
+// Package providertest provides fake `claude` and `agy` executables for tests.
+//
+// A test binary becomes a fake CLI when it is invoked through a symlink named
+// "claude" or "agy" (see Install). Behaviour is selected with environment
+// variables so tests never need a real subscription or consume quota:
+//
+//	FAKE_SCENARIO  success (default) | error_result | auth_fail | garbage | slow | logged_out | edit | fail_then_fix
+//	FAKE_RECORD    file that receives argv and stdin (JSON lines) for assertions
+//	FAKE_WRITE     relative path the fake "edits" in scenario edit/fail_then_fix
+package providertest
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// ClaudeHelp mirrors the relevant parts of `claude --help` (v2.1.x).
+const ClaudeHelp = `Usage: claude [options] [command] [prompt]
+Options:
+  --allowedTools, --allowed-tools <tools...>  Comma or space-separated list of tool names to allow
+  --disallowedTools, --disallowed-tools <tools...>
+  --input-format <format>  Input format (only works with --print): "text" (default), or "stream-json"
+  --model <model>          Model for the current session.
+  --output-format <format> Output format (only works with --print): "text" (default), "json" (single result), or "stream-json" (realtime streaming)
+  --permission-mode <mode> Permission mode to use for the session (choices: "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
+  --permission-prompts <target>
+  -p, --print              Print response and exit (useful for pipes).
+  -r, --resume [value]     Resume a conversation by session ID
+  --verbose                Override verbose mode setting from config
+Commands:
+  auth                     Manage authentication
+`
+
+// AgyHelp mirrors the documented `agy` flags.
+const AgyHelp = `Usage: agy [flags]
+  -p, --print, --prompt <prompt>   Run headless
+  --output-format <text|json|stream-json>
+  --input-format <text|stream-json>
+  --model <slug>
+  --mode <accept-edits|auto|plan>
+  --conversation <id>
+  -c, --continue
+  --dangerously-skip-permissions
+  --print-timeout <duration>
+Commands: login, logout, models, conversations, update, help
+`
+
+// Run executes the fake CLI if the current process was invoked as one. It
+// returns false when the process is a normal test binary invocation.
+func Run() bool {
+	switch filepath.Base(os.Args[0]) {
+	case "claude", "claude.exe":
+		os.Exit(fakeClaude(os.Args[1:]))
+	case "agy", "agy.exe":
+		os.Exit(fakeAgy(os.Args[1:]))
+	}
+	return false
+}
+
+// Install creates symlinks named claude and agy pointing at the running test
+// binary inside a temp dir and returns their absolute paths.
+func Install(t testing.TB) (claudePath, agyPath string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake CLI symlinks are not supported on Windows")
+	}
+	dir := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudePath = filepath.Join(dir, "claude")
+	agyPath = filepath.Join(dir, "agy")
+	for _, p := range []string{claudePath, agyPath} {
+		if err := os.Symlink(self, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return claudePath, agyPath
+}
+
+// Record is one recorded invocation.
+type Record struct {
+	Args  []string `json:"args"`
+	Stdin string   `json:"stdin"`
+	Dir   string   `json:"dir"`
+}
+
+// ReadRecords loads recorded invocations.
+func ReadRecords(t testing.TB, path string) []Record {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read records: %v", err)
+	}
+	var out []Record
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if l == "" {
+			continue
+		}
+		var r Record
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func record(args []string, stdin string) {
+	p := os.Getenv("FAKE_RECORD")
+	if p == "" {
+		return
+	}
+	wd, _ := os.Getwd()
+	b, _ := json.Marshal(Record{Args: args, Stdin: stdin, Dir: wd})
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	f.Write(append(b, '\n'))
+}
+
+func has(args []string, s string) bool {
+	for _, a := range args {
+		if a == s {
+			return true
+		}
+	}
+	return false
+}
+
+func argAfter(args []string, flag string) string {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func emit(v any) {
+	b, _ := json.Marshal(v)
+	fmt.Println(string(b))
+}
+
+// counterNext increments a per-record-file counter to let scenarios behave
+// differently across successive invocations.
+func counterNext() int {
+	p := os.Getenv("FAKE_RECORD")
+	if p == "" {
+		return 1
+	}
+	p += ".count"
+	n := 0
+	if b, err := os.ReadFile(p); err == nil {
+		fmt.Sscanf(string(b), "%d", &n)
+	}
+	n++
+	os.WriteFile(p, []byte(fmt.Sprint(n)), 0o600)
+	return n
+}
+
+func writeEdit(content string) {
+	if w := os.Getenv("FAKE_WRITE"); w != "" {
+		os.MkdirAll(filepath.Dir(w), 0o755)
+		os.WriteFile(w, []byte(content), 0o644)
+	}
+}
+
+func fakeClaude(args []string) int {
+	scenario := os.Getenv("FAKE_SCENARIO")
+	switch {
+	case has(args, "--version"):
+		fmt.Println("2.1.346 (Claude Code)")
+		return 0
+	case has(args, "--help"):
+		fmt.Print(ClaudeHelp)
+		return 0
+	case len(args) >= 2 && args[0] == "auth" && args[1] == "status":
+		if scenario == "logged_out" {
+			emit(map[string]any{"loggedIn": false, "authMethod": "none"})
+			return 1
+		}
+		emit(map[string]any{"loggedIn": true, "authMethod": "oauth_token", "apiProvider": "firstParty", "email": "secret@example.com"})
+		return 0
+	}
+	stdin, _ := io.ReadAll(os.Stdin)
+	record(args, string(stdin))
+	sid := argAfter(args, "--resume")
+	if sid == "" {
+		sid = "11111111-2222-3333-4444-555555555555"
+	}
+	switch scenario {
+	case "auth_fail":
+		fmt.Fprintln(os.Stderr, "Invalid API key · Please run /login")
+		return 1
+	case "garbage":
+		fmt.Println("not json at all")
+		return 0
+	case "slow":
+		time.Sleep(30 * time.Second)
+		return 0
+	}
+	emit(map[string]any{"type": "system", "subtype": "init", "session_id": sid, "model": "claude-test"})
+	emit(map[string]any{"type": "stream_event", "session_id": sid, "event": map[string]any{"type": "message_start"}})
+	emit(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
+		"content": []any{
+			map[string]any{"type": "text", "text": "Working on it."},
+			map[string]any{"type": "tool_use", "name": "Edit", "input": map[string]any{"file_path": "main.go"}},
+		},
+		"usage": map[string]any{"input_tokens": 10, "output_tokens": 5},
+	}})
+	emit(map[string]any{"type": "user", "session_id": sid, "message": map[string]any{
+		"content": []any{map[string]any{"type": "tool_result", "tool_use_id": "t1", "is_error": false}}}})
+	n := counterNext()
+	switch scenario {
+	case "edit":
+		writeEdit("package main\n\nfunc Added() int { return 1 }\n")
+	case "fail_then_fix":
+		if n == 1 {
+			writeEdit("package main\n\nfunc Broken() int { return \"x\" }\n")
+		} else {
+			writeEdit("package main\n\nfunc Fixed() int { return 1 }\n")
+		}
+	}
+	isErr := scenario == "error_result"
+	res := map[string]any{
+		"type": "result", "subtype": "success", "is_error": isErr, "result": "Done: task complete.",
+		"session_id": sid, "num_turns": 2, "duration_ms": 1234, "total_cost_usd": 0.0123,
+		"usage":              map[string]any{"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200},
+		"permission_denials": []any{},
+	}
+	if isErr {
+		res["subtype"] = "error_during_execution"
+		res["result"] = "API Error: 529 overloaded"
+	}
+	emit(res)
+	return 0
+}
+
+func fakeAgy(args []string) int {
+	scenario := os.Getenv("FAKE_SCENARIO")
+	switch {
+	case has(args, "--version"):
+		fmt.Println("agy 1.5.9")
+		return 0
+	case has(args, "--help"):
+		fmt.Print(AgyHelp)
+		return 0
+	case len(args) >= 2 && args[0] == "login" && args[1] == "--status":
+		if scenario == "logged_out" {
+			return 1
+		}
+		return 0
+	}
+	stdin, _ := io.ReadAll(os.Stdin)
+	record(args, string(stdin))
+	cid := argAfter(args, "--conversation")
+	if cid == "" {
+		cid = "055a398f-db14-4c5f-abbb-1bf03f8120a7"
+	}
+	switch scenario {
+	case "auth_fail":
+		fmt.Fprintln(os.Stderr, "Error: authentication required")
+		return 1
+	case "garbage":
+		fmt.Println("{{{")
+		return 0
+	case "slow":
+		time.Sleep(30 * time.Second)
+		return 0
+	}
+	emit(map[string]any{"event": "init", "conversation_id": cid, "init": map[string]any{"cwd": ".", "tools": []string{"run_command"}, "permission_mode": "request-review"}})
+	emit(map[string]any{"event": "step_update", "step_update": map[string]any{"conversation_id": cid, "step_index": 0, "state": "DONE", "step_type": "user_input"}})
+	emit(map[string]any{"event": "step_update", "step_update": map[string]any{"conversation_id": cid, "step_index": 1, "state": "ACTIVE", "step_type": "tool", "tool_name": "view_file", "tool_info": map[string]any{"name": "view_file", "parameters": map[string]any{"path": "main.go"}}}})
+	emit(map[string]any{"event": "step_update", "step_update": map[string]any{"conversation_id": cid, "step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "view_file"}})
+	emit(map[string]any{"event": "step_update", "step_update": map[string]any{"conversation_id": cid, "step_index": 2, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "Reviewed "}})
+	emit(map[string]any{"event": "step_update", "step_update": map[string]any{"conversation_id": cid, "step_index": 2, "state": "DONE", "step_type": "agent_response", "text_delta": "the code.\n"}})
+	if scenario == "edit" {
+		writeEdit("package main\n\nfunc AgyAdded() int { return 2 }\n")
+	}
+	fmt.Fprintln(os.Stderr, "Notice: permission denied for tool run_command (requires approval)")
+	status, resp, errMsg := "SUCCESS", "Reviewed the code.\n", ""
+	if scenario == "error_result" {
+		status, resp, errMsg = "ERROR", "", "invalid model selection"
+	}
+	r := map[string]any{"conversation_id": cid, "status": status, "response": resp, "duration_seconds": 7.16, "num_turns": 1,
+		"usage": map[string]any{"input_tokens": 10415, "output_tokens": 657, "thinking_tokens": 616, "cache_read_tokens": 8113, "total_tokens": 11072}}
+	if errMsg != "" {
+		r["error"] = errMsg
+	}
+	emit(map[string]any{"event": "result", "result": r})
+	if scenario == "error_result" {
+		return 1
+	}
+	return 0
+}
