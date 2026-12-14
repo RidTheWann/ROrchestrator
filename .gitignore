@@ -1,0 +1,13 @@
+# Build output
+/rorch
+/rorch.exe
+/dist/
+
+# ROrchestrator's own local state when developing on this repository
+.rorch/*
+!.rorch/config.toml
+
+# Local secrets are never committed
+.env
+.env.*
+!.env.example

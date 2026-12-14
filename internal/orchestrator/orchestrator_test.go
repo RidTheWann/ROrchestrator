@@ -291,3 +291,30 @@ func TestWorktreeIsolation(t *testing.T) {
 		t.Fatal("change missing in worktree")
 	}
 }
+
+func TestMemorySummaryIsFactual(t *testing.T) {
+	e := setup(t, "edit")
+	t.Setenv("FAKE_WRITE", "notes/scratch.txt") // the fake ignores read-only mode; keep it out of the build
+	if _, err := e.engine(t).Run(context.Background(), RunOptions{Task: "Where is Add implemented?"}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := memory.Load(e.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Items) != 0 {
+		t.Fatalf("question answers must not be stored as memory: %+v", m.Items)
+	}
+	t.Setenv("FAKE_WRITE", "calc/helper.go")
+	if _, err := e.engine(t).Run(context.Background(), RunOptions{Task: "Add a helper to the calc package", NewSession: true}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = memory.Load(e.root)
+	if len(m.Items) != 1 {
+		t.Fatalf("want one summary, got %+v", m.Items)
+	}
+	txt := m.Items[0].Text
+	if !strings.Contains(txt, "calc/helper.go") || !strings.Contains(txt, "verified by ROrchestrator") || !strings.Contains(txt, "go test") {
+		t.Fatalf("summary not factual: %q", txt)
+	}
+}

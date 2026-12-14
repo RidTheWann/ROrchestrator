@@ -270,8 +270,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	}
 
 	if decision.Role != contextpack.RoleImplement {
+		// Answers are not stored as memory: they go stale as code changes.
 		rep.Status = StatusSuccess
-		e.remember(opts.Task, rep)
 		return rep, nil
 	}
 
@@ -294,7 +294,6 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	if g != nil && len(rep.ChangedFiles) == 0 {
 		rep.Status = StatusNoChanges
 		e.Out.Info("the agent made no file changes")
-		e.remember(opts.Task, rep)
 		return rep, nil
 	}
 
@@ -352,16 +351,37 @@ func (e *Engine) memoryFor(task string) []contextpack.MemoryItem {
 }
 
 func (e *Engine) remember(task string, rep *RunReport) {
-	if rep.Result == "" || (rep.Status != StatusSuccess && rep.Status != StatusNoChanges) {
+	// Only implementation runs that changed files leave a summary, and the
+	// summary states facts ROrchestrator observed itself (changed files and
+	// its own verification result) rather than the agent's narrative, which
+	// can be wrong or stale (e.g. "I could not run the tests").
+	if len(rep.ChangedFiles) == 0 || (rep.Status != StatusSuccess && rep.Status != StatusUnverified) {
 		return
 	}
 	m, err := memory.Load(e.Root)
 	if err != nil {
 		return
 	}
-	text := strings.Join(strings.Fields(rep.Result), " ")
-	text = provider.Truncate(text, 400)
-	m.Add(memory.KindSummary, fmt.Sprintf("Task %q → %s", provider.Truncate(task, 120), text), rep.RunID, true)
+	files := rep.ChangedFiles
+	more := ""
+	if len(files) > 8 {
+		files, more = files[:8], fmt.Sprintf(" (+%d more)", len(rep.ChangedFiles)-8)
+	}
+	verified := "not verified"
+	if rep.VerifyNote != "" {
+		verified = "not verified: " + rep.VerifyNote
+	}
+	if rep.Status == StatusSuccess && rep.Verification != nil {
+		var names []string
+		for _, r := range rep.Verification.Results {
+			if r.Status == "passed" {
+				names = append(names, r.Check.Name)
+			}
+		}
+		verified = "verified by ROrchestrator (" + strings.Join(names, ", ") + " passed)"
+	}
+	text := fmt.Sprintf("Task %q: changed %s%s; %s.", provider.Truncate(task, 120), strings.Join(files, ", "), more, verified)
+	m.Add(memory.KindSummary, text, rep.RunID, true)
 	_ = m.Save()
 }
 

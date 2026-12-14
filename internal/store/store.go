@@ -59,6 +59,9 @@ func NewID(prefix string) string {
 
 // RunDir returns (and creates) the log directory for a run.
 func RunDir(root, runID string) (string, error) {
+	if !validID(runID) {
+		return "", fmt.Errorf("invalid run id %q", runID)
+	}
 	d := filepath.Join(Dir(root), "runs", runID)
 	return d, os.MkdirAll(d, 0o700)
 }
@@ -92,4 +95,17 @@ func PruneRuns(root string, retentionDays int) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// validID reports whether id is safe to use as a single path element.
+func validID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return id != "." && id != ".."
 }
