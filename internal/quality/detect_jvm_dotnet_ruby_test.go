@@ -1,6 +1,7 @@
 package quality
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -213,7 +214,7 @@ func TestRunExecutesProjectWrapper(t *testing.T) {
 	write(t, root, "build.gradle", "")
 	write(t, root, "gradlew", "#!/bin/sh\necho \"ran: $@\"\n")
 	os.Chmod(filepath.Join(root, "gradlew"), 0o755)
-	rep := Run(t.Context(), detect(root, nil), RunOptions{Dir: root})
+	rep := Run(context.Background(), detect(root, nil), RunOptions{Dir: root})
 	if rep.Ran != 2 || rep.Failed != 0 || rep.Skipped != 0 {
 		t.Fatalf("%+v", rep)
 	}
