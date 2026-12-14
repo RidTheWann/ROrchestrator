@@ -191,7 +191,7 @@ func (e *Engine) review(ctx context.Context, rep *RunReport, reviewer, task stri
 		}
 	}
 	if inv.Status != "ok" {
-		return "", fmt.Errorf("%s", inv.Error)
+		return "", inv.Err()
 	}
 	if inv.Result == nil {
 		return "", fmt.Errorf("reviewer returned no result")

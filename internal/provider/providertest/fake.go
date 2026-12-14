@@ -97,6 +97,9 @@ type Record struct {
 func ReadRecords(t testing.TB, path string) []Record {
 	t.Helper()
 	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil // the fake was never invoked
+	}
 	if err != nil {
 		t.Fatalf("read records: %v", err)
 	}

@@ -69,6 +69,24 @@ type Invocation struct {
 	Result    *provider.Result    `json:"result,omitempty"`
 	Estimates metrics.Estimates   `json:"estimates"`
 	Pack      contextpack.Metrics `json:"pack"`
+	// err keeps the provider's sentinel error (ErrAuth, ErrUnavailable, ...)
+	// so callers can map it to an exit code; Error is its redacted text.
+	err error
+}
+
+// Err returns the invocation's failure as an error that still matches the
+// provider sentinel errors with errors.Is, or nil on success.
+func (inv Invocation) Err() error {
+	if inv.Status == "ok" {
+		return nil
+	}
+	sentinels := []error{provider.ErrAuth, provider.ErrUnavailable, provider.ErrNotInstalled, provider.ErrUnsupported, provider.ErrExecution}
+	for _, s := range sentinels {
+		if inv.err != nil && errors.Is(inv.err, s) {
+			return fmt.Errorf("%w: %s", s, strings.TrimPrefix(inv.Error, s.Error()+": "))
+		}
+	}
+	return fmt.Errorf("%w: %s", provider.ErrExecution, inv.Error)
 }
 
 // RunReport is the outcome of a run.
@@ -248,7 +266,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		if ctx.Err() != nil {
 			rep.Status = StatusCanceled
 		}
-		return rep, fmt.Errorf("%s: %s", decision.Primary, inv.Error)
+		return rep, fmt.Errorf("%s: %w", decision.Primary, inv.Err())
 	}
 
 	if decision.Role != contextpack.RoleImplement {
@@ -461,6 +479,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 			status = "canceled"
 		}
 		inv.Error = security.Redact(err.Error())
+		inv.err = err
 	}
 	inv.Status = status
 	if res != nil {

@@ -250,6 +250,9 @@ func (a *App) cmdConfig(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		for _, w := range cfg.Warnings {
+			fmt.Fprintln(a.Stderr, "warning: "+w) // stderr keeps stdout a clean value
+		}
 		v, err := config.GetKey(cfg.Config, args[0])
 		if err != nil {
 			return err

@@ -322,12 +322,27 @@ func (a *App) cmdAuth(ctx context.Context, args []string) error {
 		return err
 	}
 	statuses := orchestrator.New(ctx, root, cfg.Config, nil).DetectProviders(ctx, true)
+	ready := false
+	for _, s := range statuses {
+		if s.Enabled && s.Installed && s.Auth.State == provider.AuthOK {
+			ready = true
+		}
+	}
+	// Scripts can rely on the exit code: 0 when at least one enabled provider
+	// is signed in, 3 (provider unavailable) otherwise.
+	var notReady error
+	if !ready {
+		notReady = fmt.Errorf("%w: %w", router.ErrNoProvider, errReported)
+	}
 	if a.jsonOut {
 		out := map[string]any{}
 		for _, s := range statuses {
 			out[s.Name] = map[string]any{"installed": s.Installed, "enabled": s.Enabled, "auth": s.Auth}
 		}
-		return a.printJSON(out)
+		if err := a.printJSON(out); err != nil {
+			return err
+		}
+		return notReady
 	}
 	a.out.Title("Native provider authentication")
 	var rows [][]string
@@ -346,7 +361,10 @@ func (a *App) cmdAuth(ctx context.Context, args []string) error {
 	a.out.Rows(rows)
 	a.out.Println()
 	a.out.Println(a.out.Dim("ROrchestrator never reads or stores provider credentials; status comes from each CLI's own auth command."))
-	return nil
+	if !ready {
+		a.out.Warn("no enabled provider is signed in; sign in with `claude` or `agy login` first")
+	}
+	return notReady
 }
 
 func (a *App) cmdProviders(ctx context.Context, args []string) error {
