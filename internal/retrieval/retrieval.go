@@ -299,6 +299,11 @@ func expandRelated(idx *index.Index, all []*scored, wantsTests bool) []*scored {
 			added = append(added, target)
 		}
 		target.score += amount
+		for _, r := range target.reasons {
+			if r == reason {
+				return
+			}
+		}
 		target.reasons = append(target.reasons, reason)
 	}
 	top := all

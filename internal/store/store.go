@@ -36,7 +36,7 @@ func Ensure(root string) (created bool, err error) {
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return false, err
 	}
-	gi := "# ROrchestrator local data: never commit.\n*\n!.gitignore\n!config.toml\n"
+	gi := "# ROrchestrator local data: never commit. Only config.toml may be shared.\n*\n!config.toml\n"
 	if err := fsutil.AtomicWrite(filepath.Join(d, ".gitignore"), []byte(gi), 0o644); err != nil {
 		return true, err
 	}

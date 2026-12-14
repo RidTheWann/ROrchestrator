@@ -179,7 +179,7 @@ func Build(in Input) Output {
 	b.WriteString("\n## Expected output\n")
 	b.WriteString(expectedOutput(in.Role))
 	if len(in.Verification) > 0 {
-		b.WriteString("\n## Verification\nAfter you finish, ROrchestrator will run these checks; make sure they pass:\n")
+		b.WriteString("\n## Verification\nAfter you finish, ROrchestrator runs these checks itself and sends you any failures. Do not run them yourself; write code that will pass them:\n")
 		for _, v := range in.Verification {
 			b.WriteString("- `" + v + "`\n")
 		}

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -74,13 +75,37 @@ func ParseCapabilities(help string) provider.Capabilities {
 	c.StreamJSONInput = flags["--input-format"] && strings.Contains(help, "stream-json")
 	c.Resume = flags["--resume"] || flags["-r"]
 	if flags["--permission-mode"] {
-		for _, m := range []string{"acceptEdits", "auto", "bypassPermissions", "default", "manual", "dontAsk", "plan"} {
-			if strings.Contains(help, `"`+m+`"`) || strings.Contains(help, " "+m+",") || strings.Contains(help, " "+m+")") {
-				c.PermissionModes = append(c.PermissionModes, m)
-			}
-		}
+		c.PermissionModes = parseChoices(help, "--permission-mode")
 	}
 	return c
+}
+
+var quotedRe = regexp.MustCompile(`"([A-Za-z]+)"`)
+
+// parseChoices extracts the quoted values of the "(choices: ...)" list that
+// follows flag in help text.
+func parseChoices(help, flag string) []string {
+	i := strings.Index(help, flag)
+	if i < 0 {
+		return nil
+	}
+	rest := help[i:]
+	if len(rest) > 800 {
+		rest = rest[:800]
+	}
+	j := strings.Index(rest, "choices:")
+	if j < 0 {
+		return nil
+	}
+	rest = rest[j:]
+	if k := strings.Index(rest, ")"); k >= 0 {
+		rest = rest[:k]
+	}
+	var out []string
+	for _, m := range quotedRe.FindAllStringSubmatch(rest, -1) {
+		out = append(out, m[1])
+	}
+	return out
 }
 
 // authJSON is the subset of `claude auth status --json` that ROrchestrator

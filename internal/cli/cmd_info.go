@@ -1,0 +1,388 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/RidTheWann/ROrchestrator/internal/config"
+	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
+	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
+	"github.com/RidTheWann/ROrchestrator/internal/quality"
+	"github.com/RidTheWann/ROrchestrator/internal/router"
+	"github.com/RidTheWann/ROrchestrator/internal/store"
+	"github.com/RidTheWann/ROrchestrator/internal/version"
+)
+
+const projectConfigTemplate = `# ROrchestrator project configuration.
+# Settings here override your user config (~/.config/rorchestrator/config.toml).
+# Security-relevant keys (permissions.policy, quality.commands, providers.*.path,
+# providers.*.extra_args, security.*) only apply after you review this file and
+# run 'rorch config trust'. Editing the file revokes trust.
+
+[general]
+# routing_mode = "auto"        # auto | claude | antigravity | manual | cross-review
+
+[context]
+# budget_tokens = 12000        # upper bound for retrieved context (estimated tokens)
+# max_files = 12
+# exclude = ["*.generated.ts", "fixtures/"]
+
+[quality]
+# max_fix_attempts = 2
+# [quality.commands]
+# test = [["go", "test", "./..."]]
+`
+
+func (a *App) cmdInit(ctx context.Context, args []string) error {
+	fs := a.newFlags("init", "init")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	root, err := a.projectRoot(ctx)
+	if err != nil {
+		return err
+	}
+	created, err := store.Ensure(root)
+	if err != nil {
+		return err
+	}
+	cfgPath := config.ProjectConfigPath(root)
+	wroteCfg := false
+	if _, err := os.Stat(cfgPath); errors.Is(err, os.ErrNotExist) {
+		if err := fsutil.AtomicWrite(cfgPath, []byte(projectConfigTemplate), 0o644); err != nil {
+			return err
+		}
+		wroteCfg = true
+		// The user just created this file through rorch: trust it.
+		if err := config.Trust(root); err != nil {
+			a.out.Warn("could not record config trust: " + err.Error())
+		}
+	}
+	cfg, err := config.Load(root)
+	if err != nil {
+		return err
+	}
+	eng := orchestrator.New(ctx, root, cfg.Config, a.out)
+	a.out.Stage("Index", "building project index")
+	idx, st, err := eng.LoadIndex(ctx)
+	if err != nil {
+		return err
+	}
+	if a.jsonOut {
+		return a.printJSON(map[string]any{"root": root, "created": created, "config_written": wroteCfg, "index": st, "map": idx.Map})
+	}
+	a.out.Println()
+	a.out.Title(version.Name + " initialized")
+	rows := [][]string{{"Project", root}, {"Data directory", store.Dir(root) + " (git-ignored)"}}
+	if wroteCfg {
+		rows = append(rows, []string{"Project config", cfgPath})
+	}
+	rows = append(rows, []string{"Indexed files", fmt.Sprintf("%d (%d excluded)", st.Total, st.Excluded)})
+	a.out.Rows(rows)
+	a.out.Println()
+	a.out.Println(idx.Map.Summary(12))
+	a.out.Println()
+	a.out.Println("Next: `rorch doctor` to check provider CLIs, then `rorch run \"<task>\"`.")
+	return nil
+}
+
+type doctorCheck struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // OK | WARN | MISSING | ERROR
+	Detail string `json:"detail"`
+}
+
+func (a *App) cmdDoctor(ctx context.Context, args []string) error {
+	fs := a.newFlags("doctor", "doctor")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	var checks []doctorCheck
+	add := func(name, status, detail string) { checks = append(checks, doctorCheck{name, status, detail}) }
+
+	add("Runtime", "OK", fmt.Sprintf("%s %s/%s", version.Version, runtime.GOOS, runtime.GOARCH))
+	root, err := a.projectRoot(ctx)
+	if err != nil {
+		return err
+	}
+	cfg, cfgErr := config.Load(root)
+	if cfgErr != nil {
+		add("Configuration", "ERROR", cfgErr.Error())
+		cfg = &config.Loaded{Config: config.Default()}
+	} else {
+		detail := "defaults"
+		var src []string
+		if cfg.UserLoaded {
+			src = append(src, cfg.UserPath)
+		}
+		if cfg.ProjectLoaded {
+			t := "untrusted"
+			if cfg.ProjectTrusted {
+				t = "trusted"
+			}
+			src = append(src, cfg.ProjectPath+" ("+t+")")
+		}
+		if len(src) > 0 {
+			detail = strings.Join(src, ", ")
+		}
+		status := "OK"
+		if len(cfg.Warnings) > 0 {
+			status = "WARN"
+			detail += "; " + strings.Join(cfg.Warnings, "; ")
+		}
+		add("Configuration", status, detail)
+	}
+	if d, err := config.UserStateDir(); err == nil {
+		provider.CacheDir = filepath.Join(d, "cache")
+	}
+	if p, err := exec.LookPath("git"); err == nil {
+		add("git", "OK", p)
+	} else {
+		add("git", "WARN", "git not found: change tracking, review and worktree isolation are unavailable")
+	}
+	eng := orchestrator.New(ctx, root, cfg.Config, nil)
+	if eng.Git != nil {
+		add("Project", "OK", root+" (git repository)")
+	} else {
+		add("Project", "WARN", root+" (not a git repository: changes cannot be verified precisely)")
+	}
+	if store.Initialized(root) {
+		add("Initialized", "OK", store.Dir(root))
+	} else {
+		add("Initialized", "WARN", "run `rorch init` (rorch run also initializes automatically)")
+	}
+	statuses := eng.DetectProviders(ctx, true)
+	usable := 0
+	for _, s := range statuses {
+		name := s.DisplayName
+		switch {
+		case !s.Enabled:
+			add(name, "WARN", "disabled in configuration")
+		case !s.Installed:
+			add(name, "MISSING", installHint(s.Name))
+		default:
+			caps := s.Installation.Capabilities
+			var feats []string
+			if caps.StreamJSON {
+				feats = append(feats, "stream-json")
+			}
+			if caps.StreamJSONInput {
+				feats = append(feats, "stream-json input")
+			}
+			if caps.Resume {
+				feats = append(feats, "resume")
+			}
+			if len(caps.PermissionModes) > 0 {
+				feats = append(feats, "modes: "+strings.Join(caps.PermissionModes, ","))
+			}
+			detail := fmt.Sprintf("v%s at %s; %s", s.Installation.Version, s.Installation.Path, strings.Join(feats, ", "))
+			status := "OK"
+			if !caps.StreamJSON {
+				status, detail = "ERROR", detail+"; stream-json output not detected (CLI too old?)"
+			}
+			add(name, status, detail)
+			authDetail := string(s.Auth.State)
+			if s.Auth.Method != "" {
+				authDetail += " (" + s.Auth.Method + ")"
+			}
+			if s.Auth.Detail != "" {
+				authDetail += "; " + s.Auth.Detail
+			}
+			authStatus := "OK"
+			switch s.Auth.State {
+			case provider.AuthMissing:
+				authStatus = "MISSING"
+			case provider.AuthUnknown:
+				authStatus = "WARN"
+			}
+			add(name+" auth", authStatus, authDetail)
+			if s.Availability().Usable() && caps.StreamJSON {
+				usable++
+			}
+		}
+	}
+	checks2 := quality.Detect(root, cfg.Quality, nil)
+	if len(checks2) == 0 {
+		add("Verification", "WARN", "no build/test commands detected; configure [quality.commands]")
+	} else {
+		var names []string
+		for _, c := range checks2 {
+			n := c.Name
+			if c.SkipReason != "" {
+				n += " (skipped: " + c.SkipReason + ")"
+			}
+			names = append(names, n)
+		}
+		add("Verification", "OK", strings.Join(names, ", "))
+	}
+	ready := usable > 0 && cfgErr == nil
+	if a.jsonOut {
+		if err := a.printJSON(map[string]any{"ready": ready, "checks": checks}); err != nil {
+			return err
+		}
+	} else {
+		a.out.Title(version.Name + " doctor")
+		var rows [][]string
+		for _, c := range checks {
+			rows = append(rows, []string{c.Name, a.out.Badge(c.Status), c.Detail})
+		}
+		a.out.Rows(rows)
+		a.out.Println()
+		a.printReadiness(cfg.Config, statuses)
+	}
+	if !ready {
+		if cfgErr != nil {
+			return fmt.Errorf("%w", errReported)
+		}
+		return fmt.Errorf("%w: %w", router.ErrNoProvider, errReported)
+	}
+	return nil
+}
+
+func installHint(name string) string {
+	switch name {
+	case "claude":
+		return "Claude Code CLI (`claude`) not found on PATH; install it from https://code.claude.com/docs and sign in"
+	case "antigravity":
+		return "Antigravity CLI (`agy`) not found on PATH; install it from https://antigravity.google/docs and run `agy login`"
+	}
+	return "not installed"
+}
+
+// printReadiness prints the status board.
+func (a *App) printReadiness(cfg *config.Config, statuses []orchestrator.ProviderStatus) {
+	a.out.Section("Providers")
+	var rows [][]string
+	usable := 0
+	for _, s := range statuses {
+		state := "NOT INSTALLED"
+		switch {
+		case !s.Enabled:
+			state = "DISABLED"
+		case s.Installed && s.Auth.State == provider.AuthOK:
+			state = "CONNECTED"
+			usable++
+		case s.Installed && s.Auth.State == provider.AuthMissing:
+			state = "UNAUTHENTICATED"
+		case s.Installed:
+			state = "INSTALLED (auth unknown)"
+			usable++
+		}
+		rows = append(rows, []string{s.DisplayName, a.out.Badge(state)})
+	}
+	a.out.Rows(rows)
+	a.out.Println()
+	onoff := func(b bool) string {
+		if b {
+			return a.out.Badge("ENABLED")
+		}
+		return a.out.Badge("DISABLED")
+	}
+	o := cfg.Optimization
+	a.out.Section("Optimization")
+	a.out.Rows([][]string{
+		{"Smart Retrieval", onoff(o.SmartRetrieval)}, {"Context Cache", onoff(o.ContextCache)},
+		{"Deduplication", onoff(o.Deduplication)}, {"Compression", onoff(o.Compression)},
+		{"Session Dedup", onoff(o.SessionDedup)}, {"Output Filtering", onoff(o.OutputFiltering)},
+	})
+	a.out.Println()
+	a.out.Section("Quality")
+	a.out.Rows([][]string{
+		{"Git Verification", onoff(cfg.Quality.Enabled)}, {"Test Validation", onoff(cfg.Quality.Enabled && cfg.Quality.RunTests)},
+		{"Cross Review", a.out.Badge(strings.ToUpper(cfg.Review.CrossReview))},
+		{"Permission Policy", a.out.Badge(strings.ToUpper(cfg.Permissions.Policy))},
+	})
+	a.out.Println()
+	a.out.Section("Status")
+	if usable > 0 {
+		a.out.Rows([][]string{{a.out.Badge("READY")}})
+	} else {
+		a.out.Rows([][]string{{a.out.Badge("NOT READY"), "install and sign in to at least one provider CLI"}})
+	}
+}
+
+func (a *App) cmdAuth(ctx context.Context, args []string) error {
+	fs := a.newFlags("auth", "auth status")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 && pos[0] != "status" {
+		return usagef("unknown auth subcommand %q (only `rorch auth status` exists; sign in with the provider CLIs themselves)", pos[0])
+	}
+	root, cfg, err := a.load(ctx)
+	if err != nil {
+		return err
+	}
+	statuses := orchestrator.New(ctx, root, cfg.Config, nil).DetectProviders(ctx, true)
+	if a.jsonOut {
+		out := map[string]any{}
+		for _, s := range statuses {
+			out[s.Name] = map[string]any{"installed": s.Installed, "enabled": s.Enabled, "auth": s.Auth}
+		}
+		return a.printJSON(out)
+	}
+	a.out.Title("Native provider authentication")
+	var rows [][]string
+	for _, s := range statuses {
+		state := "NOT INSTALLED"
+		detail := installHint(s.Name)
+		if s.Installed {
+			state = strings.ToUpper(string(s.Auth.State))
+			detail = s.Auth.Method
+			if s.Auth.Detail != "" {
+				detail = strings.TrimPrefix(detail+"; "+s.Auth.Detail, "; ")
+			}
+		}
+		rows = append(rows, []string{s.DisplayName, a.out.Badge(state), detail})
+	}
+	a.out.Rows(rows)
+	a.out.Println()
+	a.out.Println(a.out.Dim("ROrchestrator never reads or stores provider credentials; status comes from each CLI's own auth command."))
+	return nil
+}
+
+func (a *App) cmdProviders(ctx context.Context, args []string) error {
+	fs := a.newFlags("providers", "providers")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	root, cfg, err := a.load(ctx)
+	if err != nil {
+		return err
+	}
+	statuses := orchestrator.New(ctx, root, cfg.Config, nil).DetectProviders(ctx, false)
+	if a.jsonOut {
+		return a.printJSON(statuses)
+	}
+	a.out.Title("Providers")
+	rows := [][]string{{a.out.Bold("NAME"), a.out.Bold("ENABLED"), a.out.Bold("INSTALLED"), a.out.Bold("VERSION"), a.out.Bold("PATH")}}
+	for _, s := range statuses {
+		v, p := "-", "-"
+		if s.Installed {
+			v, p = s.Installation.Version, s.Installation.Path
+		}
+		rows = append(rows, []string{s.Name + " (" + s.DisplayName + ")", yesNo(s.Enabled), yesNo(s.Installed), v, p})
+	}
+	a.out.Rows(rows)
+	return nil
+}
+
+func (a *App) cmdVersion(ctx context.Context, args []string) error {
+	fs := a.newFlags("version", "version")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	if a.jsonOut {
+		return a.printJSON(map[string]string{"name": version.Name, "version": version.Version, "commit": version.Commit, "go": runtime.Version()})
+	}
+	fmt.Fprintln(a.Stdout, version.Info())
+	return nil
+}

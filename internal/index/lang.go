@@ -36,7 +36,7 @@ func Language(p string) string {
 // documentation or data).
 func IsCodeLanguage(lang string) bool {
 	switch lang {
-	case "", "Markdown", "reStructuredText", "YAML", "TOML", "JSON", "XML", "HTML", "CSS", "SCSS":
+	case "", "Markdown", "reStructuredText", "YAML", "TOML", "JSON", "XML", "HTML", "CSS", "SCSS", "Go Module", "Make", "Dockerfile", "CMake", "Just":
 		return false
 	}
 	return true

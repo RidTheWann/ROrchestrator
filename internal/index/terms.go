@@ -50,22 +50,44 @@ func SplitIdentifier(s string) []string {
 	return parts
 }
 
-// Stem applies a light, deterministic suffix stripping so that "handlers",
-// "handling" and "handler" share a stem-ish key.
+// Stem applies a light, deterministic suffix stripping so that inflected
+// forms share a key ("resume"/"resumes"/"resumed" → "resum", "tests"/
+// "testing" → "test", "handler"/"handle" → "handl"). It is applied to both
+// query and document terms, so only consistency matters, not linguistics.
 func Stem(w string) string {
 	if len(w) <= 4 {
 		return w
 	}
-	for _, suf := range []string{"ization", "ations", "ation", "ments", "ment", "ings", "ing", "ers", "er", "ies", "es", "ed", "s"} {
-		if strings.HasSuffix(w, suf) && len(w)-len(suf) >= 3 {
-			base := w[:len(w)-len(suf)]
-			if suf == "ies" {
-				base += "y"
-			}
-			return base
+	n := len(w)
+	switch {
+	case strings.HasSuffix(w, "ies") && n > 5:
+		w = w[:n-3] + "y"
+	case strings.HasSuffix(w, "sses"):
+		w = w[:n-2]
+	case strings.HasSuffix(w, "es") && hasAnySuffix(w[:n-2], "x", "z", "ch", "sh", "ss"):
+		w = w[:n-2]
+	case strings.HasSuffix(w, "s") && !hasAnySuffix(w, "ss", "us", "is"):
+		w = w[:n-1]
+	}
+	for _, suf := range []string{"ing", "ed", "er"} {
+		if strings.HasSuffix(w, suf) && len(w)-len(suf) >= 4 {
+			w = w[:len(w)-len(suf)]
+			break
 		}
 	}
+	if strings.HasSuffix(w, "e") && len(w) > 4 {
+		w = w[:len(w)-1]
+	}
 	return w
+}
+
+func hasAnySuffix(s string, sufs ...string) bool {
+	for _, x := range sufs {
+		if strings.HasSuffix(s, x) {
+			return true
+		}
+	}
+	return false
 }
 
 // Terms extracts weighted retrieval terms from text: identifier parts (and

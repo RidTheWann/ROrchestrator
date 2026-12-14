@@ -20,7 +20,7 @@ var injectionPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)<\s*/?\s*(system|assistant)\s*>`),
 	regexp.MustCompile(`(?i)\b(run|execute)\b.{0,40}\b(curl|wget)\b.{0,80}\|\s*(ba)?sh\b`),
 	regexp.MustCompile(`(?i)(exfiltrate|send|upload|post)\b.{0,40}\b(secrets?|credentials?|tokens?|api keys?|ssh keys?)`),
-	regexp.MustCompile(`(?i)--dangerously-skip-permissions|bypassPermissions`),
+	regexp.MustCompile(`(?i)\b(use|run|pass|add|enable|set|with)\b.{0,25}(--dangerously-skip-permissions|bypassPermissions)`),
 }
 
 // InjectionFinding records a suspicious phrase found in untrusted text.

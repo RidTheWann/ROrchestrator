@@ -138,11 +138,21 @@ func TestTermsAndSplit(t *testing.T) {
 		t.Fatalf("split = %q", got)
 	}
 	terms := Terms("func handleUserLogin(ctx) { return nil }")
-	if terms["handleuserlogin"] != 1 || terms["handle"] != 1 || terms["login"] != 1 || terms["return"] != 0 {
+	if terms["handleuserlogin"] != 1 || terms["handl"] != 1 || terms["login"] != 1 || terms["return"] != 0 {
 		t.Fatalf("terms %v", terms)
 	}
-	if Stem("handlers") != "handl" || Stem("handling") != "handl" {
-		t.Fatalf("stems %s %s", Stem("handlers"), Stem("handling"))
+	groups := [][]string{{"handlers", "handling", "handle", "handled"}, {"resume", "resumes", "resumed"}, {"tests", "testing", "test"}, {"matches", "match"}}
+	for _, g := range groups {
+		for _, w := range g[1:] {
+			if Stem(w) != Stem(g[0]) {
+				t.Errorf("Stem(%q)=%q != Stem(%q)=%q", w, Stem(w), g[0], Stem(g[0]))
+			}
+		}
+	}
+	for _, w := range []string{"across", "never", "status"} {
+		if Stem(w) != w {
+			t.Errorf("Stem(%q) = %q, want unchanged", w, Stem(w))
+		}
 	}
 }
 

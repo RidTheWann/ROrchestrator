@@ -175,3 +175,11 @@ func TestBuildArgsUnsupported(t *testing.T) {
 		t.Fatalf("%v %v", args, err)
 	}
 }
+
+func TestParseChoices(t *testing.T) {
+	help := "  --permission-mode <mode>  Permission mode (choices: \"acceptEdits\", \"plan\")\n  --other  (default: \"host\")"
+	got := ParseCapabilities("-p --output-format stream-json\n" + help).PermissionModes
+	if strings.Join(got, ",") != "acceptEdits,plan" {
+		t.Fatalf("%v", got)
+	}
+}
