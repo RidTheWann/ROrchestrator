@@ -11,17 +11,31 @@ import (
 
 func initRepo(t *testing.T) string {
 	t.Helper()
+	return initRepoFormat(t, "")
+}
+
+// initRepoFormat creates a repository with the given object format
+// ("sha1", "sha256" or "" for git's default).
+func initRepoFormat(t *testing.T, format string) string {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
 	dir := t.TempDir()
+	initArgs := []string{"init", "-q"}
+	if format != "" {
+		initArgs = append(initArgs, "--object-format="+format)
+	}
 	for _, args := range [][]string{
-		{"init", "-q"}, {"config", "user.email", "t@example.com"}, {"config", "user.name", "T"},
+		initArgs, {"config", "user.email", "t@example.com"}, {"config", "user.name", "T"},
 		{"config", "commit.gpgsign", "false"},
 	} {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
+			if format != "" && args[0] == "init" {
+				t.Skipf("git cannot create %s repositories: %s", format, out)
+			}
 			t.Fatalf("%v: %s", err, out)
 		}
 	}
@@ -46,8 +60,15 @@ func gitCmd(t *testing.T, dir string, args ...string) {
 	}
 }
 
+// Both object formats are covered: ROrchestrator's own repository uses
+// SHA-256, so nothing may assume 40-character commit IDs.
 func TestListFilesAndChanges(t *testing.T) {
-	dir := initRepo(t)
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) { testListFilesAndChanges(t, initRepoFormat(t, format)) })
+	}
+}
+
+func testListFilesAndChanges(t *testing.T, dir string) {
 	ctx := context.Background()
 	write(t, dir, ".gitignore", "build/\n*.log\n")
 	write(t, dir, "a.go", "package a\n")
