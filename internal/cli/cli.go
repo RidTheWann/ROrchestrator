@@ -73,6 +73,7 @@ func commands() []command {
 		{"run", "Run a task with automatic routing", (*App).cmdRun},
 		{"review", "Review current project changes (read-only)", (*App).cmdReview},
 		{"stats", "Show token usage and agent statistics", (*App).cmdStats},
+		{"cache", "Inspect, prune or clear the local artifact cache", (*App).cmdCache},
 		{"context", "Inspect indexed context or explain file selection", (*App).cmdContext},
 		{"config", "Show or change configuration", (*App).cmdConfig},
 		{"session", "List, show or resume sessions", (*App).cmdSession},
@@ -278,6 +279,12 @@ Exit code 3 when no enabled provider is signed in.
   rorch memory list
   rorch memory add [--decision] [--source <ref>] "<text>"
   rorch memory remove <id>
+`,
+	"cache": `Usage:
+  rorch cache stats [--json]                                  Local cache storage and hit/miss statistics
+  rorch cache inspect [--artifact TYPE] [--limit N] [--json]  Inspect entry metadata (no payload contents)
+  rorch cache prune [--expired-only] [--max-size-mb N]        Prune expired, corrupt, or LRU entries
+  rorch cache clear [--include-index] [--yes] [--json]        Clear local cache (preserves index by default)
 `,
 }
 

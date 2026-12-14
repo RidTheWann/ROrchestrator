@@ -138,3 +138,28 @@ func TestArgvFallback(t *testing.T) {
 		t.Fatal("oversized argv prompt must fail")
 	}
 }
+
+func TestCacheMetricReportingAndFallback(t *testing.T) {
+	// Standard documented result reports cache_read_tokens & thinking_tokens,
+	// and never fabricates cache write tokens.
+	p := &Parser{}
+	p.Line([]byte(`{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"ok","usage":{"input_tokens":500,"output_tokens":100,"thinking_tokens":40,"cache_read_tokens":300,"total_tokens":600}}}`), false)
+	if p.result == nil {
+		t.Fatal("missing result")
+	}
+	u := p.result.Usage
+	if !u.Reported || !u.CacheReadReported || u.CacheReadTokens != 300 || !u.ThinkingReported || u.ThinkingTokens != 40 {
+		t.Fatalf("unexpected reported usage: %+v", u)
+	}
+	if u.CacheWriteReported || u.CacheWriteTokens != 0 {
+		t.Fatalf("antigravity must not fabricate cache writes: %+v", u)
+	}
+
+	// Fallback to accumulated step_update usage when result omits usage.
+	p2 := &Parser{}
+	p2.Line([]byte(`{"event":"step_update","step_update":{"conversation_id":"c2","step_index":1,"step_type":"agent_response","text_delta":"hi","usage":{"input_tokens":200,"output_tokens":50,"cache_read_tokens":120}}}`), false)
+	p2.Line([]byte(`{"event":"result","result":{"conversation_id":"c2","status":"SUCCESS","response":"hi"}}`), false)
+	if p2.result == nil || !p2.result.Usage.Reported || !p2.result.Usage.CacheReadReported || p2.result.Usage.CacheReadTokens != 120 || p2.result.Usage.CacheWriteReported {
+		t.Fatalf("step_update fallback failed: %+v", p2.result)
+	}
+}

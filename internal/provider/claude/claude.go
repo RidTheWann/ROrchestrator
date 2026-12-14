@@ -282,21 +282,31 @@ type contentBlock struct {
 }
 
 type usageJSON struct {
-	InputTokens              int64 `json:"input_tokens"`
-	OutputTokens             int64 `json:"output_tokens"`
-	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	InputTokens              int64  `json:"input_tokens"`
+	OutputTokens             int64  `json:"output_tokens"`
+	CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
 }
 
 func (u *usageJSON) toUsage() provider.Usage {
 	if u == nil {
 		return provider.Usage{}
 	}
-	return provider.Usage{
-		Reported: true, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
-		CacheReadTokens: u.CacheReadInputTokens, CacheWriteTokens: u.CacheCreationInputTokens,
-		TotalTokens: u.InputTokens + u.OutputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
+	out := provider.Usage{
+		Reported:     true,
+		InputTokens:  u.InputTokens,
+		OutputTokens: u.OutputTokens,
 	}
+	if u.CacheReadInputTokens != nil {
+		out.CacheReadTokens = *u.CacheReadInputTokens
+		out.CacheReadReported = true
+	}
+	if u.CacheCreationInputTokens != nil {
+		out.CacheWriteTokens = *u.CacheCreationInputTokens
+		out.CacheWriteReported = true
+	}
+	out.TotalTokens = out.InputTokens + out.OutputTokens + out.CacheReadTokens + out.CacheWriteTokens
+	return out
 }
 
 // Line implements provider.StreamParser.

@@ -125,14 +125,15 @@ internal/provider         provider interface, detection, capability cache, strea
   ├─ claude               Claude Code adapter (stream-json, --resume, permission modes)
   ├─ antigravity          Antigravity adapter (stream-json, --conversation, --mode)
   └─ providertest         fake `claude`/`agy` executables used by the tests
-internal/index            incremental project index, symbols, project map
-internal/retrieval        ranked, budgeted context selection
-internal/contextpack      prompt assembly, deduplication, compression
-internal/outfilter        build/test output filtering
+internal/index            incremental project index, symbols, project map, stale-file protection
+internal/cache            local content-addressed artifact cache (SHA-256 keys, LRU, corruption recovery)
+internal/retrieval        ranked, budgeted context selection (with verified local caching)
+internal/contextpack      stable-prefix prompt assembly, deduplication, compression
+internal/outfilter        build/test output filtering (with deterministic output caching)
 internal/quality          verification command detection and execution
-internal/session          sessions, compatibility checks, reuse
+internal/session          sessions, compatibility checks, model affinity, reuse
 internal/memory           project decisions and notes
-internal/metrics          usage records and aggregation
+internal/metrics          usage records (provider-reported, locally measured, estimated) and aggregation
 internal/security         secret detection/redaction, injection detection, command policy
 internal/config           layered TOML configuration, validation, project trust
 internal/gitx             git queries, snapshots, diffs, worktrees
@@ -234,7 +235,14 @@ rorch review --mode cross-agent      # reviewed by the provider that did NOT mak
 rorch review --base main src/auth    # diff against main, limited to a path
 
 rorch stats                          # runs, invocations, reported tokens/cost
-rorch stats --savings --since 7d     # reported usage and local estimates, kept separate
+rorch stats --savings --since 7d     # reported usage, local measurements, and estimates, kept separate
+rorch stats --cache                  # local cache vs provider-reported cache intelligence
+rorch stats --cache --json           # machine-readable cache intelligence report
+
+rorch cache stats                    # local cache hits, misses, storage size, latencies
+rorch cache inspect                  # metadata-only entry listing (no payloads)
+rorch cache prune                    # remove expired, corrupt, or LRU-evicted entries
+rorch cache clear --yes              # clear local cache (preserves index.json unless --include-index)
 
 rorch context inspect                # index, languages, frameworks, project map
 rorch context explain "Fix the login redirect"   # which files would be selected, and why
@@ -314,6 +322,12 @@ compression = true
 session_dedup = true
 output_filtering = true
 context_cache = true
+
+[cache]                          # ROrchestrator's local artifact cache (.rorch/cache)
+enabled = true
+max_size_mb = 256                # LRU eviction threshold in MiB
+max_entries = 10000
+ttl = "168h"                     # default 7-day entry expiration
 
 [session]
 auto_reuse = false               # true: reuse a compatible recent session automatically
@@ -402,19 +416,23 @@ ROrchestrator makes is listed in the run report and in `rorch stats`.
 | **Compression** | Strips license headers, trailing whitespace and runs of blank lines. Code is otherwise unchanged. |
 | **Output filtering** | Build and test output sent back to the agent during a fix keeps errors, failures and their context, and drops progress bars and passing-test noise. Full logs are kept locally. |
 | **Targeted verification** | Checks run only for changed packages where the ecosystem allows it. A fix loop re-runs only the failed checks first. |
-| **Incremental index** | Unchanged files are not re-parsed. Detection results are cached. |
+| **Incremental index & local cache** | Unchanged files are not re-parsed (protected by size, mtime, inode/ctime and a racy-mtime guard). Deterministic local artifacts (per-file analysis, project maps, ranked retrieval, output filtering) are stored in a content-addressed SHA-256 local cache under `.rorch/cache/`. |
+| **Stable prompt prefix** | Prompts place deterministic sections first (orchestration instructions, project conventions, constraints) with no timestamps or random identifiers, followed by dynamic sections (task, fenced retrieved context with random nonce, verification). |
 
-### How savings are reported
+### Cache intelligence (local vs. provider)
 
-`rorch stats --savings` prints two clearly separated sections:
+ROrchestrator keeps two fundamentally different caching layers strictly separate:
 
-- **Reported by provider CLIs (measured).** Input, output and cache tokens,
-  and cost, exactly as the CLI reported them in its JSON stream. If a CLI did
-  not report usage, nothing is invented.
-- **Local estimates.** Estimated prompt size, an estimate of the relevant
-  files' full size, and the amounts removed by deduplication, compression and
-  output filtering. These come from a local heuristic token counter, not
-  from provider billing data.
+1. **ROrchestrator-managed local cache (`.rorch/cache/`).** Content-addressed SHA-256 storage for deterministic local computations (symbol/import/term analysis, project maps, retrieval results verified against current source hashes, and deterministic output filtering). Side-effectful commands and AI responses are never cached. Secret files and secret-matching payloads are excluded. Corrupt or stale entries are rejected and cleaned up automatically.
+2. **Provider-managed prompt caching (Claude Code / Antigravity).** Controlled entirely by each provider's native CLI and backend. ROrchestrator constructs prompts with a deterministic stable prefix and preserves compatible sessions/model affinity, **but cannot guarantee provider cache hits** and never accesses private provider cache internals. Separate CLI invocations are never assumed to share provider cache state.
+
+### How savings and cache metrics are reported
+
+`rorch stats --savings` and `rorch stats --cache` keep **three independent categories** strictly separate:
+
+- **Reported by provider CLIs (measured).** Input, output, cache read, cache write, thinking tokens, and cost exactly as reported by each CLI's JSON stream. Unavailable metrics display `NOT REPORTED` (for example, Antigravity's documented headless output reports `cache_read_tokens` and `thinking_tokens` but does not report cache write tokens).
+- **Locally measured (non-billing).** Local cache hits, misses, bytes reused, bytes recomputed, storage size, sessions reused, and context chunks deduplicated. Local bytes reused are never converted into provider token claims.
+- **Local estimates.** Heuristic prompt sizes and estimated token reductions from deduplication, compression, and output filtering. These come from a local heuristic counter, not provider billing data.
 
 ROrchestrator does **not** claim a fixed savings percentage. Agents can still
 read additional files with their own tools, so "withheld by targeted
@@ -478,8 +496,9 @@ All ROrchestrator data stays on your machine.
 | `~/.local/state/rorchestrator/trust.json` | Hashes of trusted project config files | Until you delete it |
 | `~/.local/state/rorchestrator/cache/` | Provider capability cache (versions, supported flags) | Rebuilt when an executable changes |
 | `.rorch/config.toml` | Project configuration, the only file meant to be committed | Yours |
-| `.rorch/index.json` | Index: paths, hashes, symbol names and signatures, term statistics. **No file bodies.** | Updated incrementally |
-| `.rorch/sessions/` | Session metadata: task text, provider session id, hashes of chunks already sent | Oldest beyond `session.max_sessions` are pruned |
+| `.rorch/index.json` | Index: paths, hashes, stat metadata, symbol names and signatures, term statistics. **No file bodies.** | Updated incrementally; preserved by `rorch cache clear` unless `--include-index` |
+| `.rorch/cache/` | Content-addressed local artifact cache (file analysis, project maps, redacted retrieval artifacts, output filtering) and cumulative local cache stats | Bounded by `[cache]` `max_size_mb`, `max_entries`, and `ttl`; manage via `rorch cache` |
+| `.rorch/sessions/` | Session metadata: task text, provider session id, model affinity, prefix hash, hashes of chunks already sent | Oldest beyond `session.max_sessions` are pruned |
 | `.rorch/runs/<id>/` | Redacted prompts, agent results and verification logs | Deleted after `storage.retention_days` (default 30); disable with `keep_full_logs = false` |
 | `.rorch/metrics.jsonl` | Per-invocation usage records (reported and estimated) | Until you delete it; disable with `analytics.enabled = false` |
 | `.rorch/memory.json` | Decisions and notes you added (redacted) | Until you remove them |
@@ -542,8 +561,16 @@ available for the project) reports the status `UNVERIFIED`. It never reports
 - **Verification detection** covers Go, Node (npm/pnpm/yarn/bun), Rust,
   Python (pytest) and Makefiles. Other projects need `quality.commands`.
   Node checks are skipped when `node_modules` is missing.
+- **Provider prompt caching is outside ROrchestrator's control.** Stable prompt
+  prefixes and session/model affinity improve prefix consistency, but provider
+  cache hits depend on each provider CLI's internal prompting, system prompt,
+  TTL, and backend routing. Local prompt prefix hashes are not provider cache
+  keys. Antigravity does not currently document cache write token reporting, so
+  Antigravity cache writes display `NOT REPORTED`.
 - **Windows** builds compile and pass `go vet`. Process-group termination is
-  simpler there (direct kill), and the fake-CLI tests are skipped on Windows.
+  simpler there (direct kill), inode/ctime stat metadata falls back to
+  size + mtime + racy-mtime window checks, and the fake-CLI tests are skipped
+  on Windows.
 - **Cost figures** appear only when a CLI reports them. Subscription usage
   limits cannot be derived exactly from token counts.
 

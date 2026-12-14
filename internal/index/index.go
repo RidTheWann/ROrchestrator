@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
 	"github.com/RidTheWann/ROrchestrator/internal/security"
@@ -30,19 +31,49 @@ import (
 
 const (
 	schemaName    = "rorch.index"
-	schemaVersion = 1
+	schemaVersion = 2
 	maxTerms      = 160
+
+	// ParserVersion identifies the symbol/import/term extraction logic.
+	// Bumping this invalidates cached file analysis entries automatically.
+	ParserVersion = "2"
+
+	// ProjectMapVersion identifies the project map and module-graph generator.
+	ProjectMapVersion = "2"
+
+	// racyWindow protects against same-size, same-mtime edits occurring within
+	// coarse filesystem timestamp resolution around the time a file was indexed.
+	racyWindow = 2 * time.Second
 )
 
 // FileEntry is the indexed metadata for one file.
 type FileEntry struct {
-	Path      string         `json:"path"`
-	Size      int64          `json:"size"`
-	ModTime   int64          `json:"mtime"`
-	Hash      string         `json:"hash"`
+	Path          string         `json:"path"`
+	Size          int64          `json:"size"`
+	ModTime       int64          `json:"mtime"`
+	CTime         int64          `json:"ctime,omitempty"`
+	Inode         uint64         `json:"inode,omitempty"`
+	IndexedAt     int64          `json:"indexed_at,omitempty"`
+	ParserVersion string         `json:"parser_version,omitempty"`
+	Hash          string         `json:"hash"`
+	Lang          string         `json:"lang,omitempty"`
+	Lines         int            `json:"lines"`
+	Tokens        int            `json:"tokens"` // estimated
+	IsTest        bool           `json:"test,omitempty"`
+	Generated     bool           `json:"generated,omitempty"`
+	Package       string         `json:"pkg,omitempty"`
+	IsMain        bool           `json:"main,omitempty"`
+	Imports       []string       `json:"imports,omitempty"`
+	Symbols       []Symbol       `json:"symbols,omitempty"`
+	Terms         map[string]int `json:"terms,omitempty"`
+}
+
+// cachedFileAnalysis is the deterministic parsed portion of a FileEntry stored
+// in the content-addressed local artifact cache.
+type cachedFileAnalysis struct {
 	Lang      string         `json:"lang,omitempty"`
 	Lines     int            `json:"lines"`
-	Tokens    int            `json:"tokens"` // estimated
+	Tokens    int            `json:"tokens"`
 	IsTest    bool           `json:"test,omitempty"`
 	Generated bool           `json:"generated,omitempty"`
 	Package   string         `json:"pkg,omitempty"`
@@ -57,29 +88,44 @@ type Excluded map[string]int
 
 // Index is the persisted project index.
 type Index struct {
-	Root      string                `json:"root"`
-	UpdatedAt time.Time             `json:"updated_at"`
-	Files     map[string]*FileEntry `json:"files"`
-	Excluded  Excluded              `json:"excluded"`
-	Map       ProjectMap            `json:"map"`
-	GitRepo   bool                  `json:"git_repo"`
+	Root           string                `json:"root"`
+	UpdatedAt      time.Time             `json:"updated_at"`
+	ParserVersion  string                `json:"parser_version,omitempty"`
+	MapFingerprint string                `json:"map_fingerprint,omitempty"`
+	Files          map[string]*FileEntry `json:"files"`
+	Excluded       Excluded              `json:"excluded"`
+	Map            ProjectMap            `json:"map"`
+	GitRepo        bool                  `json:"git_repo"`
 }
 
 // Stats describes one incremental update.
 type Stats struct {
-	Total    int           `json:"total"`
-	Added    int           `json:"added"`
-	Updated  int           `json:"updated"`
-	Removed  int           `json:"removed"`
-	Reused   int           `json:"reused"`
-	Excluded int           `json:"excluded"`
-	Duration time.Duration `json:"duration"`
+	Total           int           `json:"total"`
+	Added           int           `json:"added"`
+	Updated         int           `json:"updated"`
+	Removed         int           `json:"removed"`
+	Reused          int           `json:"reused"`
+	Excluded        int           `json:"excluded"`
+	FilesRead       int           `json:"files_read"`
+	FilesParsed     int           `json:"files_parsed"`
+	CacheHits       int           `json:"cache_hits"`
+	CacheMisses     int           `json:"cache_misses"`
+	BytesReused     int64         `json:"bytes_reused"`
+	BytesRecomputed int64         `json:"bytes_recomputed"`
+	MapCacheHit     bool          `json:"map_cache_hit,omitempty"`
+	Duration        time.Duration `json:"duration"`
 }
 
 // Options control indexing.
 type Options struct {
 	MaxFileBytes int64
 	Exclude      []string
+	// Cache, when non-nil and enabled, stores and reuses content-addressed
+	// per-file analysis and project-map artifacts.
+	Cache *cache.Cache
+	// VerifyHashes forces reading and hashing every file, bypassing the
+	// stat fast path.
+	VerifyHashes bool
 }
 
 // Path returns the index file location for a project root.
@@ -101,11 +147,86 @@ func (idx *Index) Save() error {
 	return fsutil.WriteVersionedJSON(Path(idx.Root), schemaName, schemaVersion, idx)
 }
 
-// Update incrementally refreshes the index. Files whose size and mtime are
-// unchanged are reused without being read; changed files are re-hashed and
-// re-parsed only if their content hash differs.
+// Fingerprint computes a deterministic SHA-256 fingerprint over all indexed
+// file paths and their content hashes.
+func (idx *Index) Fingerprint() string {
+	if idx == nil || len(idx.Files) == 0 {
+		return cache.HashString("empty-index")
+	}
+	h := sha256.New()
+	for _, p := range idx.SortedPaths() {
+		f := idx.Files[p]
+		if f == nil {
+			continue
+		}
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte("\x00"))
+		_, _ = h.Write([]byte(f.Hash))
+		_, _ = h.Write([]byte("\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// FileHashes returns a copy of path -> content SHA-256 for all indexed files.
+func (idx *Index) FileHashes() map[string]string {
+	if idx == nil {
+		return nil
+	}
+	out := make(map[string]string, len(idx.Files))
+	for p, f := range idx.Files {
+		if f != nil {
+			out[p] = f.Hash
+		}
+	}
+	return out
+}
+
+// canReuseStatFastPath reports whether prev's stat metadata safely guarantees
+// the file has not changed without reading it from disk.
+//
+// Same-size, same-mtime edits are caught in two ways:
+//  1. On Unix, inode and ctime are also checked (both in-place rewrites with
+//     os.Chtimes backdating and atomic renames alter ctime/inode).
+//  2. Racy-mtime protection: if a file's mtime is within racyWindow of when
+//     it was indexed (or of the current scan), it is always re-read and
+//     content-hashed so rapid same-tick modifications never serve stale data.
+func canReuseStatFastPath(prev *FileEntry, info os.FileInfo, sm fileStatMeta, scanStart time.Time, indexUpdated time.Time) bool {
+	if prev == nil || prev.Hash == "" || prev.ParserVersion != ParserVersion {
+		return false
+	}
+	mtime := info.ModTime().UnixNano()
+	if prev.Size != info.Size() || prev.ModTime != mtime {
+		return false
+	}
+	if sm.Valid {
+		if prev.Inode == 0 || prev.Inode != sm.Inode || prev.CTime != sm.CTime {
+			return false
+		}
+	}
+	if prev.IndexedAt == 0 {
+		return false
+	}
+	racyNS := racyWindow.Nanoseconds()
+	if diff := prev.IndexedAt - mtime; diff < racyNS && diff > -racyNS {
+		return false
+	}
+	if !indexUpdated.IsZero() {
+		if diff := indexUpdated.UnixNano() - mtime; diff < racyNS && diff > -racyNS {
+			return false
+		}
+	}
+	if diff := scanStart.UnixNano() - mtime; diff < racyNS && diff > -racyNS {
+		return false
+	}
+	return true
+}
+
+// Update incrementally refreshes the index. Unchanged files outside the racy
+// timestamp window are reused without being read; changed or racy files are
+// re-hashed and re-parsed only if their content hash differs (or retrieved
+// from the content-addressed local artifact cache when available).
 func (idx *Index) Update(ctx context.Context, opts Options) (Stats, error) {
-	start := time.Now()
+	start := time.Now().UTC()
 	if opts.MaxFileBytes <= 0 {
 		opts.MaxFileBytes = 512 << 10
 	}
@@ -114,9 +235,15 @@ func (idx *Index) Update(ctx context.Context, opts Options) (Stats, error) {
 		return Stats{}, err
 	}
 	idx.GitRepo = isGit
+	if idx.Files == nil {
+		idx.Files = map[string]*FileEntry{}
+	}
 	var st Stats
 	seen := map[string]bool{}
 	excluded := Excluded{}
+	var changedPaths []string
+	useCache := opts.Cache != nil && opts.Cache.Enabled()
+
 	for _, rel := range files {
 		if err := ctx.Err(); err != nil {
 			return st, err
@@ -139,16 +266,19 @@ func (idx *Index) Update(ctx context.Context, opts Options) (Stats, error) {
 			excluded["too large"]++
 			continue
 		}
+		sm := extractStatMeta(info)
 		prev := idx.Files[rel]
-		if prev != nil && prev.Size == info.Size() && prev.ModTime == info.ModTime().UnixNano() {
+		if !opts.VerifyHashes && canReuseStatFastPath(prev, info, sm, start, idx.UpdatedAt) {
 			seen[rel] = true
 			st.Reused++
+			st.BytesReused += info.Size()
 			continue
 		}
 		data, err := os.ReadFile(abs)
 		if err != nil {
 			continue
 		}
+		st.FilesRead++
 		if isBinary(data) {
 			excluded["binary"]++
 			continue
@@ -159,17 +289,83 @@ func (idx *Index) Update(ctx context.Context, opts Options) (Stats, error) {
 		}
 		h := hash(data)
 		seen[rel] = true
-		if prev != nil && prev.Hash == h {
+		if prev != nil && prev.Hash == h && prev.ParserVersion == ParserVersion {
+			prev.Size = info.Size()
 			prev.ModTime = info.ModTime().UnixNano()
+			prev.CTime = sm.CTime
+			prev.Inode = sm.Inode
+			prev.IndexedAt = start.UnixNano()
 			st.Reused++
+			st.BytesReused += int64(len(data))
 			continue
 		}
-		e := buildEntry(rel, data, info)
-		e.Hash = h
+
+		// Try content-addressed local artifact cache before parsing.
+		lang := Language(rel)
+		var e *FileEntry
+		cacheHit := false
+		if useCache {
+			spec := fileAnalysisKeySpec(rel, lang, h)
+			if key, kerr := cache.ComputeKey(spec); kerr == nil {
+				var cached cachedFileAnalysis
+				if hit, _, gerr := opts.Cache.Get(key, cache.ArtifactFileAnalysis, &cached); gerr == nil && hit {
+					e = &FileEntry{
+						Path:          rel,
+						Size:          info.Size(),
+						ModTime:       info.ModTime().UnixNano(),
+						CTime:         sm.CTime,
+						Inode:         sm.Inode,
+						IndexedAt:     start.UnixNano(),
+						ParserVersion: ParserVersion,
+						Hash:          h,
+						Lang:          cached.Lang,
+						Lines:         cached.Lines,
+						Tokens:        cached.Tokens,
+						IsTest:        cached.IsTest,
+						Generated:     cached.Generated,
+						Package:       cached.Package,
+						IsMain:        cached.IsMain,
+						Imports:       cached.Imports,
+						Symbols:       cached.Symbols,
+						Terms:         cached.Terms,
+					}
+					cacheHit = true
+					st.CacheHits++
+					st.BytesReused += int64(len(data))
+				} else {
+					st.CacheMisses++
+				}
+			}
+		}
+
+		if !cacheHit {
+			e = buildEntry(rel, data, info, sm, start)
+			e.Hash = h
+			st.FilesParsed++
+			st.BytesRecomputed += int64(len(data))
+			if useCache {
+				opts.Cache.RecordRecomputed(int64(len(data)))
+				spec := fileAnalysisKeySpec(rel, lang, h)
+				_, _ = opts.Cache.Put(spec, cachedFileAnalysis{
+					Lang:      e.Lang,
+					Lines:     e.Lines,
+					Tokens:    e.Tokens,
+					IsTest:    e.IsTest,
+					Generated: e.Generated,
+					Package:   e.Package,
+					IsMain:    e.IsMain,
+					Imports:   e.Imports,
+					Symbols:   e.Symbols,
+					Terms:     e.Terms,
+				}, cache.PutOptions{})
+			}
+		}
+
 		if prev == nil {
 			st.Added++
 		} else {
 			st.Updated++
+			changedPaths = append(changedPaths, rel)
 		}
 		idx.Files[rel] = e
 	}
@@ -177,25 +373,144 @@ func (idx *Index) Update(ctx context.Context, opts Options) (Stats, error) {
 		if !seen[p] {
 			delete(idx.Files, p)
 			st.Removed++
+			changedPaths = append(changedPaths, p)
 		}
 	}
+	// Proactively invalidate stale cache artifacts whose recorded dependency
+	// hashes no longer match the current index (including deleted files).
+	if useCache && len(changedPaths) > 0 {
+		changedSet := make(map[string]bool, len(changedPaths))
+		for _, p := range changedPaths {
+			changedSet[p] = true
+		}
+		currentHashes := idx.FileHashes()
+		_, _ = opts.Cache.InvalidateWhere(func(meta cache.Metadata) bool {
+			for depPath, wantHash := range meta.Dependencies {
+				if !changedSet[depPath] {
+					continue
+				}
+				curHash, exists := currentHashes[depPath]
+				if !exists || curHash != wantHash {
+					return true
+				}
+			}
+			return false
+		})
+	}
+
 	idx.Excluded = excluded
 	for _, n := range excluded {
 		st.Excluded += n
 	}
 	st.Total = len(idx.Files)
-	idx.Map = BuildProjectMap(idx)
+
+	// Refresh or reuse the project map (keyed by index + manifest fingerprints).
+	idxFP := idx.Fingerprint()
+	manFP := manifestsFingerprint(idx.Root)
+	combinedFP := cache.HashString(idxFP + "|" + manFP + "|" + ProjectMapVersion)
+
+	if st.Added == 0 && st.Updated == 0 && st.Removed == 0 &&
+		idx.MapFingerprint == combinedFP && idx.Map.TotalFiles == len(idx.Files) {
+		st.MapCacheHit = true
+	} else {
+		reusedMap := false
+		if useCache {
+			mspec := projectMapKeySpec(idxFP, manFP, manifestHashes(idx.Root))
+			if key, kerr := cache.ComputeKey(mspec); kerr == nil {
+				var pm ProjectMap
+				if hit, _, gerr := opts.Cache.Get(key, cache.ArtifactProjectMap, &pm); gerr == nil && hit {
+					idx.Map = pm
+					idx.MapFingerprint = combinedFP
+					reusedMap = true
+					st.MapCacheHit = true
+					st.CacheHits++
+				} else {
+					st.CacheMisses++
+				}
+			}
+		}
+		if !reusedMap {
+			idx.Map = BuildProjectMap(idx)
+			idx.MapFingerprint = combinedFP
+			if useCache {
+				mspec := projectMapKeySpec(idxFP, manFP, manifestHashes(idx.Root))
+				_, _ = opts.Cache.Put(mspec, idx.Map, cache.PutOptions{})
+			}
+		}
+	}
+
+	idx.ParserVersion = ParserVersion
 	idx.UpdatedAt = time.Now().UTC()
 	st.Duration = time.Since(start)
 	return st, nil
 }
 
-func buildEntry(rel string, data []byte, info os.FileInfo) *FileEntry {
+func fileAnalysisKeySpec(rel, lang, contentHash string) cache.KeySpec {
+	return cache.KeySpec{
+		ArtifactType:     cache.ArtifactFileAnalysis,
+		SchemaVersion:    1,
+		GeneratorVersion: ParserVersion,
+		Namespace:        rel,
+		InputHash:        contentHash,
+		ConfigHash:       cache.HashString(lang),
+		Dependencies:     map[string]string{rel: contentHash},
+	}
+}
+
+func projectMapKeySpec(idxFP, manFP string, manifests map[string]string) cache.KeySpec {
+	return cache.KeySpec{
+		ArtifactType:     cache.ArtifactProjectMap,
+		SchemaVersion:    1,
+		GeneratorVersion: ProjectMapVersion,
+		InputHash:        idxFP,
+		ConfigHash:       manFP,
+		Dependencies:     manifests,
+	}
+}
+
+var manifestFiles = []string{"go.mod", "package.json", "requirements.txt", "pyproject.toml", "Cargo.toml"}
+
+func manifestHashes(root string) map[string]string {
+	out := map[string]string{}
+	for _, name := range manifestFiles {
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err == nil {
+			out[name] = hash(b)
+		}
+	}
+	return out
+}
+
+func manifestsFingerprint(root string) string {
+	h := sha256.New()
+	for _, name := range manifestFiles {
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			continue
+		}
+		_, _ = h.Write([]byte(name))
+		_, _ = h.Write([]byte("\x00"))
+		_, _ = h.Write([]byte(hash(b)))
+		_, _ = h.Write([]byte("\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func buildEntry(rel string, data []byte, info os.FileInfo, sm fileStatMeta, now time.Time) *FileEntry {
 	lang := Language(rel)
 	e := &FileEntry{
-		Path: rel, Size: info.Size(), ModTime: info.ModTime().UnixNano(), Lang: lang,
-		Lines: bytes.Count(data, []byte("\n")) + 1, Tokens: tokens.EstimateBytes(data),
-		IsTest: IsTestPath(rel), Generated: isGenerated(data),
+		Path:          rel,
+		Size:          info.Size(),
+		ModTime:       info.ModTime().UnixNano(),
+		CTime:         sm.CTime,
+		Inode:         sm.Inode,
+		IndexedAt:     now.UnixNano(),
+		ParserVersion: ParserVersion,
+		Lang:          lang,
+		Lines:         bytes.Count(data, []byte("\n")) + 1,
+		Tokens:        tokens.EstimateBytes(data),
+		IsTest:        IsTestPath(rel),
+		Generated:     isGenerated(data),
 	}
 	ex := Extract(rel, lang, data)
 	e.Imports, e.Symbols, e.IsMain = ex.Imports, ex.Symbols, ex.IsMain

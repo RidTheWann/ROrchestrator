@@ -20,7 +20,7 @@ import (
 
 const (
 	schemaName    = "rorch.session"
-	schemaVersion = 1
+	schemaVersion = 2
 )
 
 // Turn is one invocation within a session.
@@ -45,6 +45,7 @@ type Session struct {
 	ID                string            `json:"id"`
 	Provider          string            `json:"provider"`
 	ProviderSessionID string            `json:"provider_session_id"`
+	Model             string            `json:"model,omitempty"`
 	ProjectRoot       string            `json:"project_root"`
 	Fingerprint       string            `json:"fingerprint"`
 	Branch            string            `json:"branch,omitempty"`
@@ -54,6 +55,7 @@ type Session struct {
 	Turns             []Turn            `json:"turns"`
 	SentChunks        map[string]string `json:"sent_chunks"`
 	ProjectMapHash    string            `json:"project_map_hash,omitempty"`
+	PrefixHash        string            `json:"prefix_hash,omitempty"`
 	State             State             `json:"state"`
 }
 
@@ -161,22 +163,44 @@ func CheckCompatible(sess *Session, fingerprint, branch string) (warning string,
 	return "", nil
 }
 
+// CheckAffinity reports a warning when resuming sess with a different model
+// than the session originally used, which may reduce provider cache affinity.
+func CheckAffinity(sess *Session, model string) string {
+	if sess == nil || sess.Model == "" || model == "" || sess.Model == model {
+		return ""
+	}
+	return fmt.Sprintf("session %s used model %q, current config requests %q (model switch may reduce provider cache affinity)", sess.ID, sess.Model, model)
+}
+
 // FindReusable returns the most recent session for provider that is
 // compatible, on the same branch, and updated within window.
 func (s *Store) FindReusable(provider, fingerprint, branch string, window time.Duration) (*Session, error) {
+	return s.FindReusableForModel(provider, "", fingerprint, branch, window)
+}
+
+// FindReusableForModel prefers a compatible session with matching model
+// affinity to avoid unnecessary model switching, falling back to any
+// compatible session when model is empty or no exact model match exists.
+func (s *Store) FindReusableForModel(provider, model, fingerprint, branch string, window time.Duration) (*Session, error) {
 	all, err := s.List()
 	if err != nil {
 		return nil, err
 	}
+	var fallback *Session
 	for _, x := range all {
 		if x.Provider != provider || time.Since(x.UpdatedAt) > window {
 			continue
 		}
 		if w, err := CheckCompatible(x, fingerprint, branch); err == nil && w == "" {
-			return x, nil
+			if model == "" || x.Model == model {
+				return x, nil
+			}
+			if fallback == nil && x.Model == "" {
+				fallback = x
+			}
 		}
 	}
-	return nil, nil
+	return fallback, nil
 }
 
 // Prune keeps the max most recent sessions and deletes the rest.

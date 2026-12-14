@@ -34,6 +34,11 @@ const projectConfigTemplate = `# ROrchestrator project configuration.
 # max_files = 12
 # exclude = ["*.generated.ts", "fixtures/"]
 
+[cache]
+# enabled = true               # local artifact cache under .rorch/cache
+# max_size_mb = 256
+# ttl = "168h"
+
 [quality]
 # max_fix_attempts = 2
 # [quality.commands]

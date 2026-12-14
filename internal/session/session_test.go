@@ -68,3 +68,45 @@ func TestPrune(t *testing.T) {
 		t.Fatalf("n=%d all=%d err=%v", n, len(all), err)
 	}
 }
+
+func TestModelAffinityAndReuse(t *testing.T) {
+	root := t.TempDir()
+	st := Open(root)
+	fp := Fingerprint(root, "")
+
+	s1 := New("claude", root, fp, "main", root)
+	s1.ID = "s-model-a"
+	s1.ProviderSessionID = "prov-a"
+	s1.Model = "claude-sonnet"
+	s1.PrefixHash = "abc123"
+	if err := st.Save(s1); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+
+	s2 := New("claude", root, fp, "main", root)
+	s2.ID = "s-model-b"
+	s2.ProviderSessionID = "prov-b"
+	s2.Model = "claude-opus"
+	if err := st.Save(s2); err != nil {
+		t.Fatal(err)
+	}
+
+	// Requesting claude-sonnet must pick s1 rather than newer s2 to preserve cache affinity.
+	got, err := st.FindReusableForModel("claude", "claude-sonnet", fp, "main", time.Hour)
+	if err != nil || got == nil || got.ID != s1.ID || got.PrefixHash != "abc123" {
+		t.Fatalf("expected s1 for claude-sonnet, got %+v %v", got, err)
+	}
+	// Requesting a different model not matched by any session returns nil (does not switch models implicitly).
+	got, err = st.FindReusableForModel("claude", "claude-haiku", fp, "main", time.Hour)
+	if err != nil || got != nil {
+		t.Fatalf("expected nil for unmatched model, got %+v %v", got, err)
+	}
+	// CheckAffinity warns on explicit model mismatch.
+	if w := CheckAffinity(s1, "claude-opus"); w == "" {
+		t.Fatal("expected warning when resuming with a different model")
+	}
+	if w := CheckAffinity(s1, "claude-sonnet"); w != "" {
+		t.Fatalf("unexpected warning for matching model: %q", w)
+	}
+}

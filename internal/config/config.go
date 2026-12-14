@@ -46,6 +46,7 @@ type Config struct {
 	General      General              `toml:"general"`
 	Context      Context              `toml:"context"`
 	Optimization Optimization         `toml:"optimization"`
+	Cache        Cache                `toml:"cache"`
 	Session      Session              `toml:"session"`
 	Execution    Execution            `toml:"execution"`
 	Permissions  Permissions          `toml:"permissions"`
@@ -84,6 +85,15 @@ type Optimization struct {
 	SessionDedup    bool `toml:"session_dedup"`
 	OutputFiltering bool `toml:"output_filtering"`
 	ContextCache    bool `toml:"context_cache"`
+}
+
+// Cache settings control ROrchestrator's local artifact cache (.rorch/cache).
+// This is strictly local and independent of provider-managed prompt caching.
+type Cache struct {
+	Enabled    bool     `toml:"enabled"`
+	MaxSizeMB  int      `toml:"max_size_mb"`
+	MaxEntries int      `toml:"max_entries"`
+	TTL        Duration `toml:"ttl"`
 }
 
 // Session settings.
@@ -170,6 +180,7 @@ func Default() *Config {
 			SmartRetrieval: true, Deduplication: true, Compression: true,
 			SessionDedup: true, OutputFiltering: true, ContextCache: true,
 		},
+		Cache:     Cache{Enabled: true, MaxSizeMB: 256, MaxEntries: 10000, TTL: Duration{7 * 24 * time.Hour}},
 		Session:   Session{AutoReuse: false, ReuseWindow: Duration{2 * time.Hour}, MaxSessions: 200},
 		Execution: Execution{Timeout: Duration{30 * time.Minute}, ReviewTimeout: Duration{10 * time.Minute}, KillGrace: Duration{10 * time.Second}, Isolation: "none"},
 		Permissions: Permissions{
@@ -218,6 +229,15 @@ func (c *Config) Validate() error {
 	}
 	if c.Context.FullFileMaxTokens < 100 {
 		errs = append(errs, "context.full_file_max_tokens must be at least 100")
+	}
+	if c.Cache.MaxSizeMB < 0 || c.Cache.MaxSizeMB > 16384 {
+		errs = append(errs, "cache.max_size_mb must be between 0 and 16384")
+	}
+	if c.Cache.MaxEntries < 0 {
+		errs = append(errs, "cache.max_entries must not be negative")
+	}
+	if c.Cache.TTL.Duration < 0 {
+		errs = append(errs, "cache.ttl must not be negative")
 	}
 	if c.Quality.MaxFixAttempts < 0 || c.Quality.MaxFixAttempts > 10 {
 		errs = append(errs, "quality.max_fix_attempts must be between 0 and 10")

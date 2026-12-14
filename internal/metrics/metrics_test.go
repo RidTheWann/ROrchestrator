@@ -2,9 +2,11 @@ package metrics
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 )
 
@@ -34,5 +36,61 @@ func TestAppendLoadAggregate(t *testing.T) {
 	}
 	if Aggregate(recs, time.Now().Add(time.Hour)).Invocations != 0 {
 		t.Fatal("since filter")
+	}
+}
+
+func TestV1MigrationAndAggregateCache(t *testing.T) {
+	root := t.TempDir()
+	// Write a legacy v1 record for Claude and Antigravity directly to metrics.jsonl.
+	if err := os.MkdirAll(filepath.Join(root, ".rorch"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"v":1,"time":"2026-12-10T10:00:00Z","run_id":"r1","provider":"claude","role":"implement","status":"ok","reported":{"reported":true,"input_tokens":500,"output_tokens":100,"cache_read_tokens":2000,"cache_write_tokens":300},"estimated":{"prompt_tokens":400,"dedup_removed_tokens":80,"compression_saved_tokens":20},"chunks_deduped":2}` + "\n" +
+		`{"v":1,"time":"2026-12-10T10:05:00Z","run_id":"r2","provider":"antigravity","role":"review","status":"ok","resumed":true,"reported":{"reported":true,"input_tokens":800,"output_tokens":120,"cache_read_tokens":600,"thinking_tokens":90},"estimated":{"prompt_tokens":300}}` + "\n"
+	if err := os.WriteFile(Path(root), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := Load(root)
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("load migrated v1: %d %v", len(recs), err)
+	}
+	// Claude migrated record reports both reads and writes; Antigravity does NOT report writes.
+	if !recs[0].Reported.CacheReadReported || !recs[0].Reported.CacheWriteReported {
+		t.Fatalf("claude v1 migration flags: %+v", recs[0].Reported)
+	}
+	if !recs[1].Reported.CacheReadReported || recs[1].Reported.CacheWriteReported || !recs[1].Reported.ThinkingReported {
+		t.Fatalf("antigravity v1 migration must not fabricate cache writes: %+v", recs[1].Reported)
+	}
+
+	// Append a v2 record with explicit LocalMetrics.
+	if err := Append(root, Record{
+		RunID: "r3", Provider: "claude", Role: "implement", Status: "ok",
+		Reported: provider.Usage{Reported: true, InputTokens: 100, OutputTokens: 20, CacheReadTokens: 500, CacheReadReported: true, CacheWriteTokens: 0, CacheWriteReported: true},
+		Local:    LocalMetrics{LocalCacheHits: 10, LocalCacheMisses: 2, BytesReused: 4096, BytesRecomputed: 1024, ContextRetrievedChunks: 4, ContextDeduplicatedChunks: 1, SessionReused: 1},
+		Estimated: Estimates{
+			PromptTokens: 200, DedupRemovedTokens: 50, CompressionSavedTokens: 10, OutputFilteredTokens: 30, StablePrefixTokens: 120,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	recs, err = Load(root)
+	if err != nil || len(recs) != 3 {
+		t.Fatalf("reload v1+v2: %d %v", len(recs), err)
+	}
+
+	localSnap := cache.Snapshot{Hits: 12, Misses: 3, CurrentEntries: 8, CurrentSizeBytes: 8192, BytesReused: 4096, BytesRecomputed: 1024}
+	cr := AggregateCache(recs, localSnap, time.Time{})
+	if cr.LocalCache.Hits != 12 || cr.LocalCache.Misses != 3 || cr.LocalCache.BytesReused != 4096 {
+		t.Fatalf("local cache snapshot: %+v", cr.LocalCache)
+	}
+	if cl := cr.ProviderCache["claude"]; !cl.CacheReadReported || cl.CacheReadTokens != 2500 || !cl.CacheWriteReported || cl.CacheWriteTokens != 300 {
+		t.Fatalf("claude provider cache: %+v", cl)
+	}
+	if ag := cr.ProviderCache["antigravity"]; !ag.CacheReadReported || ag.CacheReadTokens != 600 || ag.CacheWriteReported {
+		t.Fatalf("antigravity provider cache must keep writes unreported: %+v", ag)
+	}
+	if cr.Estimated.EstimatedTokenReduction != 190 || cr.LocalMeasured.SessionReused != 2 {
+		t.Fatalf("estimates/local: est=%+v local=%+v", cr.Estimated, cr.LocalMeasured)
 	}
 }

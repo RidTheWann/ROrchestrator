@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
 	"github.com/RidTheWann/ROrchestrator/internal/index"
@@ -53,11 +54,25 @@ func (NopReporter) AgentEvent(string, provider.Event) {}
 type Engine struct {
 	Root      string
 	Cfg       *config.Config
+	Cache     *cache.Cache
 	Providers map[string]provider.Provider
 	Git       *gitx.Git // nil outside git repositories
 	Out       Reporter
 	Remote    string
 	Branch    string
+}
+
+// CachePolicy converts configuration settings into a local cache.Policy.
+func CachePolicy(cfg *config.Config) cache.Policy {
+	if cfg == nil {
+		return cache.DefaultPolicy()
+	}
+	return cache.Policy{
+		Enabled:    cfg.Cache.Enabled && cfg.Optimization.ContextCache,
+		MaxBytes:   int64(cfg.Cache.MaxSizeMB) << 20,
+		MaxEntries: cfg.Cache.MaxEntries,
+		TTL:        cfg.Cache.TTL.Duration,
+	}
 }
 
 // New builds an engine for the project at root.
@@ -66,6 +81,9 @@ func New(ctx context.Context, root string, cfg *config.Config, out Reporter) *En
 		out = NopReporter{}
 	}
 	e := &Engine{Root: root, Cfg: cfg, Out: out, Providers: DefaultProviders(cfg)}
+	if c, err := cache.Open(root, CachePolicy(cfg)); err == nil {
+		e.Cache = c
+	}
 	if g, err := gitx.Open(ctx, root); err == nil {
 		e.Git = g
 		e.Remote = g.RemoteURL(ctx)
@@ -141,7 +159,8 @@ func (e *Engine) DetectProviders(ctx context.Context, checkAuth bool) []Provider
 	return out
 }
 
-// LoadIndex loads and incrementally updates the project index.
+// LoadIndex loads and incrementally updates the project index, integrating
+// with the local content-addressed artifact cache when enabled.
 func (e *Engine) LoadIndex(ctx context.Context) (*index.Index, index.Stats, error) {
 	if _, err := store.Ensure(e.Root); err != nil {
 		return nil, index.Stats{}, fmt.Errorf("create %s: %w", store.Dir(e.Root), err)
@@ -152,12 +171,19 @@ func (e *Engine) LoadIndex(ctx context.Context) (*index.Index, index.Stats, erro
 	} else {
 		idx = &index.Index{Root: e.Root, Files: map[string]*index.FileEntry{}, Excluded: index.Excluded{}}
 	}
-	st, err := idx.Update(ctx, index.Options{MaxFileBytes: e.Cfg.Context.MaxIndexFileBytes, Exclude: e.Cfg.Context.Exclude})
+	st, err := idx.Update(ctx, index.Options{
+		MaxFileBytes: e.Cfg.Context.MaxIndexFileBytes,
+		Exclude:      e.Cfg.Context.Exclude,
+		Cache:        e.Cache,
+	})
 	if err != nil {
 		return nil, st, err
 	}
 	if err := idx.Save(); err != nil {
 		e.Out.Warn("could not persist index: " + err.Error())
+	}
+	if e.Cache != nil {
+		_ = e.Cache.FlushStats()
 	}
 	return idx, st, nil
 }

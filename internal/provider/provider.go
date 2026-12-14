@@ -115,17 +115,22 @@ type Event struct {
 
 // Usage holds provider-reported token metrics. Reported is false when the
 // provider exposed no usage data; values are then zero and must not be
-// presented as measurements.
+// presented as measurements. Individual optional metrics (cache read, cache
+// write, thinking, cost) carry their own *Reported flags so unavailable
+// provider fields are reported honestly as not reported rather than zero.
 type Usage struct {
-	Reported         bool    `json:"reported"`
-	InputTokens      int64   `json:"input_tokens"`
-	OutputTokens     int64   `json:"output_tokens"`
-	CacheReadTokens  int64   `json:"cache_read_tokens"`
-	CacheWriteTokens int64   `json:"cache_write_tokens"`
-	ThinkingTokens   int64   `json:"thinking_tokens"`
-	TotalTokens      int64   `json:"total_tokens"`
-	CostUSD          float64 `json:"cost_usd,omitempty"`
-	CostReported     bool    `json:"cost_reported,omitempty"`
+	Reported           bool    `json:"reported"`
+	InputTokens        int64   `json:"input_tokens"`
+	OutputTokens       int64   `json:"output_tokens"`
+	CacheReadTokens    int64   `json:"cache_read_tokens"`
+	CacheReadReported  bool    `json:"cache_read_reported,omitempty"`
+	CacheWriteTokens   int64   `json:"cache_write_tokens"`
+	CacheWriteReported bool    `json:"cache_write_reported,omitempty"`
+	ThinkingTokens     int64   `json:"thinking_tokens"`
+	ThinkingReported   bool    `json:"thinking_reported,omitempty"`
+	TotalTokens        int64   `json:"total_tokens"`
+	CostUSD            float64 `json:"cost_usd,omitempty"`
+	CostReported       bool    `json:"cost_reported,omitempty"`
 }
 
 // Add accumulates another usage record.
@@ -134,8 +139,11 @@ func (u *Usage) Add(o Usage) {
 	u.InputTokens += o.InputTokens
 	u.OutputTokens += o.OutputTokens
 	u.CacheReadTokens += o.CacheReadTokens
+	u.CacheReadReported = u.CacheReadReported || o.CacheReadReported
 	u.CacheWriteTokens += o.CacheWriteTokens
+	u.CacheWriteReported = u.CacheWriteReported || o.CacheWriteReported
 	u.ThinkingTokens += o.ThinkingTokens
+	u.ThinkingReported = u.ThinkingReported || o.ThinkingReported
 	u.TotalTokens += o.TotalTokens
 	u.CostUSD += o.CostUSD
 	u.CostReported = u.CostReported || o.CostReported
