@@ -53,7 +53,7 @@ type updateCheckResult struct {
 func (a *App) cmdUpdate(ctx context.Context, args []string) error {
 	fs := a.newFlags("update", "update [--check] [--version vX.Y.Z] [--json]")
 	checkOnly := fs.Bool("check", false, "Check for updates without modifying installed binaries")
-	targetVer := fs.String("version", "", "Specific release tag to install (e.g. v0.3.0)")
+	targetVer := fs.String("version", "", "Specific release tag to install (e.g. v0.5.0)")
 	jsonFlag := fs.Bool("json", false, "Output JSON")
 	if _, err := parse(fs, args); err != nil {
 		return err

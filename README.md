@@ -180,7 +180,7 @@ irm https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/install.ps1 
 
 Custom flags when invoking [install.ps1](install.ps1) directly:
 ```powershell
-.\install.ps1 -Version v0.3.0
+.\install.ps1 -Version v0.5.0
 .\install.ps1 -InstallDir "$env:LOCALAPPDATA\Programs\ROrchestrator\bin" -NoPathModify
 ```
 
@@ -194,7 +194,7 @@ curl -fsSL https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/insta
 - On case-sensitive filesystems (Linux, case-sensitive APFS), the primary command is uppercase **`RO`**.
 - Pin a version or custom directory via environment variables:
   ```sh
-  RORCH_VERSION=v0.3.0 RORCH_INSTALL_DIR="$HOME/.local/bin" \
+  RORCH_VERSION=v0.5.0 RORCH_INSTALL_DIR="$HOME/.local/bin" \
     curl -fsSL https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/install.sh | sh
   ```
 - If `$HOME/.local/bin` is not in your `PATH`, add it to your shell profile:
@@ -601,6 +601,31 @@ All data stays local with `0600` file permissions. `RO init` creates `.rorch/.gi
 
 ---
 
+## Verification Auto-Detection
+
+ROrchestrator verifies edits with your project's own tooling. With no `[quality.commands]` override, it detects checks from files at the repository root, and (for Go, Java/Kotlin, .NET, and Ruby) only runs them when the change set can affect that ecosystem, so a docs-only edit never triggers a Gradle build.
+
+| Ecosystem | Detected by | Build | Lint | Test |
+|---|---|---|---|---|
+| Go | `go.mod` | `go build` | `go vet`, `gofmt -l` | `go test` (affected packages) |
+| Node | `package.json` | `build` script | `typecheck`, `lint` scripts | `test` script |
+| Rust | `Cargo.toml` | `cargo build` | — | `cargo test` |
+| Python | `pyproject.toml`, `pytest.ini`, `tests/` | — | — | `pytest` (changed test files) |
+| **Java / Kotlin (Gradle)** | `build.gradle[.kts]`, `settings.gradle[.kts]` | `gradle assemble` | — | `gradle test` |
+| **Java (Maven)** | `pom.xml` | `mvn test-compile` | — | `mvn test` |
+| **.NET** | `*.sln`, `*.slnx`, `*.csproj`, `*.fsproj`, `*.vbproj` | `dotnet build` | `dotnet format --verify-no-changes` | `dotnet test` |
+| **Ruby** | `Gemfile` | — | `bundle exec rubocop` (when configured; changed files only) | `bundle exec rspec` (changed specs) or `bundle exec rake test` |
+
+Notes:
+
+- **Wrappers first.** `./gradlew` / `./mvnw` (`gradlew.bat` / `mvnw.cmd` on Windows) are preferred over a global `gradle` / `mvn`. A wrapper that is not executable (`chmod +x gradlew`) falls back to the global tool, or is reported as **skipped** with the reason.
+- **Gradle wins over Maven** when both are present, so the build is not run twice.
+- **.NET** passes the solution (preferred) or project explicitly, choosing alphabetically if there are several at the root, because `dotnet build` rejects an ambiguous directory. Solutions in subdirectories are not discovered; set `[quality.commands]` for those layouts.
+- **Ruby** assumes dependencies are installed (`bundle install`); a missing tool is reported as skipped and never as passed.
+- Anything not covered here, or any non-standard layout, can be set explicitly with `[quality.commands]` (argv arrays, never shell strings).
+
+---
+
 ## Testing Status & Known Limitations
 
 - **Automated tests**: `go test ./...` and `go test -race ./...` exercise real Git repos, real Go toolchains, and deterministic fake `claude` / `agy` executables with zero network calls and zero provider quota.
@@ -617,7 +642,7 @@ All data stays local with `0600` file permissions. `RO init` creates `.rorch/.gi
 - End-to-end validation and recorded stream fixtures from real `agy` installations
 - Parallel sub-task execution in isolated worktrees with structured merge assistance
 - Tree-sitter-based symbol extraction across additional languages
-- Expanded verification auto-detection (Java/Gradle/Maven, .NET, Ruby)
+- Verification auto-detection for nested solutions/multi-module layouts (.NET subdirectories, Gradle/Maven sub-projects) and Ruby/.NET targeted test selection
 - Signed release artifacts and package-manager distribution (`winget`, Homebrew, Scoop)
 - Additional native provider adapters behind the same `provider.Provider` interface
 
