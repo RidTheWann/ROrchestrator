@@ -1,11 +1,13 @@
 # ROrchestrator
 
-**ROrchestrator** (`rorch`) is a local-first command-line orchestrator for two
-official AI coding CLIs: **Claude Code** (`claude`) and **Google Antigravity**
-(`agy`). It decides which agent should handle a task. It then sends that
-agent a small, targeted prompt instead of your whole repository, verifies the
-result with your project's own build, lint and test commands, and reports
-token usage honestly.
+**ROrchestrator** (`RO`, with legacy CLI alias `rorch`) is a local-first
+interactive AI coding assistant and terminal orchestrator for two official AI
+coding CLIs: **Claude Code** (`claude`) and **Google Antigravity** (`agy`).
+Launch `RO` inside any project directory to type natural-language coding tasks
+directly in an interactive session—or run one-shot and scripted commands with
+`RO "<task>"` or `rorch`. ROrchestrator routes each task to the right agent,
+optimizes context and caching locally, verifies changes with your project's own
+build/lint/test commands, and reports usage honestly.
 
 > **You bring your own tools and accounts.** ROrchestrator does not provide,
 > resell, share or proxy any AI subscription, API key or account. You install
@@ -19,19 +21,44 @@ endorsed by or sponsored by Anthropic or Google.
 
 ---
 
+## Quick start
+
+```sh
+# 1. Install (Linux / macOS)
+curl -fsSL https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/install.sh | sh
+
+#    or Windows PowerShell:
+#    irm https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/install.ps1 | iex
+
+# 2. Verify provider CLIs & sign-in
+RO doctor
+
+# 3. Launch interactive mode in your repository
+cd your-project
+RO
+
+# Or run a one-shot natural-language task directly
+RO "Fix the failing authentication test"
+```
+
+---
+
 ## Contents
 
+- [Quick start](#quick-start)
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Authentication setup](#authentication-setup)
+- [Interactive mode](#interactive-mode)
 - [Usage](#usage)
 - [Configuration](#configuration)
 - [Token optimization](#token-optimization)
 - [Security](#security)
 - [Local data and retention](#local-data-and-retention)
+- [Troubleshooting](#troubleshooting)
 - [Exit codes](#exit-codes)
 - [Testing status](#testing-status)
 - [Known limitations](#known-limitations)
@@ -41,9 +68,13 @@ endorsed by or sponsored by Anthropic or Google.
 
 ## Features
 
-- **One command, two agents.** `rorch run "task"` classifies the task by type,
-  complexity and risk, then routes it to the best available, signed-in
-  provider. You can also force one with `--agent claude|antigravity`.
+- **Interactive terminal assistant (`RO`).** Launch `RO` to type
+  natural-language coding tasks directly, switch providers or models with slash
+  commands, stream responses live, and maintain native provider session
+  continuity across turns.
+- **One command, two agents.** `RO "task"` or `rorch run "task"` classifies the
+  task by type, complexity and risk, then routes it to the best available,
+  signed-in provider. You can also force one with `--agent claude|antigravity`.
 - **Targeted context, not the whole repo.**
   - A local index stores each file's symbols, imports and term statistics.
   - Ranked retrieval selects only the relevant files, excerpts or references,
@@ -112,12 +143,14 @@ calling any provider.
 
 ## Architecture
 
-ROrchestrator is a single static Go binary. Its only third-party dependency
-is a TOML parser.
+ROrchestrator ships as static native Go binaries (`RO` and `rorch`) with a
+minimal dependency footprint (`BurntSushi/toml` and `golang.org/x/term`).
 
 ```
-cmd/rorch                 entry point
+cmd/RO                    primary interactive & one-shot entry point (`RO`)
+cmd/rorch                 legacy command-oriented entry point (`rorch`)
 internal/cli              commands, flags, exit codes, JSON output
+internal/repl             interactive terminal UI, line editor, slash commands, session continuity
 internal/ui               TTY-aware output (honours NO_COLOR)
 internal/orchestrator     run pipeline, verification/fix loop, review
 internal/router           task classification and provider routing
@@ -168,33 +201,114 @@ Design principles:
   or `pytest`). Checks whose tool is missing are skipped and reported as
   skipped; they are never reported as passed.
 
-Supported platforms: Linux and macOS. Windows builds compile and are expected
-to work, but are less tested (see [Known limitations](#known-limitations)).
+Supported platforms: Windows (`amd64`, `arm64`), Linux (`amd64`, `arm64`), and
+macOS (`amd64`, `arm64`).
 
 ## Installation
 
-From source:
+Both installers download official release archives from GitHub Releases, verify
+`SHA256SUMS` before extraction, install **both** `RO` and `rorch` into a
+user-level directory (no administrator/`sudo` privileges required), and keep
+existing working binaries intact until verification succeeds.
+
+> **Note:** Prebuilt downloads require a published stable GitHub Release tag
+> (e.g. `v0.3.0`). Until a release tag is published, install from source below.
+
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/install.ps1 | iex
+```
+
+Options when running the downloaded script directly:
+
+```powershell
+.\install.ps1 -Version v0.3.0
+.\install.ps1 -InstallDir "$env:LOCALAPPDATA\Programs\ROrchestrator\bin" -NoPathModify
+```
+
+- Installs `RO.exe` and `rorch.exe` under `%LOCALAPPDATA%\Programs\ROrchestrator\bin`.
+- Adds that directory to your **user** `PATH` (never modifies machine-wide `PATH`, avoids duplicates).
+- Open a new PowerShell or Windows Terminal window if `RO` is not immediately recognized.
+
+### Linux and macOS (Shell)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/install.sh | sh
+```
+
+Optional environment overrides:
+
+```sh
+RORCH_VERSION=v0.3.0 RORCH_INSTALL_DIR="$HOME/.local/bin" \
+  curl -fsSL https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/install.sh | sh
+```
+
+- Installs `RO` and `rorch` under `$HOME/.local/bin` with `0755` permissions.
+- On case-sensitive filesystems (Linux, case-sensitive APFS), the primary
+  command is uppercase **`RO`**.
+- If `$HOME/.local/bin` is not in your `PATH`, add it to your shell profile:
+
+```sh
+# bash (~/.bashrc)
+export PATH="$HOME/.local/bin:$PATH"
+
+# zsh (~/.zshrc)
+export PATH="$HOME/.local/bin:$PATH"
+
+# fish
+fish_add_path "$HOME/.local/bin"
+```
+
+### From source
 
 ```sh
 git clone https://github.com/RidTheWann/ROrchestrator.git
 cd ROrchestrator
+make build                  # builds ./RO and ./rorch
+# or directly with go:
+go build -o RO ./cmd/RO
 go build -o rorch ./cmd/rorch
-# optional: embed a version string
-go build -ldflags "-X github.com/RidTheWann/ROrchestrator/internal/version.Version=v0.1.0" -o rorch ./cmd/rorch
-mv rorch /usr/local/bin/   # or anywhere on your PATH
 ```
 
 Or with `go install`:
 
 ```sh
+go install github.com/RidTheWann/ROrchestrator/cmd/RO@latest
 go install github.com/RidTheWann/ROrchestrator/cmd/rorch@latest
 ```
 
-Check the installation:
+### Updating
+
+Re-run the installer (`install.ps1` on Windows or `install.sh` on Linux/macOS).
+Existing binaries are preserved until the new download passes SHA-256
+verification.
+
+### Uninstallation
+
+- **Windows (PowerShell)**:
+  ```powershell
+  Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\ROrchestrator"
+  ```
+  (Optionally remove `%LOCALAPPDATA%\Programs\ROrchestrator\bin` from your user `PATH` in Windows Environment Variables.)
+- **Linux / macOS**:
+  ```sh
+  rm -f "$HOME/.local/bin/RO" "$HOME/.local/bin/rorch"
+  ```
+- To also remove user configuration/state: delete `~/.config/rorchestrator` and `~/.local/state/rorchestrator` (and `.rorch/` inside projects).
+
+### Node.js / npm distribution note
+
+Native static Go binaries are the primary distribution method; **Node.js is not
+a runtime requirement**. An optional npm wrapper is intentionally not published
+in this release to avoid squatting/inventing an unapproved package name and to
+keep checksum-verified native installers as the canonical path.
+
+### Verify installation
 
 ```sh
-rorch version
-rorch doctor
+RO version
+RO doctor
 ```
 
 ## Authentication setup
@@ -203,32 +317,108 @@ ROrchestrator relies **entirely on each CLI's own sign-in**. It never asks for,
 reads, copies or stores credentials. To check whether you are signed in, it
 runs each CLI's documented status command and reads only the signed-in state:
 
-| Provider    | Sign in (run it yourself)        | Status check used by `rorch`                     |
+| Provider    | Sign in (run it yourself)        | Status check used by `RO` / `rorch`              |
 |-------------|----------------------------------|--------------------------------------------------|
 | Claude Code | `claude`, then follow the prompt | `claude auth status --json` (only `loggedIn`, `authMethod` and `apiProvider` are read) |
 | Antigravity | `agy login`                      | `agy login --status` (exit code only)            |
 
 ```sh
-rorch auth status     # exit code 0 if at least one enabled provider is signed in, 3 otherwise
-rorch providers       # versions and detected capabilities
+RO auth status        # exit code 0 if at least one enabled provider is signed in, 3 otherwise
+RO providers          # versions and detected capabilities
 ```
 
 If a provider reports itself as signed out, ROrchestrator will not route tasks
 to it.
 
+## Interactive mode
+
+Run `RO` (or `rorch interactive`) inside any project directory to launch the
+interactive terminal interface:
+
+```text
++----------------------------------------------------+
+|                   RORCHESTRATOR                    |
+|                AI Coding Assistant                 |
++----------------------------------------------------+
+| Version      : 0.3.0                               |
+| Claude Code  : Connected                           |
+| Antigravity  : Connected                           |
+| Cache Engine : Active                              |
++----------------------------------------------------+
+| Project      : ~/Projects/example                  |
+| Provider     : AUTO                                |
+| Session      : Ready                               |
++----------------------------------------------------+
+
+/RO >
+```
+
+Type natural-language coding tasks directly at `/RO > `. Each task runs through
+ROrchestrator's full pipeline (indexing, local cache reuse, smart routing,
+targeted context retrieval, stable prompt prefixing, native CLI execution, and
+automated build/lint/test verification). Compatible native sessions are tracked
+separately per provider so follow-up prompts resume the matching Claude Code or
+Antigravity session without cross-provider leakage.
+
+When stdin or stdout is not an interactive terminal (piped input, CI, or
+`TERM=dumb`), `RO` automatically falls back to a clean plain-text line reader
+without raw terminal mode or ANSI escape codes.
+
+### Slash commands
+
+| Command | Action |
+|---------|--------|
+| `/help` | Show available commands and keyboard shortcuts |
+| `/status` | Show project, provider availability/auth, model, cache, and active sessions |
+| `/provider` | List providers and active selection |
+| `/provider auto\|claude\|antigravity` | Switch active routing preference |
+| `/session` | Show active ROrchestrator and native provider session IDs |
+| `/session new` (or `/new`) | Start a fresh conversation session |
+| `/session list` | List saved sessions in the current project |
+| `/session resume <id>` | Resume a compatible session |
+| `/model` | Display configured and active interactive model selection |
+| `/model <name>` | Override model for the current interactive session (`/model default` resets) |
+| `/stats` | Display usage statistics |
+| `/stats cache` | Display local cache vs. provider-reported cache intelligence |
+| `/doctor` | Run full environment and provider CLI diagnostics |
+| `/config` | Display effective merged configuration |
+| `/history` / `/history clear` | Show prompt history count or clear history |
+| `/clear` | Clear the terminal screen |
+| `/exit` / `/quit` | Exit ROrchestrator |
+
+### Line editing & multiline input
+
+- **Cursor & history**: Left/Right arrows, Home/End (`Ctrl+A`/`Ctrl+E`), Backspace/Delete, word jump (`Alt+B`/`Alt+F`), clear line (`Ctrl+U`), Up/Down history, `Tab` slash-command completion.
+- **Multiline**: End a line with `\`, wrap a block in `""" ... """`, press `Alt+Enter` / `Ctrl+J`, or paste multi-line text (bracketed paste supported).
+- **Cancel / exit**: `Ctrl+C` cancels the current line (or aborts only the running agent task and returns to `/RO > `); `Ctrl+D` on an empty line exits cleanly.
+- **History privacy**: Prompt history stays **in memory by default**. Optional persistence (`repl.persist_history = true`) stores non-secret prompts outside the project under `~/.local/state/rorchestrator/history` (`0600`) and skips prompts matching secret patterns.
+
 ## Usage
+
+`RO` supports interactive mode, one-shot natural-language prompts, and all
+existing subcommands. The legacy `rorch` binary remains 100% compatible for
+scripts and automation.
 
 ```sh
 cd your-project
-rorch init                     # create .rorch/, a commented project config, and the index
-rorch doctor                   # dependencies, providers, auth, verification commands
+RO                                     # launch interactive mode
+RO "Fix the authentication bug"        # one-shot natural-language task
+RO "Explain the retry logic" --dry-run # inspect routing/context without calling a provider
 
+RO init                                # create .rorch/, project config, and index
+RO doctor                              # dependencies, providers, auth, verification commands
+RO providers                           # detected CLI versions and capabilities
+RO auth status                         # native provider sign-in state
+RO review --mode cross-agent           # read-only review by the other provider
+RO stats --cache                       # local cache vs provider-reported cache intelligence
+RO cache stats                         # local cache storage, hit/miss, latency
+
+# Legacy rorch command remains fully supported:
 rorch run "Add pagination to the /users endpoint"
 rorch run --agent antigravity "Refactor the config loader into smaller functions"
-rorch run --dry-run --show-prompt "Fix the crash on empty input"   # no provider call
 rorch run --permission read-only "Where is the retry logic implemented?"
-rorch run --isolate "Rewrite the cache layer"          # separate git worktree and branch
-rorch run --continue "Also add tests for the edge cases"  # reuse the last compatible session
+rorch run --isolate "Rewrite the cache layer"
+rorch run --continue "Also add tests for the edge cases"
 
 rorch review                         # read-only review of uncommitted changes
 rorch review --mode cross-agent      # reviewed by the provider that did NOT make the changes
@@ -328,6 +518,10 @@ enabled = true
 max_size_mb = 256                # LRU eviction threshold in MiB
 max_entries = 10000
 ttl = "168h"                     # default 7-day entry expiration
+
+[repl]                           # Interactive mode (`RO`)
+persist_history = false          # true: persist non-secret history in user state dir (0600)
+max_history = 500
 
 [session]
 auto_reuse = false               # true: reuse a compatible recent session automatically
@@ -507,6 +701,18 @@ All ROrchestrator data stays on your machine.
 `config.toml`. All state files are created with `0600` permissions. Deleting
 `.rorch/` removes all project data. The provider CLIs keep their own session
 history under their own retention policies.
+
+## Troubleshooting
+
+- **`RO: command not found` after installation**:
+  - Windows: open a new PowerShell/Windows Terminal window so the updated user `PATH` (`%LOCALAPPDATA%\Programs\ROrchestrator\bin`) takes effect.
+  - Linux / macOS: confirm `$HOME/.local/bin` is in your `PATH` and remember `RO` is uppercase on case-sensitive filesystems.
+- **Installer reports no stable release found**:
+  - Prebuilt downloads require a published GitHub Release tag (`v*`). Build from source with `make build` or `go install` until a release is published.
+- **Provider shows `Not signed in` or `Not installed`**:
+  - Install and sign in with the provider's own CLI (`claude` or `agy login`), then run `RO doctor` or `/doctor` inside `RO`.
+- **Interactive editing or colors look garbled in an older terminal**:
+  - Set `NO_COLOR=1` to disable ANSI colors, or `TERM=dumb` to force plain-text line reading.
 
 ## Exit codes
 
