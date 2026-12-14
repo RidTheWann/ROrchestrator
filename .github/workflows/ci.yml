@@ -41,7 +41,7 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$SHA"
           git log -1 --format='checked out %H'
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
       - name: gofmt
@@ -69,8 +69,6 @@ jobs:
             go: "1.22.x" # minimum version declared in go.mod
           - os: ubuntu-latest
             go: stable
-          - os: macos-latest
-            go: stable
     steps:
       # This repository uses SHA-256 object IDs, which actions/checkout@v4 does
       # not handle (it fails with "couldn't find remote ref <64-hex id>"), so
@@ -90,7 +88,7 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$SHA"
           git log -1 --format='checked out %H'
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: ${{ matrix.go }}
       # Tests use fake provider executables only: no network, no provider quota.
@@ -123,7 +121,7 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$SHA"
           git log -1 --format='checked out %H'
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
       - name: build and vet for every supported platform

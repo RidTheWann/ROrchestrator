@@ -39,7 +39,7 @@ jobs:
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="$auth" fetch --no-tags --depth=1 origin "$SHA"
           git checkout -q --detach FETCH_HEAD
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
       - name: gofmt, vet, and tests
@@ -67,7 +67,7 @@ jobs:
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="$auth" fetch --no-tags --depth=1 origin "$SHA"
           git checkout -q --detach FETCH_HEAD
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
       - name: Determine release version metadata
