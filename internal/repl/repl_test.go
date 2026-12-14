@@ -360,3 +360,88 @@ func TestReadEscapeSeqNonBlocking(t *testing.T) {
 		t.Fatalf("standalone ESC blocked too long: %v", elapsed)
 	}
 }
+
+func TestREPLDiffReviewContextUndoAndCompletion(t *testing.T) {
+	root, _ := newTestRepo(t, "edit")
+	t.Setenv("FAKE_WRITE", "calc/extra.go")
+
+	// Add an untracked .env secret file that must never appear in @file completions.
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("API_KEY=secret1234567890\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Quality.RunTests = false
+	cfg.Quality.RunLint = false
+	cfg.Quality.RunBuild = false
+	cfg.Review.CrossReview = "off"
+
+	updateChecked := false
+	script := strings.Join([]string{
+		"/context",
+		"/context Add",
+		"/provider claude",
+		"Add a helper to calc",
+		"/diff",
+		"/review --cross",
+		"/undo",
+		"/undo",
+		"/update",
+		"/exit",
+	}, "\n") + "\n"
+
+	var stdout, stderr bytes.Buffer
+	r := New(context.Background(), Options{
+		Root:      root,
+		Cfg:       cfg,
+		Stdin:     strings.NewReader(script),
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		ColorMode: "never",
+		UpdateCheckFunc: func(context.Context) error {
+			updateChecked = true
+			return nil
+		},
+	})
+
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("REPL.Run: %v", err)
+	}
+
+	out := stdout.String()
+	for _, want := range []string{
+		"Project context index",
+		"Context retrieval preview",
+		"Uncommitted changes",
+		"calc/extra.go",
+		"Reverted last turn",
+		"Removed:",
+		"Nothing to undo",
+		"Goodbye.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("REPL output missing %q\n--- output ---\n%s", want, out)
+		}
+	}
+	if !updateChecked {
+		t.Error("expected /update to invoke UpdateCheckFunc")
+	}
+	if _, err := os.Stat(filepath.Join(root, "calc", "extra.go")); !os.IsNotExist(err) {
+		t.Fatalf("calc/extra.go should have been removed by /undo, err=%v", err)
+	}
+
+	// Test @file completion and secret exclusion directly via completer.
+	comp := r.newCompleter()
+	matches := comp("Fix bug in @calc/")
+	if len(matches) < 2 {
+		t.Fatalf("expected calc/ @file matches, got %v", matches)
+	}
+	for _, m := range matches {
+		if strings.Contains(m, ".env") {
+			t.Fatalf("secret file leaked into @file completion: %v", matches)
+		}
+	}
+	if envMatches := comp("inspect @.en"); len(envMatches) != 0 {
+		t.Fatalf("expected 0 matches for @.en secret file, got %v", envMatches)
+	}
+}

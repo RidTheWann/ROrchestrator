@@ -1,0 +1,115 @@
+package repl
+
+import (
+	"context"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/RidTheWann/ROrchestrator/internal/gitx"
+	"github.com/RidTheWann/ROrchestrator/internal/index"
+	"github.com/RidTheWann/ROrchestrator/internal/security"
+	"github.com/RidTheWann/ROrchestrator/internal/session"
+)
+
+const maxCompletionResults = 24
+
+// newCompleter returns a context-aware Tab completer supporting:
+//   - slash commands and subcommands (including saved session IDs for /session resume)
+//   - @file path mentions anywhere in a natural-language prompt
+func (r *REPL) newCompleter() func(string) []string {
+	return func(line string) []string {
+		if strings.HasPrefix(line, "/") {
+			return r.completeSlash(line)
+		}
+		return r.completeAtFile(line)
+	}
+}
+
+func (r *REPL) completeSlash(line string) []string {
+	lower := strings.ToLower(line)
+	if strings.HasPrefix(lower, "/session resume ") {
+		prefix := line[len("/session resume "):]
+		sessions, err := session.Open(r.root).List()
+		if err != nil {
+			return nil
+		}
+		var out []string
+		for _, s := range sessions {
+			if strings.HasPrefix(s.ID, prefix) {
+				out = append(out, "/session resume "+s.ID)
+				if len(out) >= maxCompletionResults {
+					break
+				}
+			}
+		}
+		return out
+	}
+	return SlashCommandCompletions(line)
+}
+
+// completeAtFile expands `@path` mentions at the end of a prompt using the
+// local project index (falling back to git ls-files). Secret paths are always
+// excluded from completion suggestions.
+func (r *REPL) completeAtFile(line string) []string {
+	// Find the start of the active trailing whitespace-delimited token.
+	lastSpace := strings.LastIndexAny(line, " \t")
+	token := line[lastSpace+1:]
+	if !strings.HasPrefix(token, "@") {
+		return nil
+	}
+	query := strings.TrimPrefix(token, "@")
+	prefixBase := line[:lastSpace+1] + "@"
+
+	files := r.completionFiles()
+	if len(files) == 0 {
+		return nil
+	}
+	lowerQ := strings.ToLower(query)
+
+	var prefixMatches, subMatches []string
+	for _, f := range files {
+		if security.IsSecretPath(f) {
+			continue
+		}
+		lf := strings.ToLower(f)
+		switch {
+		case query == "" || strings.HasPrefix(lf, lowerQ):
+			prefixMatches = append(prefixMatches, prefixBase+f)
+		case strings.Contains(lf, lowerQ) || strings.HasPrefix(strings.ToLower(filepath.Base(f)), lowerQ):
+			subMatches = append(subMatches, prefixBase+f)
+		}
+	}
+	matches := append(prefixMatches, subMatches...)
+	if len(matches) > maxCompletionResults {
+		matches = matches[:maxCompletionResults]
+	}
+	return matches
+}
+
+func (r *REPL) completionFiles() []string {
+	if idx := index.Load(r.root); idx != nil && len(idx.Files) > 0 {
+		out := make([]string, 0, len(idx.Files))
+		for p := range idx.Files {
+			out = append(out, p)
+		}
+		sort.Strings(out)
+		return out
+	}
+	if r.engine != nil && r.engine.Git != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if files, err := r.engine.Git.ListFiles(ctx); err == nil {
+			return files
+		}
+	}
+	if g, err := gitx.Open(context.Background(), r.root); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if files, err := g.ListFiles(ctx); err == nil {
+			return files
+		}
+	}
+	return nil
+}

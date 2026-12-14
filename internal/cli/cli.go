@@ -86,6 +86,8 @@ func commands() []command {
 		{"config", "Show or change configuration", (*App).cmdConfig},
 		{"session", "List, show or resume sessions", (*App).cmdSession},
 		{"memory", "Manage project memory (decisions, notes)", (*App).cmdMemory},
+		{"update", "Check for or install ROrchestrator updates", (*App).cmdUpdate},
+		{"completion", "Generate shell completion script (bash|zsh|fish|powershell)", (*App).cmdCompletion},
 		{"version", "Show version information", (*App).cmdVersion},
 	}
 }
@@ -106,17 +108,23 @@ func MainRO(args []string) int {
 
 // Run parses global flags and dispatches.
 func (a *App) Run(args []string) int {
+	// Allow unambiguous global boolean flags (--json, --no-color, -q/--quiet)
+	// anywhere before "--" so commands like `RO doctor --json` work naturally.
+	args = a.hoistGlobalFlags(args)
+
 	fs := flag.NewFlagSet(a.binaryName(), flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&a.project, "C", "", "")
 	fs.StringVar(&a.project, "project", "", "")
-	fs.BoolVar(&a.jsonOut, "json", false, "")
-	fs.StringVar(&a.color, "color", "", "")
-	noColor := fs.Bool("no-color", false, "")
-	fs.BoolVar(&a.quiet, "quiet", false, "")
-	fs.BoolVar(&a.quiet, "q", false, "")
+	fs.BoolVar(&a.jsonOut, "json", a.jsonOut, "")
+	fs.StringVar(&a.color, "color", a.color, "")
+	noColor := fs.Bool("no-color", a.color == "never", "")
+	fs.BoolVar(&a.quiet, "quiet", a.quiet, "")
+	fs.BoolVar(&a.quiet, "q", a.quiet, "")
 	fs.BoolVar(&a.verbose, "verbose", false, "")
 	fs.BoolVar(&a.verbose, "v", false, "")
+	showVersion := fs.Bool("version", false, "")
+	fs.BoolVar(showVersion, "V", false, "")
 	help := fs.Bool("help", false, "")
 	fs.BoolVar(help, "h", false, "")
 	if err := fs.Parse(args); err != nil {
@@ -137,6 +145,12 @@ func (a *App) Run(args []string) int {
 	a.out = ui.New(a.Stdout, mode)
 	a.out.Quiet, a.out.Verbose = a.quiet, a.verbose
 	a.errOut = ui.New(a.Stderr, mode)
+
+	if *showVersion {
+		err := a.cmdVersion(context.Background(), nil)
+		a.out.Flush()
+		return a.exitCode(context.Background(), err)
+	}
 
 	if *help || (len(rest) > 0 && rest[0] == "help") {
 		if len(rest) > 1 {
@@ -182,7 +196,11 @@ func (a *App) Run(args []string) int {
 			a.out.Flush()
 			return a.exitCode(ctx, err)
 		}
-		fmt.Fprintf(a.Stderr, "error: unknown command %q\n\n", rest[0])
+		fmt.Fprintf(a.Stderr, "error: unknown command %q\n", rest[0])
+		if hint := suggestCommand(rest[0]); hint != "" {
+			fmt.Fprintf(a.Stderr, "Did you mean %q?\n", hint)
+		}
+		fmt.Fprintln(a.Stderr)
 		a.printUsage(a.Stderr)
 		return ExitUsage
 	}
@@ -236,6 +254,9 @@ func (a *App) cmdInteractive(ctx context.Context, args []string) error {
 		Verbose:   a.verbose,
 		DoctorFunc: func(dctx context.Context) error {
 			return a.cmdDoctor(dctx, nil)
+		},
+		UpdateCheckFunc: func(uctx context.Context) error {
+			return a.cmdUpdate(uctx, []string{"--check"})
 		},
 	})
 	return r.Run(ctx)
@@ -299,13 +320,15 @@ Global flags:
   --no-color          Disable colours (also honours NO_COLOR)
   -q, --quiet         Only print results and warnings
   -v, --verbose       Print more detail
+  -V, --version       Print version information and exit
 
 Examples:
   RO
   RO "fix the failing login test"
-  RO doctor
+  RO doctor --json
   RO stats --cache
-  RO cache stats
+  RO update --check
+  RO completion bash
   rorch run "add pagination to the users endpoint" --agent claude
   rorch review --mode cross-agent
 
@@ -313,12 +336,99 @@ Run '%s <command> --help' for command options.
 `, bin)
 }
 
+// hoistGlobalFlags extracts unambiguous global boolean flags (--json, --no-color,
+// -q, --quiet) wherever they appear before "--" so standard patterns like
+// `RO doctor --json` work uniformly across every subcommand.
+func (a *App) hoistGlobalFlags(args []string) []string {
+	out := make([]string, 0, len(args))
+	stop := false
+	for _, arg := range args {
+		if stop {
+			out = append(out, arg)
+			continue
+		}
+		if arg == "--" {
+			stop = true
+			out = append(out, arg)
+			continue
+		}
+		switch arg {
+		case "--json":
+			a.jsonOut = true
+		case "--no-color":
+			a.color = "never"
+		case "-q", "--quiet":
+			a.quiet = true
+		default:
+			out = append(out, arg)
+		}
+	}
+	return out
+}
+
+// suggestCommand returns the closest known command name within edit distance 2,
+// or "" if none is close.
+func suggestCommand(unknown string) string {
+	u := strings.ToLower(strings.TrimSpace(unknown))
+	if len(u) < 2 {
+		return ""
+	}
+	best, bestDist := "", 3
+	for _, c := range commands() {
+		d := levenshtein(u, c.name)
+		if d < bestDist {
+			best, bestDist = c.name, d
+		}
+	}
+	if bestDist <= 2 {
+		return best
+	}
+	return ""
+}
+
+func levenshtein(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) == 0 {
+		return len(rb)
+	}
+	if len(rb) == 0 {
+		return len(ra)
+	}
+	prev := make([]int, len(rb)+1)
+	curr := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		curr[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			del := prev[j] + 1
+			ins := curr[j-1] + 1
+			sub := prev[j-1] + cost
+			m := del
+			if ins < m {
+				m = ins
+			}
+			if sub < m {
+				m = sub
+			}
+			curr[j] = m
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(rb)]
+}
+
 // newFlags creates a command flag set with consistent help output.
 func (a *App) newFlags(name, usage string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(a.Stdout)
 	fs.Usage = func() {
-		fmt.Fprintf(a.Stdout, "Usage: rorch %s\n", usage)
+		fmt.Fprintf(a.Stdout, "Usage: %s %s\n", a.binaryName(), usage)
 		printFlags(a.Stdout, fs)
 	}
 	return fs

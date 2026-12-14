@@ -2,9 +2,13 @@ package repl
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"os/signal"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
@@ -12,6 +16,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/metrics"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
+	"github.com/RidTheWann/ROrchestrator/internal/retrieval"
 	"github.com/RidTheWann/ROrchestrator/internal/session"
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
 )
@@ -23,6 +28,10 @@ var slashCommands = []struct {
 }{
 	{"/help", "Show available interactive commands and shortcuts"},
 	{"/status", "Show provider, project, cache, and active session status"},
+	{"/diff", "Show uncommitted git changes (/diff [path...])"},
+	{"/review", "Run read-only code review (/review [--cross] [path...])"},
+	{"/undo", "Revert file changes made by the most recent agent turn"},
+	{"/context", "Inspect project index or explain retrieval (/context [query])"},
 	{"/provider", "Show providers, or switch routing (/provider auto|claude|antigravity)"},
 	{"/session", "Show active session, or manage sessions (/session new|list|resume <id>)"},
 	{"/new", "Start a fresh conversation session"},
@@ -31,6 +40,7 @@ var slashCommands = []struct {
 	{"/doctor", "Run environment, provider CLI, and configuration diagnostics"},
 	{"/config", "Show effective merged configuration"},
 	{"/history", "Show prompt history count, or clear (/history clear)"},
+	{"/update", "Check if a newer ROrchestrator release is available"},
 	{"/clear", "Clear the terminal screen"},
 	{"/exit", "Exit ROrchestrator"},
 	{"/quit", "Alias for /exit"},
@@ -41,10 +51,11 @@ var slashCommands = []struct {
 func SlashCommandCompletions(prefix string) []string {
 	candidates := []string{
 		"/help", "/exit", "/quit", "/clear", "/status",
+		"/diff", "/review", "/review --cross", "/undo", "/context",
 		"/provider", "/provider auto", "/provider claude", "/provider antigravity",
 		"/session", "/session new", "/session list", "/session resume ",
 		"/new", "/stats", "/stats cache", "/doctor", "/config",
-		"/model", "/model default", "/history", "/history clear",
+		"/model", "/model default", "/history", "/history clear", "/update",
 	}
 	lower := strings.ToLower(prefix)
 	var out []string
@@ -76,6 +87,14 @@ func (r *REPL) handleSlashCommand(ctx context.Context, raw string) (exit bool) {
 		r.renderer.ClearScreen()
 	case "/status":
 		r.cmdStatus(ctx)
+	case "/diff":
+		r.cmdDiff(ctx, args)
+	case "/review":
+		r.cmdReview(ctx, args)
+	case "/undo":
+		r.cmdUndo(ctx)
+	case "/context":
+		r.cmdContext(ctx, args)
 	case "/provider":
 		r.cmdProvider(ctx, args)
 	case "/session":
@@ -92,6 +111,8 @@ func (r *REPL) handleSlashCommand(ctx context.Context, raw string) (exit bool) {
 		r.cmdModel(args)
 	case "/history":
 		r.cmdHistory(args)
+	case "/update":
+		r.cmdUpdate(ctx)
 	default:
 		r.out.Error(fmt.Sprintf("unknown command %q — type /help for available commands", fields[0]))
 		if suggestion := suggestSlashCommand(cmd); suggestion != "" {
@@ -118,13 +139,14 @@ func (r *REPL) cmdHelp() {
 	}
 	r.out.Rows(rows)
 	r.out.Println()
-	r.out.Section("Editing & multiline input")
+	r.out.Section("Editing & shortcuts")
 	r.out.Rows([][]string{
 		{"Enter", "Submit prompt"},
+		{"@path + Tab", "Autocomplete project file paths inside any prompt"},
+		{"/cmd + Tab", "Autocomplete slash commands and saved session IDs"},
 		{`\ + Enter`, "Continue onto the next line (or wrap with \"\"\" ... \"\"\")"},
 		{"Alt+Enter / Ctrl+J", "Insert newline in interactive mode"},
 		{"Up / Down", "Navigate prompt history"},
-		{"Tab", "Complete slash commands"},
 		{"Ctrl+C", "Cancel current input line or abort running task"},
 		{"Ctrl+D", "Exit when line is empty"},
 	})
@@ -498,6 +520,182 @@ func (r *REPL) cmdHistory(args []string) {
 		mode = "persisted at " + r.history.Path()
 	}
 	r.out.Println(fmt.Sprintf("Prompt history: %d entries (%s). Run `/history clear` to clear.", r.history.Len(), mode))
+}
+
+func (r *REPL) cmdDiff(ctx context.Context, args []string) {
+	if r.engine.Git == nil {
+		r.out.Error("not a git repository")
+		return
+	}
+	diff, err := r.engine.Git.Diff(ctx, "", args)
+	if err != nil {
+		r.out.Error("diff: " + err.Error())
+		return
+	}
+	if strings.TrimSpace(diff) == "" {
+		r.out.Println("Working tree has no uncommitted changes.")
+		return
+	}
+	r.out.Section("Uncommitted changes")
+	lines := strings.Split(strings.TrimRight(diff, "\n"), "\n")
+	const maxLines = 160
+	shown := lines
+	if len(shown) > maxLines {
+		shown = shown[:maxLines]
+	}
+	for _, l := range shown {
+		switch {
+		case strings.HasPrefix(l, "diff --git"), strings.HasPrefix(l, "+++"), strings.HasPrefix(l, "---"):
+			r.out.Println(r.out.Bold(l))
+		case strings.HasPrefix(l, "@@"):
+			r.out.Println(r.out.Cyan(l))
+		case strings.HasPrefix(l, "+"):
+			r.out.Println(r.out.Green(l))
+		case strings.HasPrefix(l, "-"):
+			r.out.Println(r.out.Red(l))
+		default:
+			r.out.Println(l)
+		}
+	}
+	if len(lines) > maxLines {
+		r.out.Println(r.out.Dim(fmt.Sprintf("… truncated (%d more lines). Narrow with `/diff <path>` or run `git diff`.", len(lines)-maxLines)))
+	}
+	r.out.Println()
+}
+
+func (r *REPL) cmdReview(parentCtx context.Context, args []string) {
+	opts := orchestrator.ReviewOptions{}
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--cross", "--cross-agent", "cross":
+			opts.CrossMode = true
+		case "--agent":
+			if i+1 < len(args) {
+				i++
+				opts.Agent = args[i]
+			} else {
+				r.out.Error("usage: /review [--cross] [--agent claude|antigravity] [path...]")
+				return
+			}
+		default:
+			opts.Paths = append(opts.Paths, args[i])
+		}
+	}
+	if opts.Agent == "" && !opts.CrossMode && (r.providerMode == "claude" || r.providerMode == "antigravity") {
+		opts.Agent = r.providerMode
+	}
+
+	revCtx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	stopSig := make(chan struct{})
+	go func() {
+		select {
+		case <-sigCh:
+			cancel()
+		case <-stopSig:
+		case <-revCtx.Done():
+		}
+	}()
+	defer func() {
+		signal.Stop(sigCh)
+		close(stopSig)
+	}()
+
+	r.engine.Out = NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	rep, err := r.engine.Review(revCtx, opts)
+	if rep != nil {
+		r.renderer.RunSummary(rep)
+	}
+	if err != nil {
+		if errors.Is(revCtx.Err(), context.Canceled) {
+			r.out.Warn("Review canceled.")
+		} else {
+			r.out.Error(err.Error())
+		}
+		r.out.Println()
+	}
+}
+
+func (r *REPL) cmdUndo(ctx context.Context) {
+	if r.lastUndo == nil {
+		r.out.Println("Nothing to undo from the current interactive session.")
+		return
+	}
+	restored, removed, err := applyTurnUndo(ctx, r.engine.Git, r.lastUndo)
+	if err != nil {
+		r.out.Error("undo failed: " + err.Error())
+		return
+	}
+	r.lastUndo = nil
+	r.out.Section("Reverted last turn")
+	if len(restored) > 0 {
+		r.out.Println("  " + r.out.Green("Restored: ") + strings.Join(restored, ", "))
+	}
+	if len(removed) > 0 {
+		r.out.Println("  " + r.out.Yellow("Removed:  ") + strings.Join(removed, ", "))
+	}
+	r.out.Println()
+}
+
+func (r *REPL) cmdContext(ctx context.Context, args []string) {
+	idx, st, err := r.engine.LoadIndex(ctx)
+	if err != nil {
+		r.out.Error("load index: " + err.Error())
+		return
+	}
+	if len(args) == 0 {
+		r.out.Section("Project context index")
+		langs := make([]string, 0, len(idx.Map.Languages))
+		for k, v := range idx.Map.Languages {
+			langs = append(langs, fmt.Sprintf("%s (%d)", k, v))
+		}
+		sort.Strings(langs)
+		langStr := "none"
+		if len(langs) > 0 {
+			langStr = strings.Join(langs, ", ")
+		}
+		r.out.Rows([][]string{
+			{"Indexed files", fmt.Sprintf("%s (%d reused, %d excluded)", ui.Num(int64(st.Total)), st.Reused, st.Excluded)},
+			{"Estimated tokens", ui.Num(int64(idx.Map.TotalTokens))},
+			{"Languages", langStr},
+		})
+		r.out.Println("  " + r.out.Dim("Tip: run `/context <query>` to preview which files are retrieved for a task."))
+		r.out.Println()
+		return
+	}
+	query := strings.Join(args, " ")
+	sel, _ := retrieval.RetrieveCached(idx, retrieval.Query{
+		Task:              query,
+		BudgetTokens:      r.cfg.Context.BudgetTokens,
+		MaxFiles:          r.cfg.Context.MaxFiles,
+		FullFileMaxTokens: r.cfg.Context.FullFileMaxTokens,
+		DetectInjection:   r.cfg.Security.DetectInjection,
+	}, r.engine.Cache)
+	r.out.Section(fmt.Sprintf("Context retrieval preview (%d/%d files, ~%s tokens)", len(sel.Files), sel.FilesConsidered, ui.Num(int64(sel.SelectedTokens))))
+	if len(sel.Files) == 0 {
+		r.out.Println("  No files matched this query.")
+		r.out.Println()
+		return
+	}
+	rows := [][]string{{"FILE", "MODE", "TOKENS", "REASONS"}}
+	for _, it := range sel.Files {
+		rows = append(rows, []string{it.Path, it.Mode, ui.Num(int64(it.Tokens)), strings.Join(it.Reasons, ", ")})
+	}
+	r.out.Rows(rows)
+	r.out.Println()
+}
+
+func (r *REPL) cmdUpdate(ctx context.Context) {
+	if r.opts.UpdateCheckFunc == nil {
+		r.out.Println("Run `RO update --check` or `RO update` from your shell to check for and install updates.")
+		return
+	}
+	if err := r.opts.UpdateCheckFunc(ctx); err != nil {
+		r.out.Error(err.Error())
+	}
+	r.out.Println()
 }
 
 func (r *REPL) effectiveModel(providerName string) string {

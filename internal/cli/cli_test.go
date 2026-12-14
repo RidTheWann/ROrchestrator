@@ -615,4 +615,38 @@ func TestROInvocationModes(t *testing.T) {
 	if code := legacy.Run([]string{"-C", p.root, "interactive"}); code != ExitOK {
 		t.Fatalf("rorch interactive: exit %d stderr=%s", code, errb.String())
 	}
+
+	// 6. Standard CLI ergonomics: -V / --version, trailing --json, typo suggestions, completion.
+	r = p.roWithInput(t, "", "--version")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "ROrchestrator") {
+		t.Fatalf("RO --version: %+v", r)
+	}
+	r = p.roWithInput(t, "", "-V", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("RO -V --json: %+v", r)
+	}
+	if m := decode(t, r); m["version"] == "" || m["version"] == nil {
+		t.Fatalf("RO -V --json payload: %v", m)
+	}
+	r = p.roWithInput(t, "", "doctor", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("RO doctor --json: %+v", r)
+	}
+	decode(t, r)
+
+	r = p.rorch(t, "doctr")
+	if r.code != ExitUsage || !strings.Contains(r.stderr, `Did you mean "doctor"?`) {
+		t.Fatalf("typo suggestion: %+v", r)
+	}
+
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
+		r = p.roWithInput(t, "", "completion", shell)
+		if r.code != ExitOK || !strings.Contains(r.stdout, "RO") || !strings.Contains(r.stdout, "rorch") {
+			t.Fatalf("RO completion %s: %+v", shell, r)
+		}
+	}
+	r = p.roWithInput(t, "", "completion", "invalid-shell")
+	if r.code != ExitUsage {
+		t.Fatalf("invalid completion shell exit = %d, want %d", r.code, ExitUsage)
+	}
 }

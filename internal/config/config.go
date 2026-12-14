@@ -63,6 +63,7 @@ type Config struct {
 type General struct {
 	DefaultProvider string `toml:"default_provider"` // auto|claude|antigravity
 	RoutingMode     string `toml:"routing_mode"`     // auto|claude|antigravity|manual|cross-review
+	AutoFailover    bool   `toml:"auto_failover"`    // automatically fail over in auto mode on rate-limit/unavailable
 	LogLevel        string `toml:"log_level"`        // error|warn|info|debug
 	Color           string `toml:"color"`            // auto|always|never
 }
@@ -180,7 +181,7 @@ type Provider struct {
 // Default returns the built-in default configuration.
 func Default() *Config {
 	return &Config{
-		General: General{DefaultProvider: "auto", RoutingMode: ModeAuto, LogLevel: "info", Color: "auto"},
+		General: General{DefaultProvider: "auto", RoutingMode: ModeAuto, AutoFailover: true, LogLevel: "info", Color: "auto"},
 		Context: Context{
 			BudgetTokens: 12000, MaxFiles: 12, FullFileMaxTokens: 2500,
 			MaxIndexFileBytes: 512 << 10, IncludeProjectMap: true, IncludeMemory: true,
