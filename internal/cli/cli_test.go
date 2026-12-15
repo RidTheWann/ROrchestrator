@@ -578,7 +578,7 @@ func TestROInvocationModes(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("RO interactive: exit %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
 	}
-	if !strings.Contains(r.stdout, "RORCHESTRATOR") || !strings.Contains(r.stdout, "Interactive commands") {
+	if !strings.Contains(r.stdout, "Type a task, /help for commands") || !strings.Contains(r.stdout, "Interactive commands") {
 		t.Fatalf("RO interactive output missing banner/help:\n%s", r.stdout)
 	}
 

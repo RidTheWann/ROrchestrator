@@ -142,7 +142,9 @@ func (v *frameView) render(prompt string, buf []rune, cursor, width int, notes, 
 
 	below := append([]string{}, notes...)
 	if len(menu) > 0 {
-		below = append(below, menu...)
+		for _, l := range menu {
+			below = append(below, "  "+l)
+		}
 	} else if v.f.Footer != nil {
 		below = append(below, v.f.Footer()...)
 	}

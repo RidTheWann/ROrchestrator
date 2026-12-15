@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
@@ -95,5 +96,78 @@ func TestReporterTwoProvidersKeepPrefixes(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
+	}
+}
+
+func newStyleRenderer(t *testing.T, width int) (*Renderer, *bytes.Buffer) {
+	t.Helper()
+	var buf bytes.Buffer
+	p := ui.New(&buf, "never")
+	p.SetASCII(false)
+	return NewRenderer(&buf, p, true, func() int { return width }), &buf
+}
+
+func TestStartupScreenBox(t *testing.T) {
+	r, buf := newStyleRenderer(t, 100)
+	r.StartupScreen(StartupInfo{
+		Version: "1.1.0",
+		Providers: []orchestrator.ProviderStatus{
+			{Name: "claude", Enabled: true, Installed: true, Auth: provider.AuthStatus{State: provider.AuthOK}},
+			{Name: "antigravity", Enabled: true, Installed: false},
+		},
+		CacheEnabled: true,
+		ProjectRoot:  "/work/jualanoutfit",
+		ProviderMode: "auto",
+		Routing:      "AUTO",
+		Accounts:     map[string]string{"claude": "nama-akun-2 (Max)"},
+	})
+	out := buf.String()
+	for _, want := range []string{
+		"╭─ RO 1.1.0 ─",
+		"│ /work/jualanoutfit",
+		"● claude  nama-akun-2 (Max)",
+		"◆ agy Not installed",
+		"cache on · routing AUTO",
+		"╰",
+		"Type a task, /help for commands",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("banner missing %q:\n%s", want, out)
+		}
+	}
+	for _, l := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if n := visibleLen(l); n > 64 {
+			t.Errorf("banner line is %d columns: %q", n, l)
+		}
+	}
+}
+
+func TestStartupScreenNarrow(t *testing.T) {
+	r, buf := newStyleRenderer(t, 31)
+	r.StartupScreen(StartupInfo{Version: "1.1.0", ProjectRoot: "/a/very/long/project/path/that/does/not/fit"})
+	for _, l := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
+		if n := visibleLen(l); n > 30 {
+			t.Errorf("line is %d columns on a 31-column terminal: %q", n, l)
+		}
+	}
+}
+
+func TestRunSummaryFirstLine(t *testing.T) {
+	r, buf := newStyleRenderer(t, 100)
+	rep := &orchestrator.RunReport{Status: orchestrator.StatusUnverified, Duration: 60 * time.Second, Session: "s-1"}
+	rep.Decision.Primary, rep.Decision.Role = "claude", "implement"
+	rep.Reported = provider.Usage{Reported: true, CostReported: true, CostUSD: 0.0719}
+	r.RunSummary(rep)
+	if !strings.Contains(buf.String(), "✓ Done · claude (implement) · 1m0s · $0.0719 · session s-1") {
+		t.Fatalf("summary = %q", buf.String())
+	}
+
+	buf.Reset()
+	rep.Status = orchestrator.StatusVerificationFailed
+	rep.Reported = provider.Usage{}
+	rep.Decision.Primary = "antigravity"
+	r.RunSummary(rep)
+	if !strings.Contains(buf.String(), "✗ Failed · agy (implement) · 1m0s · session s-1") {
+		t.Fatalf("summary = %q", buf.String())
 	}
 }

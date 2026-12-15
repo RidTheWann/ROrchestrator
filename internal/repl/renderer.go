@@ -24,6 +24,9 @@ type StartupInfo struct {
 	ProviderMode string
 	SessionLabel string
 	Routing      string
+	// Accounts maps a provider to the account label shown for it, such
+	// as "work (Max)"; empty means the provider's own login.
+	Accounts map[string]string
 }
 
 // Renderer formats the interactive startup banner, stage indicators, streaming
@@ -83,70 +86,57 @@ func (r *Renderer) ClearScreen() {
 	_, _ = io.WriteString(r.w, "\n")
 }
 
-// StartupScreen draws the minimal boxed startup banner.
+// StartupScreen draws the startup banner: a rounded box titled with the
+// version, the project, one line of provider identities and a dim line of
+// cache and routing state.
 func (r *Renderer) StartupScreen(info StartupInfo) {
-	inner := 52
-	if w := r.widthFn(); w > 36 && w-4 < inner {
-		inner = w - 4
+	width := 64
+	if w := r.widthFn() - 1; w < width {
+		width = w
 	}
-	if inner < 36 {
-		inner = 36
+	if width < 30 {
+		width = 30
 	}
-	rule := "+" + strings.Repeat("-", inner) + "+"
-	center := func(s string) string {
-		n := visibleLen(s)
-		if n >= inner {
-			return "|" + truncateText(s, inner) + "|"
-		}
-		left := (inner - n) / 2
-		right := inner - n - left
-		return "|" + strings.Repeat(" ", left) + s + strings.Repeat(" ", right) + "|"
-	}
-	kv := func(label, val string) string {
-		prefix := fmt.Sprintf(" %-12s : ", label)
-		avail := inner - len(prefix) - 1
-		if avail < 6 {
-			avail = 6
-		}
-		v := truncateText(val, avail)
-		pad := inner - len(prefix) - visibleLen(v)
-		if pad < 0 {
-			pad = 0
-		}
-		return "|" + prefix + v + strings.Repeat(" ", pad) + "|"
-	}
+	inner := width - 4
 
-	claudeState := formatProviderStartupState(info.Providers, "claude")
-	agyState := formatProviderStartupState(info.Providers, "antigravity")
-	cacheState := "Disabled"
+	ident := func(name, label string) string {
+		state := formatProviderStartupState(info.Providers, name)
+		text := state
+		if state == "Connected" {
+			if a := info.Accounts[name]; a != "" {
+				text = a
+			}
+		}
+		head := r.out.ProviderMark(name) + " " + r.out.ProviderColor(name, label)
+		if state != "Connected" {
+			return head + " " + r.out.Dim(text)
+		}
+		return head + "  " + text
+	}
+	cacheState := "cache off"
 	if info.CacheEnabled {
-		cacheState = "Active"
+		cacheState = "cache on"
 		if info.CacheEntries > 0 {
-			cacheState = fmt.Sprintf("Active (%s entries)", ui.Num(int64(info.CacheEntries)))
+			cacheState = fmt.Sprintf("cache on (%s entries)", ui.Num(int64(info.CacheEntries)))
 		}
 	}
-	sessionLabel := info.SessionLabel
-	if sessionLabel == "" {
-		sessionLabel = "Ready"
+	meta := []string{cacheState}
+	if info.Routing != "" {
+		meta = append(meta, "routing "+info.Routing)
+	}
+	if info.ProviderMode != "" && info.ProviderMode != "auto" {
+		meta = append(meta, "provider "+displayProvider(info.ProviderMode))
 	}
 
-	r.out.Println(rule)
-	r.out.Println(center(r.out.Bold("RORCHESTRATOR")))
-	r.out.Println(center(r.out.Dim("AI Coding Assistant")))
-	r.out.Println(rule)
-	r.out.Println(kv("Version", info.Version))
-	r.out.Println(kv("Claude Code", claudeState))
-	r.out.Println(kv("Antigravity", agyState))
-	r.out.Println(kv("Cache Engine", cacheState))
-	r.out.Println(rule)
-	r.out.Println(kv("Project", shortenHome(info.ProjectRoot)))
-	r.out.Println(kv("Provider", strings.ToUpper(info.ProviderMode)))
-	r.out.Println(kv("Session", sessionLabel))
-	if info.Routing != "" {
-		r.out.Println(kv("Routing", info.Routing+" (model & effort)"))
+	lines := []string{
+		truncateText(shortenHome(info.ProjectRoot), inner),
+		ident("claude", "claude") + "   " + ident("antigravity", "agy"),
+		r.out.Dim(strings.Join(meta, " · ")),
 	}
-	r.out.Println(rule)
-	r.out.Println(r.out.Dim("Type a coding task, or /help for commands. Ctrl+D or /exit to quit."))
+	for _, l := range r.out.Box("RO "+info.Version, lines, width) {
+		r.out.Println(l)
+	}
+	r.out.Println(r.out.Dim(truncateText("  Type a task, /help for commands, Ctrl+D or /exit to quit.", width)))
 	r.out.Println()
 }
 
@@ -543,12 +533,13 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 	r.out.Flush()
 	r.out.Println()
 
-	statusWord := orchestrator.StatusLabel(rep.Status)
-
-	parts := []string{
-		r.out.Badge(statusWord),
-		fmt.Sprintf("%s (%s)", rep.Decision.Primary, rep.Decision.Role),
-		rep.Duration.Round(100 * time.Millisecond).String(),
+	parts := []string{r.statusMark(rep.Status)}
+	if p := rep.Decision.Primary; p != "" {
+		parts = append(parts, fmt.Sprintf("%s (%s)", r.out.ProviderColor(p, displayProvider(p)), rep.Decision.Role))
+	}
+	parts = append(parts, rep.Duration.Round(100*time.Millisecond).String())
+	if u := rep.Reported; u.Reported && u.CostReported {
+		parts = append(parts, fmt.Sprintf("$%.4f", u.CostUSD))
 	}
 	if rep.Session != "" {
 		parts = append(parts, "session "+shortID(rep.Session))
@@ -602,6 +593,26 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 		}
 	}
 	r.out.Println()
+}
+
+// statusMark is the run summary's leading glyph and word, colored by how
+// the run ended: "✓ Done", "✗ Failed", "! No changes".
+func (r *Renderer) statusMark(status string) string {
+	g := r.out.G()
+	word := orchestrator.StatusLabel(status)
+	if word == "" {
+		word = "Stopped"
+	} else {
+		word = word[:1] + strings.ToLower(word[1:])
+	}
+	switch status {
+	case orchestrator.StatusSuccess, orchestrator.StatusUnverified:
+		return r.out.Green(g.OK + " " + word)
+	case orchestrator.StatusVerificationFailed, orchestrator.StatusProviderError:
+		return r.out.Red(g.Fail + " " + word)
+	default:
+		return r.out.Yellow(g.Warn + " " + word)
+	}
 }
 
 func shortID(s string) string {

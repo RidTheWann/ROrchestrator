@@ -134,7 +134,32 @@ func New(ctx context.Context, opts Options) *REPL {
 	r.editor = NewEditor(opts.Stdin, opts.Stdout, hist, r.newCompleter())
 	r.editor.SetMenu(slashMenu)
 	r.renderer = NewRenderer(opts.Stdout, out, r.editor.Interactive(), r.editor.Width)
+	if r.editor.Interactive() {
+		r.editor.SetFrame(r.inputFrame())
+	}
 	return r
+}
+
+// inputFrame is the boxed composer of an interactive terminal: the status
+// line sits under it and a submitted prompt stays on screen as "> text".
+func (r *REPL) inputFrame() *Frame {
+	return &Frame{
+		G:   r.out.G(),
+		Dim: r.out.Dim,
+		Footer: func() []string {
+			if r.opts.Quiet || !r.cfg.REPL.ShowStatusBar {
+				return []string{"  /help for commands"}
+			}
+			return []string{"  " + r.statusLine() + " · /help"}
+		},
+		Echo: func(text string, first bool) string {
+			lead := r.out.Bold(r.out.G().User) + " "
+			if !first {
+				lead = "  "
+			}
+			return lead + strings.ReplaceAll(text, "\n", "\n  ")
+		},
+	}
 }
 
 // Run displays the startup screen and enters the interactive prompt loop until
@@ -191,19 +216,24 @@ func (r *REPL) Run(ctx context.Context) error {
 			ProviderMode: r.providerMode,
 			SessionLabel: "Ready",
 			Routing:      strings.ToUpper(r.routingMode()),
+			Accounts:     r.startupAccounts(),
 		})
 	} else if !r.opts.Quiet {
-		r.out.Println(r.out.Bold("RORCHESTRATOR") + " " + version.Version + r.out.Dim(" · /help for commands"))
+		r.out.Println(r.out.Bold("RO") + " " + version.Version + r.out.Dim(" · /help for commands"))
 	}
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
-		if r.editor.Interactive() && !r.opts.Quiet && r.cfg.REPL.ShowStatusBar {
+		prompt, cont := r.renderer.PromptFor(r.providerMode), r.renderer.ContinuationPrompt()
+		if r.editor.frame != nil {
+			// The frame's footer carries the status line and the mode.
+			prompt, cont = r.out.Bold(r.out.G().User)+" ", r.out.Dim("…")+" "
+		} else if r.editor.Interactive() && !r.opts.Quiet && r.cfg.REPL.ShowStatusBar {
 			r.out.Println(r.out.Dim(truncateText(r.statusLine(), r.editor.Width()-1)))
 		}
-		input, err := r.editor.ReadPrompt(r.renderer.PromptFor(r.providerMode), r.renderer.ContinuationPrompt())
+		input, err := r.editor.ReadPrompt(prompt, cont)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				if r.editor.Interactive() {
@@ -212,7 +242,7 @@ func (r *REPL) Run(ctx context.Context) error {
 				return nil
 			}
 			if errors.Is(err, ErrInterrupted) {
-				r.out.Println(r.out.Dim("^C (type /exit or press Ctrl+D to quit)"))
+				r.out.Println(r.out.Dim("^C · /exit or Ctrl+D to quit"))
 				continue
 			}
 			return err

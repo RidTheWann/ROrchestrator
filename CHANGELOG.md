@@ -38,6 +38,22 @@ All notable changes to ROrchestrator are listed here. Versions follow
   plugins agy already has are never changed; nothing changes when
   `agy mcp list` or `agy plugin list --json` fails.
 
+### Changed
+
+- **Interactive mode looks like Claude Code and agy.** In a terminal the
+  input sits in a rounded box with the status line under it, and a sent
+  prompt stays as `> text`. Each response starts with a header marked and
+  colored per provider (`● claude` orange, `◆ agy` blue) with the account,
+  model and effort of the run; tool calls show as `⏺ Tool(detail)` and
+  failed ones as `⎿ error`. Preparation stages collapse into one
+  `✻ <stage>… · 3s · Ctrl+C to stop` line (each still prints with
+  `--verbose` and in piped sessions, now as `◦ Stage · detail` instead of
+  `[RO ROUTER]`-style tags). The startup banner is a box titled
+  `RO <version>` with the project, the account each provider uses, and the
+  cache and routing state; the task summary starts with `✓ Done`,
+  `✗ Failed` or `! No changes` and the reported cost. ASCII marks with
+  `RO_ASCII=1`; piped sessions stay plain.
+
 ## [1.0.0] — 2026-12-15
 
 First stable release. Configuration files, session records, caches and

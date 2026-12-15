@@ -432,3 +432,19 @@ func (r *REPL) statusLine() string {
 	}
 	return strings.Join(parts, " · ")
 }
+
+// startupAccounts labels the account each provider would use, for the
+// startup banner ("work (Max)"). Providers on their own login are left out.
+func (r *REPL) startupAccounts() map[string]string {
+	out := map[string]string{}
+	for _, p := range []string{account.ProviderClaude, account.ProviderAntigravity} {
+		if a := r.selectedAccount(p); a != nil {
+			label := a.ID
+			if a.PlanLabel != "" {
+				label += " (" + a.PlanLabel + ")"
+			}
+			out[p] = label
+		}
+	}
+	return out
+}
