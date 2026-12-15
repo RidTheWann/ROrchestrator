@@ -5,6 +5,14 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-15
+
+Claude Code and agy share ordinary work evenly, every call (plans,
+reviews, partner plans, fixes, Arena) gets the model and effort its task
+calls for, heavy Claude tasks use Opus, and Indonesian prompts are
+classified as fully as English ones. Configuration, sessions, caches and
+`--json` output from 1.2.0 keep working unchanged.
+
 ### Changed
 
 - **Neutral tasks are shared.** An ordinary feature, bugfix, small refactor
@@ -38,6 +46,8 @@ All notable changes to ROrchestrator are listed here. Versions follow
   `kata sandi`, `autentikasi`, `pembayaran`), scope (`seluruh`,
   `tulis ulang`), deep debugging (`kebocoran memori`, `akar masalah`) and
   extreme depth (`mendalam`, `analisis menyeluruh`).
+- **Run, session and Arena IDs no longer collide** when several are made
+  in the same second: their random part is 48 bits (was 24).
 
 ## [1.2.0] — 2026-12-15
 
