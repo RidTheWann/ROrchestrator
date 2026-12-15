@@ -39,6 +39,17 @@ func gitPath() (string, error) {
 	return p, nil
 }
 
+// safeConfig is passed to every git invocation. The repository's own
+// .git/config and hooks are writable by an agent that can edit files, so
+// settings that make git run commands are switched off: the filesystem
+// monitor and hooks (ROrchestrator never commits, so no hook is needed).
+// Diffs also pass --no-textconv and --no-ext-diff.
+var safeConfig = []string{
+	"-c", "core.quotepath=off",
+	"-c", "core.fsmonitor=false",
+	"-c", "core.hooksPath=" + os.DevNull,
+}
+
 func run(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	gp, err := gitPath()
 	if err != nil {
@@ -46,7 +57,7 @@ func run(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	}
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	res, err := procexec.Run(ctx, procexec.Spec{
-		Path: gp, Args: append([]string{"-c", "core.quotepath=off"}, args...), Dir: dir, Env: env,
+		Path: gp, Args: append(append([]string{}, safeConfig...), args...), Dir: dir, Env: env,
 		Timeout: 2 * time.Minute, KillGrace: 2 * time.Second, MaxStdout: 64 << 20,
 	})
 	if err != nil {
@@ -235,7 +246,7 @@ func (g *Git) Diff(ctx context.Context, base string, paths []string) (string, er
 			base = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 		}
 	}
-	args := []string{"diff", "--no-color", "--no-ext-diff", base, "--"}
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", base, "--"}
 	safe := filterSecrets(paths)
 	if len(paths) > 0 && len(safe) == 0 {
 		return "", nil
