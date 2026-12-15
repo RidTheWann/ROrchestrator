@@ -5,6 +5,13 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ## [Unreleased]
 
+- Collaboration: the planning partner is told it runs read-only and must
+  not run shell commands. agy in plan mode refuses a shell command outside
+  its terminal sandbox (`permission check failed for unsandboxed ...`, e.g.
+  `Get-ChildItem -Recurse` on Windows) and then returned no plan.
+- agy tool errors of that kind now count as denied actions, so the warning
+  names the denied command instead of "no plan returned".
+
 ## [1.3.1] — 2026-12-15
 
 A headless run that agy (or Claude Code) could not finish because an

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/procexec"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/providertest"
 )
@@ -212,5 +213,17 @@ func TestPermissionModeArgs(t *testing.T) {
 	inv, err := BuildInvocation(provider.TaskRequest{Prompt: "hi", Permission: provider.PermAuto}, old)
 	if err != nil || !strings.Contains(strings.Join(inv.Args, " "), "--mode accept-edits") {
 		t.Fatalf("auto fallback: %v %v", inv.Args, err)
+	}
+}
+
+func TestToolPermissionErrorIsADenial(t *testing.T) {
+	// agy's plan mode refuses a shell command outside its terminal sandbox
+	// with a tool error, not a stderr notice; the result then has no text.
+	p := &Parser{}
+	p.Line([]byte(`{"event":"step_update","step_update":{"conversation_id":"c1","step_index":2,"step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"Get-ChildItem -Recurse"},"error":{"type":"permission","message":"permission check failed for unsandboxed \"Get-ChildItem -Recurse\""}}}}`), false)
+	p.Line([]byte(`{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":""}}`), false)
+	ev := p.Finish(procexec.Result{}, nil)
+	if ev.Result == nil || len(ev.Result.PermissionDenials) != 1 || !strings.Contains(ev.Result.PermissionDenials[0], "run_command: permission check failed") {
+		t.Fatalf("denial not recorded: %+v", ev.Result)
 	}
 }
