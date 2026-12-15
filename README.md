@@ -603,7 +603,7 @@ All data stays local with `0600` file permissions. `RO init` creates `.rorch/.gi
 
 ## Verification Auto-Detection
 
-ROrchestrator verifies edits with your project's own tooling. With no `[quality.commands]` override, it detects checks from files at the repository root, and (for Go, Java/Kotlin, .NET, and Ruby) only runs them when the change set can affect that ecosystem, so a docs-only edit never triggers a Gradle build.
+ROrchestrator verifies edits with your project's own tooling. With no `[quality.commands]` override, it detects checks from files at the repository root, and (for Go, Java/Kotlin, .NET, Ruby, and Lua/Luau) only runs them when the change set can affect that ecosystem, so a docs-only edit never triggers a Gradle build.
 
 | Ecosystem | Detected by | Build | Lint | Test |
 |---|---|---|---|---|
@@ -615,6 +615,7 @@ ROrchestrator verifies edits with your project's own tooling. With no `[quality.
 | **Java (Maven)** | `pom.xml` | `mvn test-compile` | — | `mvn test` |
 | **.NET** | `*.sln`, `*.slnx`, `*.csproj`, `*.fsproj`, `*.vbproj` | `dotnet build` | `dotnet format --verify-no-changes` | `dotnet test` |
 | **Ruby** | `Gemfile` | — | `bundle exec rubocop` (when configured; changed files only) | `bundle exec rspec` (changed specs) or `bundle exec rake test` |
+| **Lua / Luau (Roblox)** | `selene.toml`, `stylua.toml` / `.stylua.toml` | — | `selene`, `stylua --check` (changed files only) | — |
 
 Notes:
 
@@ -622,6 +623,7 @@ Notes:
 - **Gradle wins over Maven** when both are present, so the build is not run twice.
 - **.NET** passes the solution (preferred) or project explicitly, choosing alphabetically if there are several at the root, because `dotnet build` rejects an ambiguous directory. Solutions in subdirectories are not discovered; set `[quality.commands]` for those layouts.
 - **Ruby** assumes dependencies are installed (`bundle install`); a missing tool is reported as skipped and never as passed.
+- **Lua / Luau** runs each tool only when the project configures it (selene needs a standard library such as `std = "roblox"`). With `std = "roblox"`, selene downloads the Roblox API dump on first use and needs network access until it is cached. No build or test check is inferred, because Roblox tests need the engine runtime: add a runner (for example a Lune-based test script) under `[quality.commands]` if you have one. `.luau` and `.lua` files are indexed with symbol extraction for functions, `Module:Method`, `export type`, and `require(...)` dependencies.
 - Anything not covered here, or any non-standard layout, can be set explicitly with `[quality.commands]` (argv arrays, never shell strings).
 
 ---

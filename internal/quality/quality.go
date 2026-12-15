@@ -164,6 +164,7 @@ func detectEcosystems(root string, changed []string) []Check {
 	out = append(out, jvmChecks(root, changed)...)
 	out = append(out, dotnetChecks(root, changed)...)
 	out = append(out, rubyChecks(root, changed)...)
+	out = append(out, luauChecks(root, changed)...)
 	if exists(root, "pyproject.toml") || exists(root, "pytest.ini") || exists(root, "setup.cfg") || exists(root, "tests") {
 		py := "python3"
 		if !onPath(py) {

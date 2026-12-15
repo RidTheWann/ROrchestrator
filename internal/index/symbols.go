@@ -150,6 +150,9 @@ type symRule struct {
 type langRules struct {
 	symbols []symRule
 	imports []*regexp.Regexp
+	// private, when set, marks symbols declared on a matching line as not
+	// exported (e.g. Lua's `local function`), overriding the name heuristic.
+	private *regexp.Regexp
 }
 
 var regexRules = map[string]langRules{}
@@ -263,6 +266,27 @@ func init() {
 	regexRules["Prisma"] = langRules{
 		symbols: []symRule{{regexp.MustCompile(`^\s*(?:model|enum|type)\s+(\w+)\s*\{`), "table"}},
 	}
+	// Lua and Luau (Roblox). Luau adds generics (`function f<T>(`) and type
+	// declarations; `local` functions and non-exported types are module-private.
+	lua := langRules{
+		symbols: []symRule{
+			{regexp.MustCompile(`^\s*(?:local\s+)?function\s+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*[.:]([A-Za-z_]\w*)\s*[(<]`), "method"},
+			{regexp.MustCompile(`^\s*(?:local\s+)?function\s+([A-Za-z_]\w*)\s*[(<]`), "func"},
+			{regexp.MustCompile(`^\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.([A-Za-z_]\w*)\s*=\s*function\s*[(<]`), "method"},
+			{regexp.MustCompile(`^\s*(?:local\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*function\s*[(<]`), "func"},
+			{regexp.MustCompile(`^\s*(?:export\s+)?type\s+([A-Za-z_]\w*)\s*(?:<[^=]*>)?\s*=`), "type"},
+			{regexp.MustCompile(`^\s*([A-Za-z_]\w*)\.__index\s*=`), "class"},
+		},
+		imports: []*regexp.Regexp{
+			regexp.MustCompile(`require\(\s*["']([^"']+)["']\s*\)`),
+			// Instance paths, including one level of calls:
+			// require(game:GetService("ReplicatedStorage").Shared.Util)
+			regexp.MustCompile(`require\(\s*((?:[^()'"\s]|\([^()]*\))+)\s*\)`),
+		},
+		private: regexp.MustCompile(`^\s*(?:local|type)\s`),
+	}
+	regexRules["Lua"] = lua
+	regexRules["Luau"] = lua
 	regexRules["Markdown"] = langRules{
 		symbols: []symRule{{regexp.MustCompile(`^(#{1,3})\s+(.+)$`), "heading"}},
 	}
@@ -291,8 +315,12 @@ func extractRegex(src []byte, rules langRules) Extraction {
 			if cKeywords[name] {
 				continue
 			}
+			exported := isExportedName(name, line)
+			if rules.private != nil && rules.private.MatchString(line) {
+				exported = false
+			}
 			ex.Symbols = append(ex.Symbols, Symbol{Name: name, Kind: r.kind, Line: i + 1,
-				Signature: compactSig(strings.TrimRight(strings.TrimSpace(line), "{")), Exported: isExportedName(name, line)})
+				Signature: compactSig(strings.TrimRight(strings.TrimSpace(line), "{")), Exported: exported})
 			break
 		}
 		for _, re := range rules.imports {
