@@ -360,7 +360,7 @@ RO config trust                                      # trust restricted keys in 
 | `130` | Interrupted (`SIGINT`/`SIGTERM`) |
 
 > [!NOTE]
-> Runs whose edits cannot be verified (for example when no checks exist for the repository) report **`UNVERIFIED`**—never `SUCCESS`.
+> **`SUCCESS`** means your project's checks ran and passed. When there is nothing to check (no tests or linters for the changed files, a linter that is not installed, or `--no-verify`), the task simply ends as **`DONE`** with a one-line note saying why it was not checked, and exits `0`. It is never reported as `SUCCESS`, and `--json` keeps the status `"unverified"` for scripts.
 
 ---
 

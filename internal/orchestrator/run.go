@@ -383,7 +383,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 
 	// Verification with targeted recovery.
 	if !e.Cfg.Quality.Enabled || opts.NoVerify {
-		rep.Status, rep.VerifyNote = StatusUnverified, "verification disabled"
+		rep.Status, rep.VerifyNote = StatusUnverified, noteVerifyDisabled
 	} else {
 		e.verifyAndFix(ctx, rep, idx, sess, decision, workDir, g, snap)
 	}

@@ -91,14 +91,7 @@ func (a *App) printRunReport(rep *orchestrator.RunReport, showPrompt bool) {
 		return
 	}
 	p.Section("Summary")
-	statusWord := map[string]string{
-		orchestrator.StatusSuccess: "SUCCESS", orchestrator.StatusVerificationFailed: "FAILED",
-		orchestrator.StatusUnverified: "UNVERIFIED", orchestrator.StatusNoChanges: "NO CHANGES",
-		orchestrator.StatusProviderError: "ERROR", orchestrator.StatusCanceled: "CANCELED",
-	}[rep.Status]
-	if statusWord == "" {
-		statusWord = strings.ToUpper(rep.Status)
-	}
+	statusWord := orchestrator.StatusLabel(rep.Status)
 	d := rep.Decision
 	rows := [][]string{
 		{"Status", p.Badge(statusWord)},
@@ -114,10 +107,8 @@ func (a *App) printRunReport(rep *orchestrator.RunReport, showPrompt bool) {
 	if len(rep.ChangedFiles) > 0 {
 		rows = append(rows, []string{"Changed files", strings.Join(limit(rep.ChangedFiles, 12), ", ")})
 	}
-	if v := rep.Verification; v != nil {
-		rows = append(rows, []string{"Verification", fmt.Sprintf("%d ran, %d failed, %d skipped", v.Ran, v.Failed, v.Skipped)})
-	} else if rep.VerifyNote != "" {
-		rows = append(rows, []string{"Verification", rep.VerifyNote})
+	if line := orchestrator.VerificationLine(rep); line != "" {
+		rows = append(rows, []string{"Verification", line})
 	}
 	if rep.FixAttempts > 0 {
 		rows = append(rows, []string{"Fix attempts", fmt.Sprint(rep.FixAttempts)})
@@ -336,7 +327,7 @@ func (a *App) cmdSession(ctx context.Context, args []string) error {
 			{"Branch", s.Branch}, {"Work dir", s.WorkDir}, {"Created", s.CreatedAt.Local().Format(time.RFC1123)},
 			{"Context chunks sent", fmt.Sprint(len(s.SentChunks))}, {"Files touched", strings.Join(limit(s.State.FilesTouched, 10), ", ")}})
 		for _, t := range s.Turns {
-			a.out.Println(fmt.Sprintf("  %s  %-9s %-7s %s", t.At.Local().Format("01-02 15:04"), t.Role, t.Status, provider.Truncate(t.Task, 70)))
+			a.out.Println(fmt.Sprintf("  %s  %-9s %-7s %s", t.At.Local().Format("01-02 15:04"), t.Role, orchestrator.StatusLabel(t.Status), provider.Truncate(t.Task, 70)))
 		}
 		return nil
 	case "resume":

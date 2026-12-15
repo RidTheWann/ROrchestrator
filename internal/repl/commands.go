@@ -789,7 +789,7 @@ func (r *REPL) cmdCompete(parentCtx context.Context, args []string) {
 		}
 		rows = append(rows, []string{
 			label,
-			c.Status,
+			orchestrator.StatusLabel(c.Status),
 			fmt.Sprintf("%d", c.Score),
 			checks,
 			fmt.Sprintf("%d", len(c.ChangedFiles)),

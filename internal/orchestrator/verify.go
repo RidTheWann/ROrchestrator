@@ -15,6 +15,65 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/session"
 )
 
+// StatusLabel is the word shown to people for a run status. Like any coding
+// CLI, a task that finished with nothing to check reads as "DONE"; only work
+// whose checks ran and passed reads as "SUCCESS". The machine-readable status
+// (--json, exit codes, arena scores) is unchanged: such runs stay "unverified".
+func StatusLabel(status string) string {
+	switch status {
+	case StatusSuccess:
+		return "SUCCESS"
+	case StatusUnverified:
+		return "DONE"
+	case StatusVerificationFailed:
+		return "FAILED"
+	case StatusNoChanges:
+		return "NO CHANGES"
+	case StatusProviderError:
+		return "ERROR"
+	case StatusCanceled:
+		return "CANCELED"
+	}
+	return strings.ToUpper(status)
+}
+
+// Notes explaining why finished work was not checked. They are plain
+// statements, not warnings: having no checks is normal for many projects.
+const (
+	noteNoChecks        = "not checked (no tests or linters found for these files)"
+	noteVerifyDisabled  = "not checked (verification disabled)"
+	noteNotCheckedShort = "not checked"
+)
+
+// skippedNote summarizes why every check was skipped, e.g. a linter that the
+// project configures but that is not installed on this machine.
+func skippedNote(r quality.Report) string {
+	seen := map[string]bool{}
+	var reasons []string
+	for _, res := range r.Results {
+		if res.Status == "skipped" && res.Detail != "" && !seen[res.Detail] {
+			seen[res.Detail] = true
+			reasons = append(reasons, res.Detail)
+		}
+	}
+	if len(reasons) == 0 {
+		return noteNotCheckedShort
+	}
+	return noteNotCheckedShort + " (" + strings.Join(reasons, "; ") + ")"
+}
+
+// VerificationLine renders a run's verification outcome for summaries: the
+// plain note when nothing was checked, otherwise the check counts.
+func VerificationLine(rep *RunReport) string {
+	if rep.Status == StatusUnverified && rep.VerifyNote != "" {
+		return rep.VerifyNote
+	}
+	if v := rep.Verification; v != nil {
+		return fmt.Sprintf("%d ran, %d failed, %d skipped", v.Ran, v.Failed, v.Skipped)
+	}
+	return rep.VerifyNote
+}
+
 func (e *Engine) qualityOpts(workDir string, idx *index.Index, logDir string) quality.RunOptions {
 	return quality.RunOptions{Dir: workDir, Timeout: e.Cfg.Quality.CommandTimeout.Duration, LogDir: logDir,
 		Policy: security.CommandPolicy{AllowShell: e.Cfg.Security.AllowShellCommands}, KnownFiles: knownFiles(idx),
@@ -33,8 +92,8 @@ func (e *Engine) verifyAndFix(ctx context.Context, rep *RunReport, idx *index.In
 	}
 	checks := quality.Detect(workDir, e.Cfg.Quality, changed)
 	if len(checks) == 0 {
-		rep.Status, rep.VerifyNote = StatusUnverified, "no applicable build/test/lint commands detected for the changed files (configure [quality.commands])"
-		e.Out.Warn(rep.VerifyNote)
+		// Shown once, in the summary: no need to interrupt the run for it.
+		rep.Status, rep.VerifyNote = StatusUnverified, noteNoChecks
 		return
 	}
 	e.Out.Stage("Verify", fmt.Sprintf("%d checks", len(checks)))
@@ -94,7 +153,7 @@ func (e *Engine) verifyAndFix(ctx context.Context, rep *RunReport, idx *index.In
 	case ver.Failed > 0:
 		rep.Status = StatusVerificationFailed
 	case ver.Ran == 0:
-		rep.Status, rep.VerifyNote = StatusUnverified, "all checks were skipped (see reasons)"
+		rep.Status, rep.VerifyNote = StatusUnverified, skippedNote(ver)
 	default:
 		rep.Status = StatusSuccess
 	}

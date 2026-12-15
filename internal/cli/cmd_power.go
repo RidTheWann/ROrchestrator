@@ -63,7 +63,7 @@ func (a *App) printCompeteReport(rep *orchestrator.CompeteReport) {
 		}
 		rows = append(rows, []string{
 			provLabel,
-			c.Status,
+			orchestrator.StatusLabel(c.Status),
 			fmt.Sprintf("%d", c.Score),
 			checks,
 			fmt.Sprintf("%d", len(c.ChangedFiles)),

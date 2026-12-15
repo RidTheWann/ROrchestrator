@@ -314,7 +314,7 @@ func (e *Engine) runCompetitor(
 		cand.Duration = time.Since(t0)
 		scoreCandidate(&cand)
 		outMu.Lock()
-		e.Out.Info(fmt.Sprintf("arena [%s]: %s (%s)", prov, cand.Status, cand.Duration.Round(100*time.Millisecond)))
+		e.Out.Info(fmt.Sprintf("arena [%s]: %s (%s)", prov, StatusLabel(cand.Status), cand.Duration.Round(100*time.Millisecond)))
 		outMu.Unlock()
 		return cand
 	}
@@ -360,7 +360,7 @@ func (e *Engine) runCompetitor(
 
 	outMu.Lock()
 	e.Out.Info(fmt.Sprintf("arena [%s]: %s · score %d · %d file(s) · %s",
-		prov, cand.Status, cand.Score, len(cand.ChangedFiles), cand.Duration.Round(100*time.Millisecond)))
+		prov, StatusLabel(cand.Status), cand.Score, len(cand.ChangedFiles), cand.Duration.Round(100*time.Millisecond)))
 	outMu.Unlock()
 	return cand
 }
@@ -414,7 +414,7 @@ func buildWinnerReason(ranked []CompeteCandidate) string {
 	}
 	top := ranked[0]
 	if len(ranked) == 1 {
-		return fmt.Sprintf("%s (%s, score %d)", top.Provider, top.Status, top.Score)
+		return fmt.Sprintf("%s (%s, score %d)", top.Provider, StatusLabel(top.Status), top.Score)
 	}
 	second := ranked[1]
 	if top.Score > second.Score {
