@@ -1,0 +1,356 @@
+package modelroute
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/RidTheWann/ROrchestrator/internal/config"
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
+)
+
+// Quota levels the router reads (see package quota).
+const (
+	QuotaExhausted = "EXHAUSTED"
+)
+
+// Caps is what the installed provider CLI supports for model and effort
+// selection, detected from its help text.
+type Caps struct {
+	// ModelFlag: the CLI accepts --model on each invocation.
+	ModelFlag bool `json:"model_flag"`
+	// ModelList: the CLI can list the models of the signed-in account.
+	ModelList bool `json:"model_list"`
+	// EffortFlag: the CLI accepts --effort.
+	EffortFlag bool `json:"effort_flag"`
+	// EffortLevels the CLI documents for --effort.
+	EffortLevels []string `json:"effort_levels,omitempty"`
+	// EffortPerModel: supported levels differ per model, so an effort is
+	// sent automatically only when the model's own levels are known.
+	EffortPerModel bool `json:"effort_per_model"`
+	// Scope is where a model choice applies: "invocation" (headless runs
+	// take --model per call) for both supported CLIs.
+	Scope string `json:"scope"`
+}
+
+// CapsFor derives the selection capabilities of a provider from its
+// detected CLI capabilities.
+func CapsFor(providerName string, pc provider.Capabilities) Caps {
+	c := Caps{ModelFlag: pc.Has("--model"), EffortFlag: pc.Has("--effort"), EffortLevels: pc.EffortLevels, Scope: "invocation"}
+	if providerName == "antigravity" {
+		c.ModelList = pc.ModelsCommand
+		c.EffortPerModel = true
+	}
+	return c
+}
+
+// Input to Route.
+type Input struct {
+	Provider string
+	// Mode is the active routing mode (config.RouteManual, ...).
+	Mode  string
+	Class Classification
+	// Override is an explicit per-run/interactive model choice; it always
+	// wins over automatic selection.
+	Override string
+	// Pinned is the configured model (account or provider config), used in
+	// manual model modes and for ambiguous tasks.
+	Pinned string
+	// EffortOverride is an explicit effort choice; it always wins.
+	EffortOverride string
+	// DefaultEffort is used for ambiguous tasks in automatic effort mode.
+	DefaultEffort string
+	// SessionModel is the model a resumed conversation used.
+	SessionModel string
+	Resumed      bool
+	Caps         Caps
+	Catalog      *Catalog
+	// TierPins are the configured [router.models.<provider>] pins.
+	TierPins map[string]string
+	// QuotaLevel returns the quota level of the pool containing a model
+	// ("" when unknown). nil disables quota-aware selection.
+	QuotaLevel   func(model string) string
+	ModelAuto    bool
+	EffortAuto   bool
+	ModelEnabled bool
+}
+
+// Decision is the routing outcome shown to the user.
+type Decision struct {
+	Provider string         `json:"provider"`
+	Mode     string         `json:"mode"`
+	Class    Classification `json:"classification"`
+	// Model is the model passed with --model ("" = the CLI's default).
+	Model       string `json:"model"`
+	ModelSource string `json:"model_source"` // override | session | auto | pinned | default
+	// Effort is the level passed with --effort ("" = none sent).
+	Effort       string   `json:"effort"`
+	EffortSource string   `json:"effort_source"` // override | auto | default | none
+	Notes        []string `json:"notes,omitempty"`
+	Reason       string   `json:"reason"`
+}
+
+// ErrNoModelAvailable is returned when every candidate model is unavailable.
+var ErrNoModelAvailable = errors.New("no available model")
+
+var tierFallback = map[string][]string{
+	config.TierReasoning: {config.TierReasoning, config.TierBalanced, config.TierFast},
+	config.TierBalanced:  {config.TierBalanced, config.TierReasoning, config.TierFast},
+	config.TierFast:      {config.TierFast, config.TierBalanced, config.TierReasoning},
+}
+
+// Route chooses the model and effort of one invocation.
+func Route(in Input) (Decision, error) {
+	d := Decision{Provider: in.Provider, Mode: in.Mode, Class: in.Class}
+	exhausted := func(m string) bool { return in.QuotaLevel != nil && m != "" && in.QuotaLevel(m) == QuotaExhausted }
+	catKnown := in.Catalog != nil && len(in.Catalog.Models) > 0
+
+	// ---- model ----
+	switch {
+	case in.Override != "":
+		d.Model, d.ModelSource = in.Override, "override"
+		if catKnown && !in.Catalog.Has(in.Override) {
+			return d, fmt.Errorf("%w: model %q is not in the list the %s CLI reports for this account (%s)", ErrNoModelAvailable, in.Override, in.Provider, modelIDs(in.Catalog))
+		}
+		if exhausted(in.Override) {
+			d.Notes = append(d.Notes, fmt.Sprintf("the reported quota for %s is exhausted; using it because you selected it", in.Override))
+		}
+	case in.Resumed && in.SessionModel != "":
+		// A continuing conversation keeps its model: no silent switch.
+		d.Model, d.ModelSource = in.SessionModel, "session"
+		if catKnown && !in.Catalog.Has(in.SessionModel) {
+			return d, fmt.Errorf("%w: this conversation used %q, which the %s CLI no longer lists for this account; start a new conversation or choose a model", ErrNoModelAvailable, in.SessionModel, in.Provider)
+		}
+		if exhausted(in.SessionModel) {
+			return d, fmt.Errorf("%w: this conversation's model %q has exhausted its reported quota; ROrchestrator does not switch models inside a conversation — choose another model or start a new conversation", ErrNoModelAvailable, in.SessionModel)
+		}
+	case !in.ModelAuto || !in.ModelEnabled:
+		d.Model, d.ModelSource = in.Pinned, "pinned"
+		if d.Model == "" {
+			d.ModelSource = "default"
+		}
+	case in.Class.Ambiguous:
+		d.Model, d.ModelSource = in.Pinned, "default"
+		d.Notes = append(d.Notes, "ambiguous request: using the default model")
+	default:
+		m, note, err := pickModel(in, exhausted)
+		if err != nil {
+			return d, err
+		}
+		d.Model, d.ModelSource = m, "auto"
+		if m == "" {
+			d.ModelSource = "default"
+		}
+		if note != "" {
+			d.Notes = append(d.Notes, note)
+		}
+	}
+	if d.Model != "" && !in.Caps.ModelFlag {
+		d.Notes = append(d.Notes, "the CLI does not accept --model; its default model is used")
+		d.Model, d.ModelSource = "", "default"
+	}
+
+	// ---- effort ----
+	var want string
+	switch {
+	case in.EffortOverride != "":
+		want, d.EffortSource = in.EffortOverride, "override"
+	case in.EffortAuto && in.Class.Ambiguous:
+		want, d.EffortSource = in.DefaultEffort, "default"
+	case in.EffortAuto:
+		want, d.EffortSource = in.Class.RecommendedEffort, "auto"
+	default:
+		d.EffortSource = "none"
+	}
+	if want != "" {
+		eff, note := resolveEffort(in, d.Model, want, d.EffortSource == "override")
+		d.Effort = eff
+		if note != "" {
+			d.Notes = append(d.Notes, note)
+		}
+		if eff == "" {
+			d.EffortSource = "none"
+		}
+	}
+	d.Reason = in.Class.Reason
+	return d, nil
+}
+
+// pickModel selects a model for the recommended tier: the configured tier
+// pin, else the first listed model of that tier, falling back across tiers
+// only to models the account lists and whose quota is not exhausted.
+func pickModel(in Input, exhausted func(string) bool) (string, string, error) {
+	tier := in.Class.RecommendedModelTier
+	if tier == "" {
+		tier = config.TierBalanced
+	}
+	catKnown := in.Catalog != nil && len(in.Catalog.Models) > 0
+	if !catKnown {
+		// No model list: only a configured pin may be chosen.
+		if pin := in.TierPins[tier]; pin != "" {
+			return pin, "", nil
+		}
+		if in.Caps.ModelList {
+			return in.Pinned, "model list unavailable: using the default model", nil
+		}
+		return in.Pinned, "", nil
+	}
+	var skipped []string
+	for _, t := range tierFallback[tier] {
+		var cands []string
+		if pin := in.TierPins[t]; pin != "" && in.Catalog.Has(pin) {
+			cands = append(cands, pin)
+		}
+		for _, m := range in.Catalog.Models {
+			if m.Tier == t {
+				cands = append(cands, m.ID)
+			}
+		}
+		for _, c := range cands {
+			if exhausted(c) {
+				skipped = append(skipped, c)
+				continue
+			}
+			note := ""
+			if len(skipped) > 0 {
+				note = fmt.Sprintf("skipped %s (reported quota exhausted)", strings.Join(dedupe(skipped), ", "))
+			}
+			if t != tier {
+				if note != "" {
+					note += "; "
+				}
+				note += fmt.Sprintf("no available %s model, using a %s model", tier, t)
+			}
+			return c, note, nil
+		}
+	}
+	if len(skipped) > 0 {
+		return "", "", fmt.Errorf("%w: every model this account lists has exhausted its reported quota (%s); wait for the reset shown by `RO quota`", ErrNoModelAvailable, strings.Join(dedupe(skipped), ", "))
+	}
+	return in.Pinned, "", nil
+}
+
+// resolveEffort validates an effort level against what the CLI and model
+// support, lowering it to the nearest supported level. It returns "" when
+// no supported level can be sent.
+func resolveEffort(in Input, model, want string, explicit bool) (string, string) {
+	if !in.Caps.EffortFlag {
+		if explicit {
+			return "", fmt.Sprintf("the %s CLI does not support --effort; effort %s not sent", in.Provider, want)
+		}
+		return "", ""
+	}
+	levels := in.Caps.EffortLevels
+	modelKnown := false
+	if m := in.Catalog.Find(model); m != nil && len(m.Efforts) > 0 {
+		levels, modelKnown = m.Efforts, true
+	}
+	if in.Caps.EffortPerModel && !modelKnown && !explicit {
+		return "", "the selected model's effort levels are not reported; no effort sent"
+	}
+	if len(levels) == 0 {
+		if explicit {
+			return want, ""
+		}
+		return "", "the CLI does not list its effort levels; no effort sent"
+	}
+	if contains(levels, want) {
+		return want, ""
+	}
+	got := nearestLower(levels, want)
+	if got == "" {
+		return "", fmt.Sprintf("effort %s is not supported (supported: %s); no effort sent", want, strings.Join(levels, ", "))
+	}
+	return got, fmt.Sprintf("effort %s is not supported here; using %s", want, got)
+}
+
+func nearestLower(levels []string, want string) string {
+	idx := func(s string) int {
+		for i, k := range provider.KnownEffortLevels {
+			if k == s {
+				return i
+			}
+		}
+		return -1
+	}
+	w := idx(want)
+	best, bestIdx := "", -1
+	for _, l := range levels {
+		if i := idx(l); i >= 0 && i <= w && i > bestIdx {
+			best, bestIdx = l, i
+		}
+	}
+	if best != "" {
+		return best
+	}
+	// Nothing lower: use the lowest supported level above.
+	bestIdx = len(provider.KnownEffortLevels)
+	for _, l := range levels {
+		if i := idx(l); i >= 0 && i < bestIdx {
+			best, bestIdx = l, i
+		}
+	}
+	return best
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func dedupe(s []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range s {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func modelIDs(c *Catalog) string {
+	var ids []string
+	for _, m := range c.Models {
+		ids = append(ids, m.ID)
+	}
+	return strings.Join(ids, ", ")
+}
+
+// Summary renders the [RO ROUTER] block.
+func (d Decision) Summary() []string {
+	model := d.Model
+	if model == "" {
+		model = "CLI default"
+	}
+	effort := d.Effort
+	if effort == "" {
+		effort = "not set"
+	}
+	lines := []string{
+		"Task       : " + CategoryLabel(d.Class.TaskCategory),
+		"Complexity : " + titleCase(d.Class.Complexity),
+		"Model      : " + model + " (" + d.ModelSource + ")",
+		"Effort     : " + titleCase(effort) + " (" + d.EffortSource + ")",
+		"Routing    : " + strings.ToUpper(d.Mode),
+	}
+	if d.Reason != "" {
+		lines = append(lines, "Reason     : "+d.Reason)
+	}
+	for _, n := range d.Notes {
+		lines = append(lines, "Note       : "+n)
+	}
+	return lines
+}
+
+func titleCase(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}

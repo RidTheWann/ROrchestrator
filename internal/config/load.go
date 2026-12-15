@@ -142,6 +142,11 @@ func Load(projectRoot string) (*Loaded, error) {
 			if _, err := toml.NewDecoder(bytes.NewReader(b)).Decode(&raw); err != nil {
 				return nil, fmt.Errorf("project config %s: %w", pp, err)
 			}
+			// Account settings are user-level only: a repository can never
+			// select, register or reconfigure accounts, trusted or not.
+			if deleteKey(raw, "accounts") {
+				l.Warnings = append(l.Warnings, fmt.Sprintf("ignored [accounts] from project config %s: account settings are only read from your user config", pp))
+			}
 			if !trusted {
 				for _, k := range restrictedKeys {
 					if deleteKey(raw, k) {
@@ -154,11 +159,16 @@ func Load(projectRoot string) (*Loaded, error) {
 				return nil, err
 			}
 			before := captureRestricted(cfg)
+			accountsBefore := cfg.Accounts
 			if err := decodeOnto(buf.Bytes(), cfg); err != nil {
 				return nil, fmt.Errorf("project config %s: %w", pp, err)
 			}
 			// Defense in depth: whatever spelling reached the decoder, an
 			// untrusted project config cannot change a restricted value.
+			if !reflect.DeepEqual(accountsBefore, cfg.Accounts) {
+				cfg.Accounts = accountsBefore
+				l.Warnings = append(l.Warnings, fmt.Sprintf("ignored account settings from project config %s", pp))
+			}
 			if !trusted && !reflect.DeepEqual(before, captureRestricted(cfg)) {
 				before.restore(cfg)
 				l.Warnings = append(l.Warnings, fmt.Sprintf("ignored restricted settings from untrusted project config (run `rorch config trust` after reviewing %s)", pp))
@@ -228,6 +238,12 @@ func mergeProviders(cfg *Config, prev map[string]Provider, md toml.MetaData) {
 		}
 		if defined(name, "extra_args") {
 			merged.ExtraArgs = p.ExtraArgs
+		}
+		if defined(name, "model_discovery") {
+			merged.ModelDiscovery = p.ModelDiscovery
+		}
+		if defined(name, "quota_aware_routing") {
+			merged.QuotaAwareRouting = p.QuotaAwareRouting
 		}
 		*p = merged
 	}

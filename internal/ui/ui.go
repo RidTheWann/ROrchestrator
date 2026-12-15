@@ -23,11 +23,13 @@ type Printer struct {
 	Verbose bool
 	// midLine tracks whether streamed agent text left the cursor mid-line.
 	midLine bool
+	// ascii selects the ASCII glyph set.
+	ascii bool
 }
 
 // New creates a printer. mode is auto|always|never.
 func New(w io.Writer, mode string) *Printer {
-	return &Printer{w: w, color: colorEnabled(w, mode)}
+	return &Printer{w: w, color: colorEnabled(w, mode), ascii: !UnicodeSupported()}
 }
 
 func colorEnabled(w io.Writer, mode string) bool {
@@ -81,9 +83,9 @@ func (p *Printer) Cyan(s string) string   { return p.style(cyan, s) }
 // Badge renders a status word coloured by meaning.
 func (p *Printer) Badge(s string) string {
 	switch strings.ToUpper(s) {
-	case "CONNECTED", "ENABLED", "OK", "PASSED", "READY", "AUTHENTICATED", "SUCCESS", "DONE", "YES":
+	case "CONNECTED", "ENABLED", "OK", "PASSED", "READY", "AUTHENTICATED", "SUCCESS", "DONE", "YES", "ACTIVE":
 		return p.Green(s)
-	case "MISSING", "FAILED", "ERROR", "NOT INSTALLED", "UNAUTHENTICATED", "NO":
+	case "MISSING", "FAILED", "ERROR", "NOT INSTALLED", "UNAUTHENTICATED", "NO", "EXPIRED", "UNAVAILABLE", "DISABLED", "REJECTED":
 		return p.Red(s)
 	default:
 		return p.Yellow(s)
@@ -240,4 +242,15 @@ func Num(n int64) string {
 		return "-" + b.String()
 	}
 	return b.String()
+}
+
+// ASCII reports whether the printer uses the ASCII glyph set.
+func (p *Printer) ASCII() bool { return p.ascii }
+
+// Raw writes s as is (no indentation or line tracking changes beyond s).
+func (p *Printer) Raw(s string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.endLine()
+	fmt.Fprint(p.w, s)
 }

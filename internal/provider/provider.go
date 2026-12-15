@@ -10,6 +10,8 @@ package provider
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -28,7 +30,39 @@ const (
 	AuthOK      AuthState = "authenticated"
 	AuthMissing AuthState = "unauthenticated"
 	AuthUnknown AuthState = "unknown"
+	// AuthChecking is a transient display state while a status probe runs.
+	AuthChecking AuthState = "checking"
+	// AuthExpired means the native CLI reported a stored login whose
+	// expected end date has passed.
+	AuthExpired AuthState = "expired"
+	// AuthUnavailable means the CLI is missing or its status command could
+	// not be run for this account.
+	AuthUnavailable AuthState = "unavailable"
+	// AuthNotIsolated means the account has no authentication context of
+	// its own: the native CLI offers no supported way to keep it apart from
+	// another login, so its state cannot be verified independently.
+	AuthNotIsolated AuthState = "not_isolated"
+	// AuthNotInstalled means the provider's CLI executable was not found.
+	AuthNotInstalled AuthState = "not_installed"
 )
+
+// Label returns the upper-case display label of an auth state
+// (AUTHENTICATED, NOT ISOLATED, ...).
+func (s AuthState) Label() string {
+	if s == "" {
+		return "UNKNOWN"
+	}
+	return strings.ToUpper(strings.ReplaceAll(string(s), "_", " "))
+}
+
+// Blocking reports whether the state rules out invoking the account.
+func (s AuthState) Blocking() bool {
+	switch s {
+	case AuthMissing, AuthExpired, AuthUnavailable, AuthNotIsolated, AuthNotInstalled:
+		return true
+	}
+	return false
+}
 
 // AuthStatus summarizes authentication without ever containing credentials,
 // account identifiers or e-mail addresses.
@@ -55,6 +89,50 @@ type Capabilities struct {
 	StreamJSONInput bool            `json:"stream_json_input"`
 	Resume          bool            `json:"resume"`
 	PermissionModes []string        `json:"permission_modes,omitempty"`
+	// EffortLevels are the reasoning-effort values the CLI's help lists for
+	// --effort (empty when the flag or its values were not detected).
+	EffortLevels []string `json:"effort_levels,omitempty"`
+	// ModelsCommand is true when the CLI lists a command that prints the
+	// models available to the signed-in account (`agy models`).
+	ModelsCommand bool `json:"models_command,omitempty"`
+}
+
+// KnownEffortLevels is the ordered set of reasoning-effort values ROrchestrator
+// recognizes, from least to most reasoning.
+var KnownEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
+
+var effortWordRe = regexp.MustCompile(`[A-Za-z]+`)
+
+// ParseEffortLevels extracts the effort values listed next to --effort in
+// help text. Only values in KnownEffortLevels are accepted, in canonical
+// order; nothing is returned when none is listed.
+func ParseEffortLevels(help string) []string {
+	lines := strings.Split(help, "\n")
+	for i, l := range lines {
+		if !strings.Contains(l, "--effort") {
+			continue
+		}
+		text := l
+		for j := i + 1; j < len(lines) && j <= i+2; j++ {
+			t := strings.TrimSpace(lines[j])
+			if strings.HasPrefix(t, "-") {
+				break
+			}
+			text += " " + t
+		}
+		seen := map[string]bool{}
+		for _, w := range effortWordRe.FindAllString(text, -1) {
+			seen[strings.ToLower(w)] = true
+		}
+		var out []string
+		for _, k := range KnownEffortLevels {
+			if seen[k] {
+				out = append(out, k)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // Has reports whether a flag was detected.
@@ -72,10 +150,12 @@ func (c Capabilities) HasMode(m string) bool {
 
 // TaskRequest is a single provider invocation.
 type TaskRequest struct {
-	Prompt     string
-	WorkDir    string
-	SessionID  string // provider session/conversation to resume; empty for new
-	Model      string
+	Prompt    string
+	WorkDir   string
+	SessionID string // provider session/conversation to resume; empty for new
+	Model     string
+	// Effort is the reasoning-effort level (--effort); empty sends none.
+	Effort     string
 	Permission string // PermReadOnly | PermEdit | PermFull
 	Timeout    time.Duration
 	KillGrace  time.Duration
@@ -98,19 +178,36 @@ const (
 	EventWarning    EventType = "warning"
 	EventResult     EventType = "result"
 	EventError      EventType = "error"
+	// EventRateLimit carries plan rate-limit information that the native
+	// CLI itself reported in its machine-readable output.
+	EventRateLimit EventType = "rate_limit"
 )
+
+// RateLimitInfo is plan rate-limit state exactly as a native CLI reported
+// it. Optional values are nil when the CLI did not report them; they are
+// never filled in by estimation.
+type RateLimitInfo struct {
+	// Status is the CLI's own verdict: allowed | allowed_warning | rejected.
+	Status string `json:"status"`
+	// Window names the limit (five_hour, seven_day, seven_day_opus, ...).
+	Window string `json:"window,omitempty"`
+	// UsedPct is the share of the window used, 0-100, when reported.
+	UsedPct *float64   `json:"used_pct,omitempty"`
+	ResetAt *time.Time `json:"reset_at,omitempty"`
+}
 
 // Event is a provider-neutral streaming event.
 type Event struct {
-	Type      EventType `json:"type"`
-	SessionID string    `json:"session_id,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Text      string    `json:"text,omitempty"`
-	Tool      string    `json:"tool,omitempty"`
-	Detail    string    `json:"detail,omitempty"`
-	IsError   bool      `json:"is_error,omitempty"`
-	Result    *Result   `json:"result,omitempty"`
-	Err       error     `json:"-"`
+	Type      EventType      `json:"type"`
+	SessionID string         `json:"session_id,omitempty"`
+	Model     string         `json:"model,omitempty"`
+	Text      string         `json:"text,omitempty"`
+	Tool      string         `json:"tool,omitempty"`
+	Detail    string         `json:"detail,omitempty"`
+	IsError   bool           `json:"is_error,omitempty"`
+	Result    *Result        `json:"result,omitempty"`
+	RateLimit *RateLimitInfo `json:"rate_limit,omitempty"`
+	Err       error          `json:"-"`
 }
 
 // Usage holds provider-reported token metrics. Reported is false when the
@@ -179,6 +276,14 @@ type Provider interface {
 	Execute(ctx context.Context, req TaskRequest) (<-chan Event, error)
 }
 
+// EnvBinder is implemented by adapters that can run under a specific
+// account's authentication context. WithEnv returns a copy of the adapter
+// whose subprocesses receive exactly env (never the parent's environment
+// mutated in place).
+type EnvBinder interface {
+	WithEnv(env []string) Provider
+}
+
 // Error categories used to choose exit codes and user guidance.
 var (
 	ErrNotInstalled = errors.New("provider CLI not installed")
@@ -186,6 +291,9 @@ var (
 	ErrUnavailable  = errors.New("provider service unavailable")
 	ErrUnsupported  = errors.New("feature not supported by installed provider CLI")
 	ErrExecution    = errors.New("provider execution failed")
+	// ErrNotIsolated is returned when an account cannot be used because the
+	// native CLI has no supported way to authenticate it independently.
+	ErrNotIsolated = errors.New("account has no independent authentication context")
 )
 
 // Resume is a convenience wrapper that resumes a provider session.

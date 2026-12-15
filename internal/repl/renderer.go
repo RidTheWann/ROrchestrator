@@ -23,6 +23,7 @@ type StartupInfo struct {
 	ProjectRoot  string
 	ProviderMode string
 	SessionLabel string
+	Routing      string
 }
 
 // Renderer formats the interactive startup banner, stage indicators, streaming
@@ -141,6 +142,9 @@ func (r *Renderer) StartupScreen(info StartupInfo) {
 	r.out.Println(kv("Project", shortenHome(info.ProjectRoot)))
 	r.out.Println(kv("Provider", strings.ToUpper(info.ProviderMode)))
 	r.out.Println(kv("Session", sessionLabel))
+	if info.Routing != "" {
+		r.out.Println(kv("Routing", info.Routing+" (model & effort)"))
+	}
 	r.out.Println(rule)
 	r.out.Println(r.out.Dim("Type a coding task, or /help for commands. Ctrl+D or /exit to quit."))
 	r.out.Println()
@@ -201,17 +205,147 @@ func truncateText(s string, maxCols int) string {
 
 // TaskReporter implements orchestrator.Reporter for interactive runs, showing
 // concise bracketed stage indicators ([INDEX], [CACHE], [ROUTE], [CONTEXT],
-// [EXECUTE], [VERIFY]) and streaming provider output cleanly.
+// [EXECUTE], [VERIFY]), an "RO" response block with Markdown, code and diff
+// formatting, and (on a terminal) an activity indicator while the agent
+// works silently.
 type TaskReporter struct {
 	mu      sync.Mutex
 	out     *ui.Printer
 	verbose bool
 	quiet   bool
+
+	// Per provider (Arena runs two at once): Markdown state, partial line
+	// of streamed text, and whether its "RO" block header was printed.
+	md      map[string]*mdRenderer
+	pending map[string]*strings.Builder
+	header  map[string]bool
+
+	// activity indicator
+	spinning bool
+	drawn    bool
+	stop     chan struct{}
+	done     chan struct{}
+	lastOut  time.Time
+	start    time.Time
+	stage    string
 }
 
 // NewTaskReporter returns a reporter for one interactive task run.
 func NewTaskReporter(out *ui.Printer, quiet, verbose bool) *TaskReporter {
-	return &TaskReporter{out: out, quiet: quiet, verbose: verbose}
+	return &TaskReporter{out: out, quiet: quiet, verbose: verbose,
+		md: map[string]*mdRenderer{}, pending: map[string]*strings.Builder{}, header: map[string]bool{}}
+}
+
+// StartActivity shows an activity indicator (elapsed time and current stage)
+// whenever nothing has been printed for a moment. Only for terminals.
+func (t *TaskReporter) StartActivity() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.quiet || t.spinning {
+		return
+	}
+	t.spinning, t.start, t.lastOut = true, time.Now(), time.Now()
+	t.stop, t.done = make(chan struct{}), make(chan struct{})
+	go t.spin(t.stop, t.done)
+}
+
+// StopActivity removes the indicator and ends any partial response line.
+func (t *TaskReporter) StopActivity() {
+	t.mu.Lock()
+	if t.spinning {
+		t.spinning = false
+		close(t.stop)
+		done := t.done
+		t.mu.Unlock()
+		<-done
+		t.mu.Lock()
+	}
+	t.clearLocked()
+	t.flushLocked()
+	t.mu.Unlock()
+}
+
+func (t *TaskReporter) spin(stop, done chan struct{}) {
+	defer close(done)
+	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	if t.out.ASCII() {
+		frames = []string{"|", "/", "-", "\\"}
+	}
+	tick := time.NewTicker(120 * time.Millisecond)
+	defer tick.Stop()
+	i := 0
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+		}
+		t.mu.Lock()
+		if t.pendingLen() == 0 && time.Since(t.lastOut) > 700*time.Millisecond {
+			label := "Working"
+			if t.stage != "" {
+				label = t.stage
+			}
+			el := time.Since(t.start).Round(time.Second)
+			_, _ = io.WriteString(t.out.Writer(), "\r\x1b[2K"+t.out.Dim(fmt.Sprintf("%s %s · %s · Ctrl+C to cancel", frames[i%len(frames)], label, el)))
+			t.drawn = true
+			i++
+		}
+		t.mu.Unlock()
+	}
+}
+
+// clearLocked erases the indicator line before other output.
+func (t *TaskReporter) clearLocked() {
+	if t.drawn {
+		_, _ = io.WriteString(t.out.Writer(), "\r\x1b[2K")
+		t.drawn = false
+	}
+	t.lastOut = time.Now()
+}
+
+func (t *TaskReporter) pendingLen() int {
+	n := 0
+	for _, b := range t.pending {
+		n += b.Len()
+	}
+	return n
+}
+
+// flushLocked prints partial response lines.
+func (t *TaskReporter) flushLocked() {
+	for name, b := range t.pending {
+		if b.Len() > 0 {
+			t.out.Println(t.prefix(name) + t.mdFor(name).Line(b.String()))
+			b.Reset()
+		}
+	}
+}
+
+func (t *TaskReporter) mdFor(name string) *mdRenderer {
+	m := t.md[name]
+	if m == nil {
+		m = &mdRenderer{out: t.out}
+		t.md[name] = m
+	}
+	return m
+}
+
+// prefix indents response lines; with several providers streaming at once
+// each line names its provider.
+func (t *TaskReporter) prefix(name string) string {
+	if len(t.header) > 1 {
+		return "  " + t.out.Dim(name+" ")
+	}
+	return "  "
+}
+
+// Flush ends any partial response line.
+func (t *TaskReporter) Flush() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.clearLocked()
+	t.flushLocked()
 }
 
 // Stage implements orchestrator.Reporter.
@@ -221,7 +355,15 @@ func (t *TaskReporter) Stage(name, detail string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.clearLocked()
+	t.flushLocked()
+	if name != "" {
+		t.stage = strings.ToUpper(name[:1]) + strings.ToLower(name[1:])
+	}
 	tag := "[" + strings.ToUpper(name) + "]"
+	if strings.EqualFold(name, "router") {
+		tag = "[RO ROUTER]"
+	}
 	t.out.Println(t.out.Cyan(tag) + " " + detail)
 }
 
@@ -232,7 +374,10 @@ func (t *TaskReporter) Info(msg string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.verbose || strings.HasPrefix(msg, "resuming session") || strings.HasPrefix(msg, "passed") || strings.HasPrefix(msg, "failed") || strings.HasPrefix(msg, "skipped") {
+	if t.verbose || strings.HasPrefix(msg, "resuming session") || strings.HasPrefix(msg, "passed") || strings.HasPrefix(msg, "failed") ||
+		strings.HasPrefix(msg, "skipped") || strings.HasPrefix(msg, "router: ") {
+		t.clearLocked()
+		t.flushLocked()
 		t.out.Println("  " + t.out.Dim(msg))
 	}
 }
@@ -241,12 +386,47 @@ func (t *TaskReporter) Info(msg string) {
 func (t *TaskReporter) Warn(msg string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.clearLocked()
+	t.flushLocked()
 	t.out.Warn(msg)
 }
 
 // AgentEvent implements orchestrator.Reporter.
 func (t *TaskReporter) AgentEvent(providerName string, ev provider.Event) {
-	t.out.AgentEvent(providerName, ev)
+	if t.quiet {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ev.Type != provider.EventText {
+		if ev.Type == provider.EventToolUse || ev.Type == provider.EventWarning || t.verbose {
+			t.clearLocked()
+			t.flushLocked()
+		}
+		t.out.AgentEvent(providerName, ev)
+		return
+	}
+	t.clearLocked()
+	if !t.header[providerName] {
+		t.header[providerName] = true
+		t.out.Println(t.out.Bold("RO") + t.out.Dim(" · "+providerName))
+	}
+	b := t.pending[providerName]
+	if b == nil {
+		b = &strings.Builder{}
+		t.pending[providerName] = b
+	}
+	b.WriteString(ev.Text)
+	for {
+		buf := b.String()
+		i := strings.IndexByte(buf, '\n')
+		if i < 0 {
+			break
+		}
+		t.out.Println(t.prefix(providerName) + t.mdFor(providerName).Line(strings.TrimRight(buf[:i], "\r")))
+		b.Reset()
+		b.WriteString(buf[i+1:])
+	}
 }
 
 // RunSummary prints a concise post-task summary before returning to the prompt.

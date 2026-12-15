@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/contextpack"
 	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
@@ -17,6 +18,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/index"
 	"github.com/RidTheWann/ROrchestrator/internal/memory"
 	"github.com/RidTheWann/ROrchestrator/internal/metrics"
+	"github.com/RidTheWann/ROrchestrator/internal/modelroute"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/quality"
 	"github.com/RidTheWann/ROrchestrator/internal/retrieval"
@@ -58,19 +60,36 @@ type RunOptions struct {
 	Permission  string
 	Isolate     bool
 	ConfirmFull bool
-	// ProviderSessions maps provider name -> ROrchestrator session ID for
-	// interactive continuity across turns (each provider keeps its own native
-	// session; incompatible sessions are never resumed across providers).
+	// Account pins the run to one registered account (--account). The
+	// account's provider becomes the routed provider.
+	Account string
+	// ProviderAccounts maps provider name -> account ID selected in
+	// interactive mode (/account use).
+	ProviderAccounts map[string]string
+	// ProviderSessions maps an execution identity
+	// (account.IdentityKey(provider, accountID); just the provider name for
+	// the native login) -> ROrchestrator session ID for interactive
+	// continuity across turns. A session is only resumed by the identity
+	// that created it: never across providers, never across accounts.
 	ProviderSessions map[string]string
 	// ModelOverrides maps provider name -> model name for interactive /model
-	// selection without mutating persisted configuration.
+	// selection without mutating persisted configuration. An override
+	// always wins over automatic model selection.
 	ModelOverrides map[string]string
+	// EffortOverride forces a reasoning-effort level (--effort, /effort).
+	EffortOverride string
+	// Routing overrides [router] mode for this run: manual | auto |
+	// model-auto | effort-auto.
+	Routing string
 }
 
 // Invocation records one provider call.
 type Invocation struct {
 	Provider  string               `json:"provider"`
+	AccountID string               `json:"account_id,omitempty"`
 	Role      string               `json:"role"`
+	Model     string               `json:"model,omitempty"`
+	Effort    string               `json:"effort,omitempty"`
 	SessionID string               `json:"session_id,omitempty"`
 	Resumed   bool                 `json:"resumed"`
 	Status    string               `json:"status"`
@@ -106,6 +125,9 @@ type RunReport struct {
 	Task             string               `json:"task"`
 	Decision         router.Decision      `json:"decision"`
 	FailoverFrom     string               `json:"failover_from,omitempty"`
+	Account          string               `json:"account,omitempty"`
+	AccountReason    string               `json:"account_reason,omitempty"`
+	Route            *modelroute.Decision `json:"route,omitempty"`
 	Session          string               `json:"session,omitempty"`
 	ProviderSession  string               `json:"provider_session,omitempty"`
 	Invocations      []Invocation         `json:"invocations"`
@@ -179,8 +201,22 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		e.Out.Stage("Cache", fmt.Sprintf("reusing valid local artifacts (%d reused, %d cache hits)", st.Reused, st.CacheHits))
 	}
 
+	if opts.Account != "" {
+		if e.Accounts == nil {
+			return rep, fmt.Errorf("--account %s: accounts are disabled or unavailable", opts.Account)
+		}
+		a, err := e.Accounts.Get(opts.Account)
+		if err != nil {
+			return rep, err
+		}
+		if opts.Agent != "" && opts.Agent != a.Provider {
+			return rep, fmt.Errorf("account %s belongs to %s, but --agent %s was requested", a.ID, a.Provider, opts.Agent)
+		}
+		opts.Agent = a.Provider
+	}
+
 	e.Out.Stage("Providers", "detecting native CLIs")
-	statuses := e.DetectProviders(ctx, true)
+	statuses := e.DetectProvidersFor(ctx, true, opts)
 	var avail []router.Availability
 	for _, s := range statuses {
 		avail = append(avail, s.Availability())
@@ -217,11 +253,35 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		rep.warn(e, fmt.Sprintf("possible prompt injection in %s:%d (%q); content is fenced as untrusted data", f.Source, f.Line, f.Match))
 	}
 
-	sess, resumed, err := e.resolveSession(opts, decision.Primary)
+	sess, resumed, acct, err := e.resolveSession(opts, decision.Primary)
 	if err != nil {
 		return rep, err
 	}
 	rep.Session = sess.ID
+	rep.Account = accountID(acct)
+	if acct != nil {
+		if resumed {
+			rep.AccountReason = "session affinity"
+		} else if _, why, serr := e.SelectAccount(opts, decision.Primary); serr == nil {
+			rep.AccountReason = why
+		}
+		detail := acct.ID
+		if acct.PlanLabel != "" {
+			detail += " (" + acct.PlanLabel + ")"
+		}
+		if rep.AccountReason != "" {
+			detail += " — " + rep.AccountReason
+		}
+		e.Out.Stage("Account", detail)
+	}
+	route, err := e.routeModel(ctx, opts, decision, decision.Primary, statuses, sess, resumed, acct, sel.CandidateFiles)
+	if err != nil {
+		return rep, err
+	}
+	rep.Route = route
+	if !resumed && route.Model != "" {
+		sess.Model = route.Model
+	}
 
 	// A resumed session keeps working where it worked before: in its own
 	// isolated worktree when it had one, rather than a fresh one whose
@@ -307,7 +367,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	e.Out.Stage("Execute", fmt.Sprintf("%s (%s)", decision.Primary, decision.Role))
 	inv := e.invoke(ctx, rep, invokeArgs{provider: decision.Primary, role: decision.Role, permission: decision.Permission,
 		model: opts.ModelOverrides[decision.Primary], pack: pack, sel: sel, sess: sess, resumed: resumed,
-		workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 1})
+		workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 1, acct: acct, acctSet: true, route: route})
 	rep.ProviderSession = sess.ProviderSessionID
 	if inv.Result != nil {
 		rep.Result = inv.Result.Text
@@ -340,10 +400,25 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 					}
 					rep.Decision = decision
 
-					backupSess, backupResumed, serr := e.resolveSession(opts, backup)
+					backupSess, backupResumed, backupAcct, serr := e.resolveSession(opts, backup)
+					if serr != nil {
+						rep.warn(e, "failover to "+backup+" not possible: "+serr.Error())
+					}
+					var backupRoute *modelroute.Decision
 					if serr == nil {
-						sess, resumed = backupSess, backupResumed
+						backupRoute, serr = e.routeModel(ctx, opts, decision, backup, statuses, backupSess, backupResumed, backupAcct, sel.CandidateFiles)
+						if serr != nil {
+							rep.warn(e, "failover to "+backup+" not possible: "+serr.Error())
+						}
+					}
+					if serr == nil {
+						sess, resumed, acct = backupSess, backupResumed, backupAcct
+						rep.Route = backupRoute
+						if !resumed && backupRoute.Model != "" {
+							sess.Model = backupRoute.Model
+						}
 						rep.Session = sess.ID
+						rep.Account = accountID(acct)
 						backupPack := contextpack.Build(contextpack.Input{
 							Task: opts.Task, Role: decision.Role, Constraints: baseConstraints(decision.Role),
 							Selection: sel, ProjectSummary: e.projectSummary(idx), Conventions: conventions, Memory: dynMemory,
@@ -354,7 +429,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 						e.Out.Stage("Execute", fmt.Sprintf("%s (%s, failover)", backup, decision.Role))
 						inv = e.invoke(ctx, rep, invokeArgs{provider: backup, role: decision.Role, permission: decision.Permission,
 							model: opts.ModelOverrides[backup], pack: backupPack, sel: sel, sess: sess, resumed: resumed,
-							workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 2})
+							workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 2, acct: acct, acctSet: true, route: backupRoute})
 						rep.ProviderSession = sess.ProviderSessionID
 						if inv.Result != nil {
 							rep.Result = inv.Result.Text
@@ -370,6 +445,11 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 			rep.Status = StatusProviderError
 			if ctx.Err() != nil {
 				rep.Status = StatusCanceled
+			}
+			if isRetryableAvailabilityError(inv) {
+				if hint := e.rateLimitHint(decision.Primary, acct); hint != "" {
+					rep.warn(e, hint)
+				}
 			}
 			return rep, fmt.Errorf("%s: %w", decision.Primary, inv.Err())
 		}
@@ -514,40 +594,68 @@ func (e *Engine) remember(task string, rep *RunReport) {
 	_ = m.Save()
 }
 
-// resolveSession picks the session for this run: explicit --session,
-// interactive per-provider session map, --continue (latest compatible),
-// optional auto reuse, or a new session.
-func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.Session, bool, error) {
+// resolveSession picks the session and account for this run: explicit
+// --session (its own account), the interactive per-identity session map,
+// --continue (latest compatible session of the same account), optional
+// auto reuse, or a new session for the selected account. A session is never
+// resumed by an account other than the one that created it.
+func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.Session, bool, *account.Account, error) {
 	st := session.Open(e.Root)
 	fp := session.Fingerprint(e.Root, e.Remote)
-	wantModel := e.Cfg.ProviderConfig(providerName).Model
-	if ov := opts.ModelOverrides[providerName]; ov != "" {
-		wantModel = ov
+	cfgModel := e.Cfg.ProviderConfig(providerName).Model
+	wantModelFor := func(a *account.Account) string {
+		if ov := opts.ModelOverrides[providerName]; ov != "" {
+			return ov
+		}
+		if e.modelAutoFor(opts, providerName) {
+			// The model is chosen per task: any model's conversation of
+			// this identity may continue (it then keeps its model).
+			return ""
+		}
+		if a != nil && a.Model != "" {
+			return a.Model
+		}
+		return cfgModel
 	}
 	if opts.SessionID != "" {
 		s, err := st.Get(opts.SessionID)
 		if err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
 		w, err := session.CheckCompatible(s, fp, e.Branch)
 		if err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
 		if w != "" {
 			e.Out.Warn(w)
 		}
-		if aw := session.CheckAffinity(s, wantModel); aw != "" {
+		if s.Provider != providerName {
+			return nil, false, nil, fmt.Errorf("session %s belongs to provider %s, but this run routes to %s (use --agent %s)", s.ID, s.Provider, providerName, s.Provider)
+		}
+		acct, err := e.accountForSession(s)
+		if err != nil {
+			return nil, false, nil, err
+		}
+		if opts.Account != "" && !account.SessionBelongs(s.AccountID, mustAccount(e, opts.Account)) {
+			return nil, false, nil, session.CheckAccount(s, matcher(mustAccount(e, opts.Account)), "account "+opts.Account)
+		}
+		if aw := session.CheckAffinity(s, wantModelFor(acct)); aw != "" {
 			e.Out.Warn(aw)
 		}
-		if s.Provider != providerName {
-			return nil, false, fmt.Errorf("session %s belongs to provider %s, but this run routes to %s (use --agent %s)", s.ID, s.Provider, providerName, s.Provider)
-		}
-		return s, true, nil
+		return s, true, acct, nil
 	}
+	acct, reason, err := e.SelectAccount(opts, providerName)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	if acct != nil && reason != "" && reason != "default account" && reason != "selected explicitly" && reason != "interactive selection" {
+		e.Out.Info(fmt.Sprintf("using account %s (%s)", acct.ID, reason))
+	}
+	wantModel := wantModelFor(acct)
 	if !opts.NewSession && opts.ProviderSessions != nil {
-		if sid := opts.ProviderSessions[providerName]; sid != "" {
+		if sid := opts.ProviderSessions[account.IdentityKey(providerName, accountID(acct))]; sid != "" {
 			s, err := st.Get(sid)
-			if err == nil && s.Provider == providerName {
+			if err == nil && s.Provider == providerName && session.CheckAccount(s, matcher(acct), accountLabel(acct, providerName)) == nil {
 				if w, cerr := session.CheckCompatible(s, fp, e.Branch); cerr == nil {
 					if w != "" {
 						e.Out.Warn(w)
@@ -555,32 +663,44 @@ func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.
 					if aw := session.CheckAffinity(s, wantModel); aw != "" {
 						e.Out.Warn(aw)
 					} else {
-						e.Out.Info(fmt.Sprintf("resuming session %s (%s %s)", s.ID, providerName, provider.Truncate(s.ProviderSessionID, 13)))
-						return s, true, nil
+						e.Out.Info(fmt.Sprintf("resuming session %s (%s %s)", s.ID, account.IdentityKey(providerName, accountID(acct)), provider.Truncate(s.ProviderSessionID, 13)))
+						return s, true, acct, nil
 					}
 				}
 			}
 		}
 	}
 	if opts.Continue || (e.Cfg.Session.AutoReuse && !opts.NewSession) {
-		s, err := st.FindReusableForModel(providerName, wantModel, fp, e.Branch, e.Cfg.Session.ReuseWindow.Duration)
+		s, err := st.FindReusableForAccount(providerName, wantModel, fp, e.Branch, e.Cfg.Session.ReuseWindow.Duration, matcher(acct))
 		if err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
 		if s != nil {
 			if aw := session.CheckAffinity(s, wantModel); aw != "" {
 				e.Out.Warn(aw)
 			}
-			e.Out.Info(fmt.Sprintf("resuming session %s (%s %s)", s.ID, providerName, provider.Truncate(s.ProviderSessionID, 13)))
-			return s, true, nil
+			e.Out.Info(fmt.Sprintf("resuming session %s (%s %s)", s.ID, account.IdentityKey(providerName, accountID(acct)), provider.Truncate(s.ProviderSessionID, 13)))
+			return s, true, acct, nil
 		}
 		if opts.Continue {
-			e.Out.Warn("no compatible recent session to continue; starting a new one")
+			e.Out.Warn("no compatible recent session to continue for " + accountLabel(acct, providerName) + "; starting a new one")
 		}
 	}
 	s := session.New(providerName, e.Root, fp, e.Branch, e.Root)
 	s.Model = wantModel
-	return s, false, nil
+	s.AccountID = accountID(acct)
+	return s, false, acct, nil
+}
+
+func mustAccount(e *Engine, id string) *account.Account {
+	if e.Accounts == nil {
+		return &account.Account{ID: id}
+	}
+	a, err := e.Accounts.Get(id)
+	if err != nil {
+		return &account.Account{ID: id}
+	}
+	return a
 }
 
 func (e *Engine) isolate(ctx context.Context, runID string) (string, string, *gitx.Git, error) {
@@ -621,25 +741,64 @@ type invokeArgs struct {
 	timeout    time.Duration
 	step       int
 	filtered   int
+	// acct is the account to run under when acctSet; otherwise it is
+	// derived from the session (or the provider's selected account for a
+	// fresh session).
+	acct    *account.Account
+	acctSet bool
+	// route is the model/effort decision of this call (nil: the configured
+	// model and no effort, as for review and plan calls).
+	route *modelroute.Decision
 }
 
 // invoke runs one provider call, streams events, and persists session,
 // metrics and logs.
 func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invocation {
 	inv := Invocation{Provider: a.provider, Role: a.role, Resumed: a.resumed, Pack: a.pack.Metrics}
-	p, ok := e.Providers[a.provider]
-	if !ok {
-		inv.Status, inv.Error = "error", "unknown provider "+a.provider
+	if !a.acctSet {
+		var err error
+		if a.sess != nil && (a.sess.AccountID != "" || a.resumed) {
+			a.acct, err = e.accountForSession(a.sess)
+		} else {
+			a.acct, _, err = e.SelectAccount(RunOptions{}, a.provider)
+		}
+		if err != nil {
+			inv.Status, inv.Error, inv.err = "error", security.Redact(err.Error()), err
+			rep.Invocations = append(rep.Invocations, inv)
+			return inv
+		}
+	}
+	inv.AccountID = accountID(a.acct)
+	if a.sess != nil && a.sess.AccountID == "" && a.acct != nil && !a.resumed {
+		a.sess.AccountID = a.acct.ID
+	}
+	if a.sess != nil && a.resumed && !account.SessionBelongs(a.sess.AccountID, a.acct) {
+		err := session.CheckAccount(a.sess, matcher(a.acct), accountLabel(a.acct, a.provider))
+		inv.Status, inv.Error, inv.err = "error", err.Error(), err
+		rep.Invocations = append(rep.Invocations, inv)
+		return inv
+	}
+	p, err := e.providerFor(a.provider, a.acct)
+	if err != nil {
+		inv.Status, inv.Error, inv.err = "error", security.Redact(err.Error()), err
 		rep.Invocations = append(rep.Invocations, inv)
 		return inv
 	}
 	pc := e.Cfg.ProviderConfig(a.provider)
 	model := pc.Model
+	if a.acct != nil && a.acct.Model != "" {
+		model = a.acct.Model
+	}
 	if a.model != "" {
 		model = a.model
 	}
+	effort := ""
+	if a.route != nil {
+		model, effort = a.route.Model, a.route.Effort
+	}
+	inv.Model, inv.Effort = model, effort
 	req := provider.TaskRequest{
-		Prompt: a.pack.Prompt, WorkDir: a.workDir, Model: model, Permission: a.permission,
+		Prompt: a.pack.Prompt, WorkDir: a.workDir, Model: model, Effort: effort, Permission: a.permission,
 		Timeout: a.timeout, KillGrace: e.Cfg.Execution.KillGrace.Duration, ExtraArgs: pc.ExtraArgs,
 		AllowedTools: e.Cfg.Permissions.ClaudeAllowedTools, DisallowedTools: e.Cfg.Permissions.ClaudeDisallowedTools,
 	}
@@ -657,6 +816,11 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		res, err = provider.Collect(ch, func(ev provider.Event) {
 			if ev.Type == provider.EventInit && ev.Model != "" && observedModel == "" {
 				observedModel = ev.Model
+			}
+			if ev.Type == provider.EventRateLimit && ev.RateLimit != nil && e.Quota != nil {
+				if qerr := e.Quota.RecordRateLimit(a.provider, accountID(a.acct), *ev.RateLimit); qerr != nil {
+					e.Out.Warn("could not record quota: " + qerr.Error())
+				}
 			}
 			e.Out.AgentEvent(a.provider, ev)
 		})
@@ -723,6 +887,9 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		if observedModel != "" && a.sess.Model == "" {
 			a.sess.Model = observedModel
 		}
+		if effort != "" {
+			a.sess.Effort = effort
+		}
 		if a.sess.State.Task == "" {
 			a.sess.State.Task = provider.Truncate(rep.Task, 500)
 		}
@@ -730,7 +897,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 			a.sess.State.LastResult = provider.Truncate(security.Redact(res.Text), 1000)
 		}
 		a.sess.WorkDir = a.workDir
-		a.sess.AddTurn(session.Turn{At: time.Now().UTC(), RunID: rep.RunID, Role: a.role, Task: rep.Task, Status: status})
+		a.sess.AddTurn(session.Turn{At: time.Now().UTC(), RunID: rep.RunID, Role: a.role, Task: rep.Task, Status: status, Model: model, Effort: effort})
 		st := session.Open(e.Root)
 		if err := st.Save(a.sess); err != nil {
 			e.Out.Warn("could not save session: " + err.Error())
@@ -738,7 +905,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		_, _ = st.Prune(e.Cfg.Session.MaxSessions)
 	}
 	if e.Cfg.Analytics.Enabled {
-		r := metrics.Record{RunID: rep.RunID, SessionID: a.sess.ID, Provider: a.provider, Role: a.role, Status: status,
+		r := metrics.Record{RunID: rep.RunID, SessionID: a.sess.ID, Provider: a.provider, AccountID: accountID(a.acct), Model: observedModel, Effort: effort, Role: a.role, Status: status,
 			Resumed: a.resumed, DurationMS: time.Since(start).Milliseconds(), Local: local, Estimated: inv.Estimates,
 			FilesSelected: countMode(a.sel, false), FilesReferenced: a.pack.Metrics.FilesReferenced, ChunksDeduped: a.pack.Metrics.ChunksDeduped}
 		if res != nil {

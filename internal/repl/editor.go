@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -33,6 +35,68 @@ type Editor struct {
 	ttyReader   *bufio.Reader
 	history     *History
 	completer   func(prefix string) []string
+	// menu returns the slash-command menu lines shown below the input while
+	// a command name is typed.
+	menu func(prefix string) []string
+	// editorCmd overrides $VISUAL/$EDITOR for Ctrl+G (tests).
+	editorCmd string
+}
+
+// SetMenu sets the slash-command menu provider.
+func (e *Editor) SetMenu(f func(prefix string) []string) { e.menu = f }
+
+// menuLines returns the menu shown for buf (at most 6 lines).
+func (e *Editor) menuLines(buf []rune) []string {
+	if e.menu == nil || len(buf) == 0 || buf[0] != '/' || strings.ContainsAny(string(buf), " \t") {
+		return nil
+	}
+	lines := e.menu(string(buf))
+	if len(lines) > 6 {
+		more := len(lines) - 6
+		lines = append(lines[:6:6], fmt.Sprintf("… %d more (Tab to complete)", more))
+	}
+	return lines
+}
+
+// externalEditor returns the Ctrl+G editor command line.
+func (e *Editor) externalEditor() []string {
+	for _, v := range []string{e.editorCmd, os.Getenv("VISUAL"), os.Getenv("EDITOR")} {
+		if f := strings.Fields(v); len(f) > 0 {
+			return f
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return []string{"notepad"}
+	}
+	return []string{"vi"}
+}
+
+// editExternally opens text in the external editor and returns the result.
+func (e *Editor) editExternally(text string) (string, error) {
+	f, err := os.CreateTemp("", "ro-prompt-*.md")
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, err := f.WriteString(text); err != nil {
+		f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	argv := append(e.externalEditor(), name)
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = e.inFile, e.outFile, e.outFile
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("editor %s: %w", argv[0], err)
+	}
+	b, err := os.ReadFile(name)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(string(b), "\r\n"), nil
 }
 
 // NewEditor creates a line editor bound to in and out.
@@ -252,8 +316,31 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 	prevCursorRow := 0
 	inPaste := false
 	var pastedLines []string
+	var redraw func()
+	// Ctrl+R reverse history search state.
+	searching := false
+	var query []rune
+	searchIdx := 0
+	var savedBuf []rune
+	origPrompt := prompt
+	setSearchPrompt := func(found bool) {
+		label := "reverse-i-search"
+		if !found && len(query) > 0 {
+			label = "failing reverse-i-search"
+		}
+		prompt = "(" + label + ")`" + string(query) + "': "
+	}
+	endSearch := func(accept bool) {
+		searching = false
+		prompt = origPrompt
+		if !accept {
+			buf = savedBuf
+		}
+		cursor = len(buf)
+		redraw()
+	}
 
-	redraw := func() {
+	redraw = func() {
 		width := e.Width()
 		if width < 10 {
 			width = 80
@@ -285,7 +372,14 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 		cursorCol := cursorCols % width
 		endRow := totalCols / width
 
-		if diff := endRow - cursorRow; diff > 0 {
+		menuRows := 0
+		if !searching {
+			for _, l := range e.menuLines(buf) {
+				sb.WriteString("\r\n\x1b[2K\x1b[2m" + truncateText(l, width-1) + "\x1b[0m")
+				menuRows++
+			}
+		}
+		if diff := endRow - cursorRow + menuRows; diff > 0 {
 			fmt.Fprintf(&sb, "\x1b[%dA", diff)
 		}
 		sb.WriteByte('\r')
@@ -309,7 +403,8 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 		if diff := endRow - prevCursorRow; diff > 0 {
 			_, _ = fmt.Fprintf(e.out, "\x1b[%dB", diff)
 		}
-		_, _ = io.WriteString(e.out, "\r\n")
+		// Erase the slash menu (if any) below the input.
+		_, _ = io.WriteString(e.out, "\r\n\x1b[J")
 		_ = prevRows
 	}
 
@@ -350,10 +445,88 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 			continue
 		}
 
+		if searching {
+			switch {
+			case b == 0x12: // Ctrl+R again: older match
+				if e.history != nil {
+					if m, i, ok := e.history.Search(string(query), searchIdx); ok {
+						buf, searchIdx = []rune(m), i
+					}
+				}
+				setSearchPrompt(true)
+				cursor = len(buf)
+				redraw()
+			case b == 0x7f || b == 0x08:
+				if len(query) > 0 {
+					query = query[:len(query)-1]
+					m, i, ok := e.history.Search(string(query), 0)
+					if ok {
+						buf, searchIdx = []rune(m), i
+					}
+					setSearchPrompt(ok)
+					cursor = len(buf)
+					redraw()
+				}
+			case b == '\r' || b == '\n':
+				endSearch(true)
+			case b == 0x03 || b == 0x07: // Ctrl+C / Ctrl+G: cancel
+				endSearch(false)
+			case b == 0x1b:
+				_ = readEscapeSeq(reader, e.inFile)
+				endSearch(false)
+			case b >= 0x20:
+				r := readUTF8Rune(b, reader)
+				if r != utf8.RuneError {
+					query = append(query, r)
+					m, i, ok := e.history.Search(string(query), searchIdx+1)
+					if ok {
+						buf, searchIdx = []rune(m), i
+					}
+					setSearchPrompt(ok)
+					cursor = len(buf)
+					redraw()
+				}
+			default:
+				endSearch(true)
+			}
+			continue
+		}
+
 		switch b {
 		case 0x03: // Ctrl+C
 			finishLine()
 			return "", false, ErrInterrupted
+
+		case 0x12: // Ctrl+R: reverse history search
+			if e.history != nil && e.history.Len() > 0 {
+				searching, query, savedBuf, searchIdx = true, nil, buf, e.history.Len()
+				setSearchPrompt(true)
+				redraw()
+			}
+
+		case 0x07: // Ctrl+G: compose in the external editor
+			text := strings.Join(append(append([]string{}, pastedLines...), string(buf)), "\n")
+			finishLine()
+			_ = term.Restore(fd, oldState)
+			_, _ = io.WriteString(e.out, "\x1b[?2004l")
+			edited, eerr := e.editExternally(text)
+			if st, rerr := term.MakeRaw(fd); rerr == nil {
+				oldState = st
+			}
+			_, _ = io.WriteString(e.out, "\x1b[?2004h")
+			if eerr != nil {
+				_, _ = io.WriteString(e.out, "editor failed: "+eerr.Error()+"\r\n")
+			} else {
+				lines := strings.Split(edited, "\n")
+				pastedLines = lines[:len(lines)-1]
+				buf = []rune(lines[len(lines)-1])
+				if len(pastedLines) > 0 {
+					_, _ = fmt.Fprintf(e.out, "\x1b[2m[%d lines from the editor; Enter sends, Esc discards]\x1b[0m\r\n", len(lines))
+				}
+			}
+			cursor = len(buf)
+			prevRows, prevCursorRow = 1, 0
+			redraw()
 
 		case 0x04: // Ctrl+D
 			if len(buf) == 0 && len(pastedLines) == 0 {
@@ -424,6 +597,7 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 
 		case 0x15: // Ctrl+U (Clear line)
 			buf = nil
+			pastedLines = nil
 			cursor = 0
 			redraw()
 
@@ -498,6 +672,9 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 		case 0x1b: // Escape sequence
 			seq := readEscapeSeq(reader, e.inFile)
 			switch seq {
+			case "": // Esc alone: discard the input
+				buf, pastedLines, cursor = nil, nil, 0
+				redraw()
 			case "[200~": // Bracketed paste start
 				inPaste = true
 			case "\r", "\n": // Alt+Enter -> multiline continuation

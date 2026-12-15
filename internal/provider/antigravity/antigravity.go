@@ -47,6 +47,16 @@ func New(path string) *Adapter { return &Adapter{ConfiguredPath: path} }
 // Name implements provider.Provider.
 func (a *Adapter) Name() string { return Name }
 
+// WithEnv implements provider.EnvBinder.
+func (a *Adapter) WithEnv(env []string) provider.Provider {
+	cp := *a
+	cp.Env = append([]string(nil), env...)
+	return &cp
+}
+
+// Path returns the resolved executable path.
+func (a *Adapter) Path() (string, error) { return a.path() }
+
 // DisplayName implements provider.Provider.
 func (a *Adapter) DisplayName() string { return "Antigravity" }
 
@@ -90,6 +100,10 @@ func ParseCapabilities(help string) provider.Capabilities {
 	c.JSONOutput = flags["--output-format"]
 	c.StreamJSONInput = flags["--input-format"] && strings.Contains(help, "stream-json")
 	c.Resume = flags["--conversation"]
+	if flags["--effort"] {
+		c.EffortLevels = provider.ParseEffortLevels(help)
+	}
+	c.ModelsCommand = commandListed(help, "models")
 	if flags["--mode"] {
 		for _, m := range []string{"accept-edits", "auto", "plan"} {
 			if strings.Contains(help, m) {
@@ -121,7 +135,7 @@ func ParseAuthStatus(exitCode int) provider.AuthStatus {
 		return provider.AuthStatus{State: provider.AuthOK, Method: "native"}
 	case 1:
 		return provider.AuthStatus{State: provider.AuthMissing,
-			Detail: "run `agy login` (or configure Gemini API key / ADC auth as documented by Antigravity)"}
+			Detail: "not signed in: run `agy login` manually"}
 	default:
 		return provider.AuthStatus{State: provider.AuthUnknown, Detail: fmt.Sprintf("`agy login --status` exited %d", exitCode)}
 	}
@@ -160,6 +174,12 @@ func BuildInvocation(req provider.TaskRequest, caps provider.Capabilities) (Invo
 			return inv, fmt.Errorf("%w: agy --conversation not detected", provider.ErrUnsupported)
 		}
 		inv.Args = append(inv.Args, "--conversation", req.SessionID)
+	}
+	if req.Effort != "" {
+		if !caps.Has("--effort") {
+			return Invocation{}, fmt.Errorf("%w: agy --effort not detected", provider.ErrUnsupported)
+		}
+		inv.Args = append(inv.Args, "--effort", req.Effort)
 	}
 	if req.Model != "" && caps.Has("--model") {
 		inv.Args = append(inv.Args, "--model", req.Model)

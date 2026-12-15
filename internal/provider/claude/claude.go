@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -38,6 +39,18 @@ func New(path string) *Adapter { return &Adapter{ConfiguredPath: path} }
 
 // Name implements provider.Provider.
 func (a *Adapter) Name() string { return Name }
+
+// WithEnv implements provider.EnvBinder: the copy runs every subprocess with
+// exactly env, so an account's CLAUDE_CONFIG_DIR never leaks into the parent
+// process or into concurrent invocations of other accounts.
+func (a *Adapter) WithEnv(env []string) provider.Provider {
+	cp := *a
+	cp.Env = append([]string(nil), env...)
+	return &cp
+}
+
+// Path returns the resolved executable path.
+func (a *Adapter) Path() (string, error) { return a.path() }
 
 // DisplayName implements provider.Provider.
 func (a *Adapter) DisplayName() string { return "Claude Code" }
@@ -77,6 +90,9 @@ func ParseCapabilities(help string) provider.Capabilities {
 	if flags["--permission-mode"] {
 		c.PermissionModes = parseChoices(help, "--permission-mode")
 	}
+	if flags["--effort"] {
+		c.EffortLevels = provider.ParseEffortLevels(help)
+	}
 	return c
 }
 
@@ -112,9 +128,11 @@ func parseChoices(help, flag string) []string {
 // reads. Account identifiers and e-mail addresses are deliberately not
 // decoded so they can never be logged or displayed.
 type authJSON struct {
-	LoggedIn    *bool  `json:"loggedIn"`
-	AuthMethod  string `json:"authMethod"`
-	APIProvider string `json:"apiProvider"`
+	LoggedIn        *bool   `json:"loggedIn"`
+	AuthMethod      string  `json:"authMethod"`
+	APIProvider     string  `json:"apiProvider"`
+	ConfigDirectory string  `json:"configDirectory"`
+	LoginExpiresAt  *string `json:"loginExpiresAt"`
 }
 
 // AuthStatus implements provider.Provider.
@@ -153,6 +171,96 @@ func ParseAuthStatus(stdout []byte, exitCode int) provider.AuthStatus {
 	return st
 }
 
+// ProfileAuth is the verified state of one CLAUDE_CONFIG_DIR profile.
+type ProfileAuth struct {
+	provider.AuthStatus
+	// ConfigDirectory is the directory the CLI reported using ("" when the
+	// installed version does not report it).
+	ConfigDirectory string `json:"config_directory,omitempty"`
+	// DirVerified is true when the CLI confirmed it used the expected
+	// profile directory.
+	DirVerified bool `json:"dir_verified"`
+}
+
+// ProfileAuthMethod is the only `claude auth status` authMethod that is a
+// login stored inside the configuration directory itself. The others
+// (oauth_token, api_key, api_key_helper, third_party) come from environment
+// variables or settings that apply regardless of CLAUDE_CONFIG_DIR, so they
+// do not prove that the profile has its own sign-in.
+const ProfileAuthMethod = "claude.ai"
+
+// ParseProfileAuth interprets `claude auth status --json` for an account
+// profile. expectDir is the absolute CLAUDE_CONFIG_DIR the child received;
+// when empty the account uses the CLI's own global login and no isolation
+// is checked. now is injected for tests.
+func ParseProfileAuth(stdout []byte, exitCode int, expectDir string, now time.Time) ProfileAuth {
+	var aj authJSON
+	if err := json.Unmarshal(stdout, &aj); err != nil || aj.LoggedIn == nil {
+		st := ParseAuthStatus(stdout, exitCode)
+		return ProfileAuth{AuthStatus: st}
+	}
+	out := ProfileAuth{ConfigDirectory: aj.ConfigDirectory}
+	out.Method = aj.AuthMethod
+	if expectDir != "" && aj.ConfigDirectory != "" {
+		out.DirVerified = samePath(aj.ConfigDirectory, expectDir)
+		if !out.DirVerified {
+			out.State = provider.AuthNotIsolated
+			out.Detail = "the CLI reported a different configuration directory than this profile; the profile is not isolated"
+			return out
+		}
+	}
+	if !*aj.LoggedIn {
+		out.State = provider.AuthMissing
+		out.Detail = "not signed in: run `RO accounts login <id>`"
+		return out
+	}
+	if aj.LoginExpiresAt != nil && *aj.LoginExpiresAt != "" {
+		if t, err := time.Parse(time.RFC3339, *aj.LoginExpiresAt); err == nil && t.Before(now) {
+			out.State = provider.AuthExpired
+			out.Detail = "the stored sign-in has passed its expected end date: run `RO accounts login <id>`"
+			return out
+		}
+	}
+	if expectDir != "" && aj.AuthMethod != "" && aj.AuthMethod != ProfileAuthMethod {
+		out.State = provider.AuthNotIsolated
+		out.Detail = fmt.Sprintf("signed in through %q, which comes from the environment or settings rather than this profile's own login", aj.AuthMethod)
+		return out
+	}
+	out.State = provider.AuthOK
+	if expectDir != "" && aj.ConfigDirectory == "" {
+		out.Detail = "this claude version does not report its configuration directory; isolation could not be confirmed"
+	}
+	return out
+}
+
+func samePath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if ca == cb {
+		return true
+	}
+	ra, err1 := filepath.EvalSymlinks(ca)
+	rb, err2 := filepath.EvalSymlinks(cb)
+	return err1 == nil && err2 == nil && ra == rb
+}
+
+// ProfileAuthStatus runs `claude auth status --json` under env and verifies
+// the profile directory.
+func (a *Adapter) ProfileAuthStatus(ctx context.Context, expectDir string) (ProfileAuth, error) {
+	p, err := a.path()
+	if err != nil {
+		return ProfileAuth{AuthStatus: provider.AuthStatus{State: provider.AuthUnavailable, Detail: err.Error()}}, err
+	}
+	r, err := procexec.Run(ctx, procexec.Spec{Path: p, Args: []string{"auth", "status", "--json"}, Env: a.env(),
+		Timeout: 20 * time.Second, KillGrace: time.Second, MaxStdout: 256 << 10})
+	if err != nil {
+		return ProfileAuth{AuthStatus: provider.AuthStatus{State: provider.AuthUnknown, Detail: "auth status check failed: " + err.Error()}}, nil
+	}
+	return ParseProfileAuth(r.Stdout, r.ExitCode, expectDir, time.Now()), nil
+}
+
+// LoginArgs is the official interactive sign-in command.
+func LoginArgs() []string { return []string{"auth", "login"} }
+
 // BuildArgs constructs the argv for a task. Only flags present in caps are
 // used; the prompt itself is sent on stdin so it never appears in process
 // listings and is not limited by argument-length limits.
@@ -175,6 +283,12 @@ func BuildArgs(req provider.TaskRequest, caps provider.Capabilities) ([]string, 
 	}
 	if req.Model != "" && caps.Has("--model") {
 		args = append(args, "--model", req.Model)
+	}
+	if req.Effort != "" {
+		if !caps.Has("--effort") {
+			return nil, fmt.Errorf("%w: claude --effort not detected", provider.ErrUnsupported)
+		}
+		args = append(args, "--effort", req.Effort)
 	}
 	allowed := append([]string(nil), req.AllowedTools...)
 	disallowed := append([]string(nil), req.DisallowedTools...)
@@ -265,6 +379,35 @@ type streamLine struct {
 	Usage             *usageJSON      `json:"usage"`
 	PermissionDenials json.RawMessage `json:"permission_denials"`
 	Errors            []string        `json:"errors"`
+	RateLimitInfo     *rateLimitJSON  `json:"rate_limit_info"`
+}
+
+// rateLimitJSON is the documented SDKRateLimitInfo payload of a
+// `rate_limit_event` stream-json message.
+type rateLimitJSON struct {
+	Status        string   `json:"status"`
+	ResetsAt      *float64 `json:"resetsAt"`
+	RateLimitType string   `json:"rateLimitType"`
+	Utilization   *float64 `json:"utilization"`
+}
+
+// toInfo converts the payload without inventing values. The CLI documents
+// utilization as the fraction of the window used (usually 0-1; above 1 when
+// usage runs past a window's cap), so it is scaled to a percentage as is.
+func (r *rateLimitJSON) toInfo() *provider.RateLimitInfo {
+	if r == nil || r.Status == "" {
+		return nil
+	}
+	info := &provider.RateLimitInfo{Status: r.Status, Window: r.RateLimitType}
+	if r.ResetsAt != nil && *r.ResetsAt > 0 {
+		t := time.Unix(int64(*r.ResetsAt), 0).UTC()
+		info.ResetAt = &t
+	}
+	if r.Utilization != nil && *r.Utilization >= 0 {
+		u := *r.Utilization * 100
+		info.UsedPct = &u
+	}
+	return info
 }
 
 type message struct {
@@ -330,6 +473,10 @@ func (p *Parser) Line(line []byte, truncated bool) []provider.Event {
 	case "system":
 		if sl.Subtype == "init" {
 			return []provider.Event{{Type: provider.EventInit, SessionID: sl.SessionID, Model: sl.Model}}
+		}
+	case "rate_limit_event":
+		if info := sl.RateLimitInfo.toInfo(); info != nil {
+			return []provider.Event{{Type: provider.EventRateLimit, RateLimit: info}}
 		}
 	case "assistant":
 		return p.assistant(sl)

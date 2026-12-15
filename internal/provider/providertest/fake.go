@@ -7,6 +7,16 @@
 //	FAKE_SCENARIO  success (default) | error_result | auth_fail | garbage | slow | logged_out | edit | fail_then_fix
 //	FAKE_RECORD    file that receives argv and stdin (JSON lines) for assertions
 //	FAKE_WRITE     relative path the fake "edits" in scenario edit/fail_then_fix
+//	FAKE_RATE_LIMIT  when set, claude emits a rate_limit_event (utilization 0.42)
+//	FAKE_AGY_USAGE   JSON printed by `agy usage --json` (default: a fixture)
+//	FAKE_AGY_VERSION version printed by `agy --version` (default 1.5.9)
+//	FAKE_AGY_MODELS  output of `agy models` (default: AgyModelsFixture)
+//	FAKE_SCENARIO for agy also accepts usage_api_key, usage_slow,
+//	               usage_unknown_command, models_fail, unverifiable_auth
+//
+// With CLAUDE_CONFIG_DIR set, the fake claude behaves like a real profile:
+// `auth login` marks the directory signed in, and `auth status` reports
+// configDirectory and authMethod "claude.ai" only for signed-in profiles.
 package providertest
 
 import (
@@ -28,6 +38,8 @@ Options:
   --disallowedTools, --disallowed-tools <tools...>
   --input-format <format>  Input format (only works with --print): "text" (default), or "stream-json"
   --model <model>          Model for the current session.
+  --effort <level>         Effort level for the current session
+                           (low, medium, high, xhigh, max)
   --output-format <format> Output format (only works with --print): "text" (default), "json" (single result), or "stream-json" (realtime streaming)
   --permission-mode <mode> Permission mode to use for the session (choices: "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
   --permission-prompts <target>
@@ -44,6 +56,7 @@ const AgyHelp = `Usage: agy [flags]
   --output-format <text|json|stream-json>
   --input-format <text|stream-json>
   --model <slug>
+  --effort <low|medium|high|xhigh|max>
   --mode <accept-edits|auto|plan>
   --conversation <id>
   -c, --continue
@@ -51,6 +64,40 @@ const AgyHelp = `Usage: agy [flags]
   --print-timeout <duration>
 Commands: login, logout, models, conversations, update, help
 `
+
+// AgyUsageFixture is a representative `agy usage --json` document used in
+// tests. Its shape exercises the parser's recognized field names; it is test
+// data, never shown to users as real quota.
+const AgyUsageFixture = `{"quotas":[{"modelGroup":"Gemini Pro","models":["gemini-3-pro","gemini-3-pro-high"],"remainingFraction":0.25,"resetTime":"2030-01-01T05:00:00Z"},{"modelGroup":"Gemini Flash","models":["gemini-3-flash"],"remainingFraction":0.9,"resetTime":"2030-01-01T05:00:00Z"}]}`
+
+// AgyModelsFixture is representative `agy models` output for tests. The
+// identifiers are test data, never presented as a real model list.
+const AgyModelsFixture = `Available models:
+  gemini-3-pro        Gemini 3 Pro (default)
+  gemini-3-flash      Gemini 3 Flash
+  claude-sonnet-4-5   Claude Sonnet 4.5
+`
+
+// helpText returns help, without its --effort lines when env is set.
+func helpText(help, env string) string {
+	if os.Getenv(env) == "" {
+		return help
+	}
+	var out []string
+	skip := false
+	for _, l := range strings.Split(help, "\n") {
+		if strings.Contains(l, "--effort") {
+			skip = true
+			continue
+		}
+		if skip && strings.HasPrefix(strings.TrimSpace(l), "(") {
+			continue
+		}
+		skip = false
+		out = append(out, l)
+	}
+	return strings.Join(out, "\n")
+}
 
 // Run executes the fake CLI if the current process was invoked as one. It
 // returns false when the process is a normal test binary invocation.
@@ -91,6 +138,10 @@ type Record struct {
 	Args  []string `json:"args"`
 	Stdin string   `json:"stdin"`
 	Dir   string   `json:"dir"`
+	// ConfigDir is the CLAUDE_CONFIG_DIR the process received.
+	ConfigDir string `json:"config_dir,omitempty"`
+	// CredentialEnv lists credential variable names present (never values).
+	CredentialEnv []string `json:"credential_env,omitempty"`
 }
 
 // ReadRecords loads recorded invocations.
@@ -123,7 +174,13 @@ func record(args []string, stdin string) {
 		return
 	}
 	wd, _ := os.Getwd()
-	b, _ := json.Marshal(Record{Args: args, Stdin: stdin, Dir: wd})
+	rec := Record{Args: args, Stdin: stdin, Dir: wd, ConfigDir: os.Getenv("CLAUDE_CONFIG_DIR")}
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_PROFILE"} {
+		if _, ok := os.LookupEnv(k); ok {
+			rec.CredentialEnv = append(rec.CredentialEnv, k)
+		}
+	}
+	b, _ := json.Marshal(rec)
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
@@ -191,7 +248,22 @@ func fakeClaude(args []string) int {
 		fmt.Println("2.1.346 (Claude Code)")
 		return 0
 	case has(args, "--help"):
-		fmt.Print(ClaudeHelp)
+		fmt.Print(helpText(ClaudeHelp, "FAKE_CLAUDE_NO_EFFORT"))
+		return 0
+	case len(args) >= 2 && args[0] == "auth" && args[1] == "login":
+		record(args, "")
+		if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+			os.WriteFile(filepath.Join(d, ".fake-login"), []byte("ok"), 0o600)
+		}
+		fmt.Println("Login successful.")
+		return 0
+	case len(args) >= 2 && args[0] == "auth" && args[1] == "status" && os.Getenv("CLAUDE_CONFIG_DIR") != "":
+		d := os.Getenv("CLAUDE_CONFIG_DIR")
+		if _, err := os.Stat(filepath.Join(d, ".fake-login")); err != nil || scenario == "logged_out" {
+			emit(map[string]any{"loggedIn": false, "authMethod": "none", "configDirectory": d})
+			return 1
+		}
+		emit(map[string]any{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty", "configDirectory": d, "loginExpiresAt": nil, "email": "secret@example.com"})
 		return 0
 	case len(args) >= 2 && args[0] == "auth" && args[1] == "status":
 		if scenario == "logged_out" {
@@ -220,6 +292,10 @@ func fakeClaude(args []string) int {
 	}
 	emit(map[string]any{"type": "system", "subtype": "init", "session_id": sid, "model": "claude-test"})
 	emit(map[string]any{"type": "stream_event", "session_id": sid, "event": map[string]any{"type": "message_start"}})
+	if os.Getenv("FAKE_RATE_LIMIT") != "" {
+		emit(map[string]any{"type": "rate_limit_event", "session_id": sid, "uuid": "u1", "rate_limit_info": map[string]any{
+			"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.42, "resetsAt": 1893456000}})
+	}
 	emit(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
 		"content": []any{
 			map[string]any{"type": "text", "text": "Working on it."},
@@ -259,15 +335,60 @@ func fakeAgy(args []string) int {
 	scenario := os.Getenv("FAKE_SCENARIO")
 	switch {
 	case has(args, "--version"):
-		fmt.Println("agy 1.5.9")
+		v := os.Getenv("FAKE_AGY_VERSION")
+		if v == "" {
+			v = "1.5.9"
+		}
+		fmt.Println("agy " + v)
 		return 0
-	case has(args, "--help"):
-		fmt.Print(AgyHelp)
-		return 0
-	case len(args) >= 2 && args[0] == "login" && args[1] == "--status":
-		if scenario == "logged_out" {
+	case len(args) >= 1 && args[0] == "usage":
+		record(args, "")
+		switch scenario {
+		case "usage_api_key":
+			fmt.Fprintln(os.Stderr, "Error: usage is not available when authenticated with a Gemini API key")
+			return 1
+		case "usage_slow":
+			time.Sleep(10 * time.Second)
+		case "usage_unknown_command":
+			fmt.Fprintln(os.Stderr, "Error: unknown command \"usage\"")
 			return 1
 		}
+		if u := os.Getenv("FAKE_AGY_USAGE"); u != "" {
+			fmt.Println(u)
+			return 0
+		}
+		fmt.Println(AgyUsageFixture)
+		return 0
+	case len(args) >= 1 && args[0] == "logout":
+		record(args, "")
+		return 0
+	case len(args) >= 1 && args[0] == "models":
+		record(args, "")
+		if scenario == "models_fail" {
+			fmt.Fprintln(os.Stderr, "Error: could not load models")
+			return 1
+		}
+		if m := os.Getenv("FAKE_AGY_MODELS"); m != "" {
+			fmt.Println(m)
+			return 0
+		}
+		fmt.Print(AgyModelsFixture)
+		return 0
+	case has(args, "--help"):
+		fmt.Print(helpText(AgyHelp, "FAKE_AGY_NO_EFFORT"))
+		return 0
+	case len(args) >= 2 && args[0] == "login" && args[1] == "--status":
+		switch scenario {
+		case "logged_out":
+			return 1
+		case "unverifiable_auth":
+			fmt.Fprintln(os.Stderr, "internal error")
+			return 7
+		}
+		return 0
+	case len(args) >= 1 && args[0] == "login":
+		// Interactive sign-in: ROrchestrator must never start it.
+		record(args, "")
 		return 0
 	}
 	stdin, _ := io.ReadAll(os.Stdin)

@@ -19,8 +19,11 @@ import (
 )
 
 const (
-	schemaName    = "rorch.session"
-	schemaVersion = 2
+	schemaName = "rorch.session"
+	// schemaVersion 3 adds AccountID. Version 2 records are read unchanged:
+	// their empty AccountID means the provider's native global login, which
+	// is the only identity that existed before accounts.
+	schemaVersion = 3
 )
 
 // Turn is one invocation within a session.
@@ -30,6 +33,8 @@ type Turn struct {
 	Role   string    `json:"role"`
 	Task   string    `json:"task"`
 	Status string    `json:"status"`
+	Model  string    `json:"model,omitempty"`
+	Effort string    `json:"effort,omitempty"`
 }
 
 // State is the structured, compact task state carried across turns.
@@ -42,21 +47,24 @@ type State struct {
 
 // Session is a persisted ROrchestrator session.
 type Session struct {
-	ID                string            `json:"id"`
-	Provider          string            `json:"provider"`
-	ProviderSessionID string            `json:"provider_session_id"`
-	Model             string            `json:"model,omitempty"`
-	ProjectRoot       string            `json:"project_root"`
-	Fingerprint       string            `json:"fingerprint"`
-	Branch            string            `json:"branch,omitempty"`
-	WorkDir           string            `json:"work_dir"`
-	CreatedAt         time.Time         `json:"created_at"`
-	UpdatedAt         time.Time         `json:"updated_at"`
-	Turns             []Turn            `json:"turns"`
-	SentChunks        map[string]string `json:"sent_chunks"`
-	ProjectMapHash    string            `json:"project_map_hash,omitempty"`
-	PrefixHash        string            `json:"prefix_hash,omitempty"`
-	State             State             `json:"state"`
+	ID                string `json:"id"`
+	Provider          string `json:"provider"`
+	AccountID         string `json:"account_id,omitempty"`
+	ProviderSessionID string `json:"provider_session_id"`
+	Model             string `json:"model,omitempty"`
+	// Effort is the reasoning effort of the latest turn ("" = none sent).
+	Effort         string            `json:"effort,omitempty"`
+	ProjectRoot    string            `json:"project_root"`
+	Fingerprint    string            `json:"fingerprint"`
+	Branch         string            `json:"branch,omitempty"`
+	WorkDir        string            `json:"work_dir"`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
+	Turns          []Turn            `json:"turns"`
+	SentChunks     map[string]string `json:"sent_chunks"`
+	ProjectMapHash string            `json:"project_map_hash,omitempty"`
+	PrefixHash     string            `json:"prefix_hash,omitempty"`
+	State          State             `json:"state"`
 }
 
 // Fingerprint identifies a project context: its absolute root and origin
@@ -176,6 +184,55 @@ func CheckAffinity(sess *Session, model string) string {
 // compatible, on the same branch, and updated within window.
 func (s *Store) FindReusable(provider, fingerprint, branch string, window time.Duration) (*Session, error) {
 	return s.FindReusableForModel(provider, "", fingerprint, branch, window)
+}
+
+// AccountMatcher reports whether a session's recorded account may be
+// resumed by the current execution identity. nil matches only sessions
+// without an account (the native login).
+type AccountMatcher func(sessionAccountID string) bool
+
+// FindReusableForAccount is FindReusableForModel restricted to sessions that
+// belong to the current account, so a conversation is never resumed under
+// another account's authentication.
+func (s *Store) FindReusableForAccount(provider, model, fingerprint, branch string, window time.Duration, match AccountMatcher) (*Session, error) {
+	if match == nil {
+		match = func(id string) bool { return id == "" }
+	}
+	all, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	var fallback *Session
+	for _, x := range all {
+		if x.Provider != provider || time.Since(x.UpdatedAt) > window || !match(x.AccountID) {
+			continue
+		}
+		if w, err := CheckCompatible(x, fingerprint, branch); err == nil && w == "" {
+			if model == "" || x.Model == model {
+				return x, nil
+			}
+			if fallback == nil && x.Model == "" {
+				fallback = x
+			}
+		}
+	}
+	return fallback, nil
+}
+
+// CheckAccount returns an error when sess was created under a different
+// account than the one that would resume it.
+func CheckAccount(sess *Session, match AccountMatcher, currentLabel string) error {
+	if match == nil {
+		match = func(id string) bool { return id == "" }
+	}
+	if match(sess.AccountID) {
+		return nil
+	}
+	owner := sess.AccountID
+	if owner == "" {
+		owner = "the native " + sess.Provider + " login"
+	}
+	return fmt.Errorf("session %s belongs to account %s; refusing to resume it with %s (sessions never move between accounts)", sess.ID, owner, currentLabel)
 }
 
 // FindReusableForModel prefers a compatible session with matching model

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/checkpoint"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
@@ -42,9 +43,15 @@ var slashCommands = []struct {
 	{"/rules", "Show unified project rules loaded for both providers (RO.md/AGENTS.md/CLAUDE.md)"},
 	{"/context", "Inspect project index or explain retrieval (/context [query])"},
 	{"/provider", "Show providers, or switch routing (/provider auto|claude|antigravity)"},
+	{"/account", "Show or switch accounts (/account list|use <id>|status [<id>]|default <id>)"},
+	{"/accounts", "List registered accounts and the Antigravity native profile"},
+	{"/quota", "Show plan quota reported by the native CLIs (/quota refresh)"},
+	{"/usage", "Alias for /quota"},
 	{"/session", "Show active session, or manage sessions (/session new|list|resume <id>)"},
 	{"/new", "Start a fresh conversation session"},
-	{"/model", "Show or select model override (/model <name> | /model default)"},
+	{"/model", "Show or select the model (/model auto|manual|list|<name>|default)"},
+	{"/effort", "Show or set thinking effort (/effort auto|low|medium|high|xhigh|max)"},
+	{"/routing", "Show or set model routing (/routing manual|auto|model-auto|effort-auto)"},
 	{"/stats", "Show usage statistics (/stats cache for Cache Intelligence)"},
 	{"/doctor", "Run environment, provider CLI, and configuration diagnostics"},
 	{"/config", "Show effective merged configuration"},
@@ -68,7 +75,11 @@ func SlashCommandCompletions(prefix string) []string {
 		"/provider", "/provider auto", "/provider claude", "/provider antigravity",
 		"/session", "/session new", "/session list", "/session resume ",
 		"/new", "/stats", "/stats cache", "/doctor", "/config",
-		"/model", "/model default", "/history", "/history clear", "/update",
+		"/model", "/model default", "/model auto", "/model manual", "/model list",
+		"/effort", "/effort auto", "/effort low", "/effort medium", "/effort high", "/effort xhigh", "/effort max",
+		"/routing", "/routing manual", "/routing auto", "/routing model-auto", "/routing effort-auto",
+		"/account", "/account list", "/account use ", "/account status", "/account default ",
+		"/accounts", "/quota", "/quota refresh", "/usage", "/history", "/history clear", "/update",
 	}
 	lower := strings.ToLower(prefix)
 	var out []string
@@ -135,7 +146,19 @@ func (r *REPL) handleSlashCommand(ctx context.Context, raw string) (exit bool) {
 	case "/config":
 		r.cmdConfig()
 	case "/model":
-		r.cmdModel(args)
+		if !r.modelRouting(ctx, args) {
+			r.cmdModel(args)
+		}
+	case "/effort":
+		r.cmdEffort(args)
+	case "/routing":
+		r.cmdRouting(args)
+	case "/account":
+		r.cmdAccount(ctx, args)
+	case "/accounts":
+		r.cmdAccount(ctx, []string{"list"})
+	case "/quota", "/usage":
+		r.cmdQuota(ctx, args)
 	case "/history":
 		r.cmdHistory(args)
 	case "/update":
@@ -170,12 +193,17 @@ func (r *REPL) cmdHelp() {
 	r.out.Rows([][]string{
 		{"Enter", "Submit prompt"},
 		{"@path + Tab", "Autocomplete project file paths inside any prompt"},
-		{"/cmd + Tab", "Autocomplete slash commands and saved session IDs"},
+		{"/", "Typing / opens the command menu; Tab completes commands, session and account IDs"},
 		{`\ + Enter`, "Continue onto the next line (or wrap with \"\"\" ... \"\"\")"},
 		{"Alt+Enter / Ctrl+J", "Insert newline in interactive mode"},
 		{"Up / Down", "Navigate prompt history"},
+		{"Ctrl+R", "Search prompt history (Ctrl+R again for older matches, Esc cancels)"},
+		{"Ctrl+G", "Compose the prompt in $VISUAL / $EDITOR"},
+		{"Esc", "Discard the current input"},
+		{"Ctrl+L", "Clear the screen"},
 		{"Ctrl+C", "Cancel current input line or abort running task"},
 		{"Ctrl+D", "Exit when line is empty"},
+		{"PgUp / PgDn", "Scroll the transcript (your terminal's scrollback)"},
 	})
 	r.out.Println()
 }
@@ -276,7 +304,7 @@ func (r *REPL) cmdProvider(ctx context.Context, args []string) {
 				}
 			}
 		}
-		if sid := r.activeSessions[target]; sid != "" {
+		if sid := r.activeSessions[r.sessionKey(target)]; sid != "" {
 			r.out.Println("  " + r.out.Dim("Continuing existing "+target+" session "+sid+"."))
 		} else {
 			r.out.Println("  " + r.out.Dim("A fresh "+target+" session will start on your next task (provider histories are separate)."))
@@ -374,7 +402,11 @@ func (r *REPL) cmdSession(args []string) {
 		if aw := session.CheckAffinity(s, r.effectiveModel(s.Provider)); aw != "" {
 			r.out.Warn(aw)
 		}
-		r.activeSessions[s.Provider] = s.ID
+		if s.AccountID != "" {
+			// Continue on the account that started the conversation.
+			r.providerAccounts[s.Provider] = s.AccountID
+		}
+		r.activeSessions[account.IdentityKey(s.Provider, s.AccountID)] = s.ID
 		r.providerMode = s.Provider
 		r.out.Println(fmt.Sprintf("Resumed session %s (%s, native %s). Active provider set to %s.",
 			s.ID, s.Provider, shortID(s.ProviderSessionID), s.Provider))
@@ -527,8 +559,8 @@ func (r *REPL) cmdModel(args []string) {
 	prev := r.effectiveModel(targetProv)
 	r.modelOverrides[targetProv] = modelName
 	r.out.Println(fmt.Sprintf("Set %s model to %q for this interactive session.", targetProv, modelName))
-	if prev != "" && prev != modelName && r.activeSessions[targetProv] != "" {
-		delete(r.activeSessions, targetProv)
+	if key := r.sessionKey(targetProv); prev != "" && prev != modelName && r.activeSessions[key] != "" {
+		delete(r.activeSessions, key)
 		r.out.Warn("Cleared active " + targetProv + " session to preserve model cache affinity; next task will start a fresh session.")
 	}
 }
@@ -630,8 +662,10 @@ func (r *REPL) cmdReview(parentCtx context.Context, args []string) {
 		close(stopSig)
 	}()
 
-	r.engine.Out = NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	tr := NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	r.engine.Out = tr
 	rep, err := r.engine.Review(revCtx, opts)
+	tr.Flush()
 	if rep != nil {
 		r.renderer.RunSummary(rep)
 	}
@@ -759,12 +793,14 @@ func (r *REPL) cmdCompete(parentCtx context.Context, args []string) {
 		close(stopSig)
 	}()
 
-	r.engine.Out = NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	tr := NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	r.engine.Out = tr
 	rep, err := r.engine.Compete(arenaCtx, orchestrator.CompeteOptions{
 		Task:           task,
 		KeepWorktrees:  true,
 		ModelOverrides: cloneStringMap(r.modelOverrides),
 	})
+	tr.Flush()
 	if err != nil {
 		if rep != nil {
 			r.engine.CleanupCompete(context.Background(), rep)
@@ -905,8 +941,10 @@ func (r *REPL) cmdPlan(parentCtx context.Context, args []string) {
 		opts.Agent = r.providerMode
 	}
 
-	r.engine.Out = NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	tr := NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	r.engine.Out = tr
 	rep, err := r.engine.Plan(planCtx, opts)
+	tr.Flush()
 	if err != nil {
 		if errors.Is(planCtx.Err(), context.Canceled) {
 			r.out.Warn("Planning canceled.")

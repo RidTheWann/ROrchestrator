@@ -84,7 +84,7 @@ Running `RO` (or `rorch interactive`) inside a repository opens the interactive 
 |                   RORCHESTRATOR                    |
 |                AI Coding Assistant                 |
 +----------------------------------------------------+
-| Version      : v0.7.0                              |
+| Version      : v0.8.0                              |
 | Claude Code  : Connected                           |
 | Antigravity  : Connected                           |
 | Cache Engine : Active (42 entries)                 |
@@ -92,6 +92,7 @@ Running `RO` (or `rorch interactive`) inside a repository opens the interactive 
 | Project      : ~/Projects/example                  |
 | Provider     : AUTO                                |
 | Session      : Ready                               |
+| Routing      : AUTO (model & effort)               |
 +----------------------------------------------------+
 Type a coding task, or /help for commands. Ctrl+D or /exit to quit.
 
@@ -109,6 +110,9 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 ```
 
 ### Key Interactive Features
+
+- **Accounts, quota and model routing (v0.8)**: several Claude Code accounts with `/account use <id>` (Antigravity: one native account), `/quota` dashboards from what the CLIs report, and per-task model and thinking-effort selection shown as an `[RO ROUTER]` decision. You can always override with `/model` and `/effort`. A status line above the composer shows provider · accounts · model · effort · routing · quota · branch. See [docs/accounts.md](docs/accounts.md), [docs/quota.md](docs/quota.md) and [docs/router.md](docs/router.md).
+- **Composer**: typing `/` opens a command menu, `Ctrl+R` searches history, `Ctrl+G` opens `$EDITOR`, and `Esc` discards the input. Responses render as an `RO` block with Markdown, code fences and diffs that stay readable without color.
 
 - **Dual-Agent Arena & Plan+Critique**: Pit Claude Code and Antigravity head-to-head with `/compete <task>` + `/apply best`, or draft & cross-critique plans read-only with `/plan --critique <task>` + `/execute`.
 - **Per-Provider Session Continuity**: Follow-up prompts automatically resume the matching native Claude Code (`--resume`) or Antigravity (`--conversation`) session. Switching providers via `/provider` updates the prompt badge (`/RO (claude) > ` / `/RO (agy) > `) and maintains separate histories per provider.
@@ -145,6 +149,12 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 | `/session list` | List saved sessions in the current project |
 | `/session resume <id>` | Resume a compatible saved session (`Tab` completes saved IDs) |
 | `/model` / `/model <name>` | Show or override model for the current session (`/model default` resets) |
+| `/model auto\|manual\|list` | Automatic per-task model selection, manual selection, or the models the CLIs report |
+| `/effort [auto\|low\|medium\|high\|xhigh\|max]` | Show or set thinking effort (unsupported levels are lowered, never sent) |
+| `/routing [manual\|auto\|model-auto\|effort-auto]` | Routing mode for this interactive session |
+| `/account [list\|use <id>\|status [<id>]\|default <id>]` | Show or switch accounts for new conversations |
+| `/accounts` | Registered accounts and the Antigravity native-profile panel |
+| `/quota` / `/usage` | Plan quota as reported by the native CLIs (`/quota refresh`) |
 | `/stats` / `/stats cache` | Display usage analytics or Cache Intelligence breakdown |
 | `/doctor` | Run environment, provider CLI, and configuration diagnostics |
 | `/config` | Display effective merged configuration |
@@ -262,13 +272,33 @@ ROrchestrator relies **100% on each native CLI's own authentication session**. I
 
 | Provider | Sign in (you run this once) | Status check used by `RO` / `rorch` |
 |---|---|---|
-| **Claude Code** | `claude` (follow the login flow) | `claude auth status --json` (reads only `loggedIn`, `authMethod`, `apiProvider`) |
+| **Claude Code** | `claude` (follow the login flow) | `claude auth status --json` (reads only `loggedIn`, `authMethod`, `apiProvider`, `configDirectory`, `loginExpiresAt`) |
 | **Antigravity** | `agy login` | `agy login --status` (exit code only) |
 
 ```sh
 RO auth status      # exit 0 if at least one enabled provider is signed in; exit 3 otherwise
 RO providers        # detected CLI versions and capabilities (read from --help)
 ```
+
+### Accounts (v0.8)
+
+| | Claude Code | Antigravity |
+|---|---|---|
+| Multiple accounts | Yes: one private `CLAUDE_CONFIG_DIR` profile per account | No: single native account (profile `default`) |
+| Sign-in | `RO accounts login <id>` runs Claude Code's own login in that profile | You run `agy login` yourself |
+| Switching | Per new conversation (`--account`, `/account use`) | Not supported |
+
+```sh
+RO accounts add claude claude-max-1 --plan Max
+RO --account claude-max-1 "refactor the auth module"
+RO accounts status
+RO quota
+```
+
+Conversations always continue on the account that started them, and
+ROrchestrator never rotates accounts to get around usage or rate limits. No
+token, password or keyring entry is read or stored. Details:
+[docs/accounts.md](docs/accounts.md).
 
 ---
 
@@ -299,6 +329,18 @@ rorch run --permission read-only "Where is retry logic defined?"
 rorch run --isolate "Rewrite cache layer"            # isolated git worktree & branch
 rorch run --continue "Add edge-case tests"           # resume latest compatible session
 ```
+
+### Accounts, Quota & Models
+
+```sh
+RO accounts [list|add|login|status|use|default|enable|disable|remove|doctor]
+RO quota [--all] [--provider claude|antigravity] [--refresh|--cached] [--json]
+RO models [--provider claude|antigravity] [--refresh] [--json]
+RO run --model ID --effort high --routing auto "..."
+RO stats --accounts | --account ID | --provider P | --quota
+```
+
+Full reference: [docs/commands.md](docs/commands.md).
 
 ### Cache Intelligence & Analytics
 
@@ -338,6 +380,8 @@ RO config trust                                      # trust restricted keys in 
 | Flag | Meaning |
 |---|---|
 | `--agent claude\|antigravity` | Pin a specific provider instead of automatic routing |
+| `--account ID` | Run with a registered account (its provider is used) |
+| `--model ID`, `--effort LEVEL`, `--routing MODE` | Override the model, the thinking effort (`low`…`max`) or the model routing mode |
 | `--mode auto\|claude\|antigravity\|manual\|cross-review` | Routing mode for this run (`cross-agent` alias supported) |
 | `--permission read-only\|edit\|full` | Override permission policy (`full` always requires confirmation or `--yes`) |
 | `--dry-run`, `--show-prompt` | Inspect routing, context selection, and assembled prompt without calling a provider |
@@ -455,6 +499,12 @@ Configuration merges in three layers (unknown keys are rejected and values are v
 
 > [!TIP]
 > **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `permissions.claude_disallowed_tools`, `quality.commands`, `quality.command_timeout`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`, however their names are capitalized. Any later edit revokes trust automatically.
+
+New in v0.8: `[accounts]` (user config only, never from a project), `[router]`
+and `[repl] show_chat_header / show_status_bar`. A v0.7 configuration loads
+unchanged. To keep v0.7 behavior (no automatic `--effort`), set
+`[router] mode = "manual"`. See [docs/router.md](docs/router.md) and
+[docs/accounts.md](docs/accounts.md).
 
 ### Permission Policies
 
@@ -638,6 +688,10 @@ Notes:
 - **Default `edit` policy**: Claude Code's headless edit mode disallows Bash by default; ROrchestrator runs verification itself and feeds failures back to the agent (or allow specific commands via `permissions.claude_allowed_tools`).
 - **Heuristic estimates**: Local token counters are heuristic approximations, not provider tokenizers; only provider-reported values represent measured CLI output.
 - **Symbol extraction**: Exact AST parsing for Go; regex-based for other languages.
+- **Antigravity quota and model list**: the `agy usage --json` and `agy models` output formats could not be verified against a live CLI for v0.8. The parsers accept only recognized fields, and anything they cannot read is reported as unknown (never guessed). Real output samples are welcome.
+- **Antigravity accounts**: single native account by design; no multi-account, switching or keyring handling.
+- **Claude quota**: only rate-limit events Claude Code emits during runs; otherwise `N/A` with a link to https://claude.ai/settings/usage.
+- **Status line**: printed above the composer before each prompt (not a fixed bottom bar); PgUp/PgDn use the terminal's own scrollback.
 
 ---
 

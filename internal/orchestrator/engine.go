@@ -15,13 +15,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
 	"github.com/RidTheWann/ROrchestrator/internal/index"
+	"github.com/RidTheWann/ROrchestrator/internal/modelroute"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/antigravity"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/claude"
+	"github.com/RidTheWann/ROrchestrator/internal/quota"
 	"github.com/RidTheWann/ROrchestrator/internal/router"
 	"github.com/RidTheWann/ROrchestrator/internal/store"
 )
@@ -60,6 +63,13 @@ type Engine struct {
 	Out       Reporter
 	Remote    string
 	Branch    string
+	// Accounts is the user-level account registry (nil: accounts disabled;
+	// every provider uses its native login as in v0.7).
+	Accounts *account.Registry
+	// Quota caches plan-quota data per account (nil: quota disabled).
+	Quota *quota.Manager
+	// Models caches the model lists the provider CLIs report.
+	Models *modelroute.Store
 }
 
 // CachePolicy converts configuration settings into a local cache.Policy.
@@ -81,6 +91,8 @@ func New(ctx context.Context, root string, cfg *config.Config, out Reporter) *En
 		out = NopReporter{}
 	}
 	e := &Engine{Root: root, Cfg: cfg, Out: out, Providers: DefaultProviders(cfg)}
+	e.openAccounts()
+	e.Models = modelroute.OpenStore(modelroute.DefaultStorePath())
 	if c, err := cache.Open(root, CachePolicy(cfg)); err == nil {
 		e.Cache = c
 	}
@@ -109,6 +121,11 @@ type ProviderStatus struct {
 	Installation provider.Installation `json:"installation"`
 	Auth         provider.AuthStatus   `json:"auth"`
 	Error        string                `json:"error,omitempty"`
+	// Account is the account whose authentication was checked ("" = the
+	// provider's native login without a registered account).
+	Account      string `json:"account,omitempty"`
+	AccountLabel string `json:"account_label,omitempty"`
+	PlanLabel    string `json:"plan_label,omitempty"`
 }
 
 // Status returns the router availability view.
@@ -117,8 +134,15 @@ func (s ProviderStatus) Availability() router.Availability {
 }
 
 // DetectProviders detects installation and auth state of all providers
-// concurrently. When checkAuth is false auth is reported as unknown.
+// concurrently, checking auth of the account each provider would use for a
+// new conversation. When checkAuth is false auth is reported as unknown.
 func (e *Engine) DetectProviders(ctx context.Context, checkAuth bool) []ProviderStatus {
+	return e.DetectProvidersFor(ctx, checkAuth, RunOptions{})
+}
+
+// DetectProvidersFor is DetectProviders for the accounts that opts would
+// select (explicit --account or interactive selections).
+func (e *Engine) DetectProvidersFor(ctx context.Context, checkAuth bool, opts RunOptions) []ProviderStatus {
 	names := make([]string, 0, len(e.Providers))
 	for n := range e.Providers {
 		names = append(names, n)
@@ -145,12 +169,18 @@ func (e *Engine) DetectProviders(ctx context.Context, checkAuth bool) []Provider
 				return
 			}
 			st.Installed, st.Installation = true, inst
+			acc, _, aerr := e.SelectAccount(opts, n)
+			if acc != nil {
+				st.Account, st.AccountLabel, st.PlanLabel = acc.ID, acc.Label(), acc.PlanLabel
+			}
+			if aerr != nil {
+				st.Error = aerr.Error()
+				st.Auth = provider.AuthStatus{State: provider.AuthUnavailable, Detail: aerr.Error()}
+				out[i] = st
+				return
+			}
 			if checkAuth && st.Enabled {
-				a, err := p.AuthStatus(dctx)
-				if err != nil {
-					st.Error = err.Error()
-				}
-				st.Auth = a
+				st.Auth = e.checkAccountAuth(dctx, p, acc)
 			}
 			out[i] = st
 		}(i, n)

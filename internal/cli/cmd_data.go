@@ -8,11 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/memory"
 	"github.com/RidTheWann/ROrchestrator/internal/metrics"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
+	"github.com/RidTheWann/ROrchestrator/internal/quota"
 	"github.com/RidTheWann/ROrchestrator/internal/retrieval"
 	"github.com/RidTheWann/ROrchestrator/internal/router"
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
@@ -126,9 +128,13 @@ func (a *App) cmdContext(ctx context.Context, args []string) error {
 }
 
 func (a *App) cmdStats(ctx context.Context, args []string) error {
-	fs := a.newFlags("stats", "stats [--savings] [--cache] [--since 7d] [--json]")
+	fs := a.newFlags("stats", "stats [--savings] [--cache] [--accounts] [--account ID] [--provider P] [--quota] [--since 7d] [--json]")
 	savings := fs.Bool("savings", false, "show measured provider usage and local optimization estimates separately")
 	cacheFlag := fs.Bool("cache", false, "show local cache and provider-reported cache intelligence separately")
+	accountsFlag := fs.Bool("accounts", false, "break usage down per provider account")
+	accountFilter := fs.String("account", "", "only this account (\"native\" = the native login without an account)")
+	providerFilter := fs.String("provider", "", "only this provider: claude | antigravity")
+	quotaFlag := fs.Bool("quota", false, "show cached plan quota next to the per-account usage")
 	since := fs.String("since", "", "only include records newer than this duration (e.g. 24h, 7d)")
 	jsonFlag := fs.Bool("json", false, "output machine-readable JSON")
 	if _, err := parse(fs, args); err != nil {
@@ -155,6 +161,15 @@ func (a *App) cmdStats(ctx context.Context, args []string) error {
 	}
 	if *cacheFlag {
 		return a.printCacheStats(root, cfg, recs, from)
+	}
+	if *providerFilter == "agy" {
+		*providerFilter = "antigravity"
+	}
+	if *providerFilter != "" && *providerFilter != "claude" && *providerFilter != "antigravity" {
+		return usagef("--provider must be claude or antigravity")
+	}
+	if *accountsFlag || *accountFilter != "" || *providerFilter != "" || *quotaFlag {
+		return a.printAccountStats(ctx, cfg, recs, from, *providerFilter, *accountFilter, *quotaFlag)
 	}
 	s := metrics.Aggregate(recs, from)
 	if a.jsonOut {
@@ -459,4 +474,89 @@ func (a *App) cmdMemory(ctx context.Context, args []string) error {
 		return m.Save()
 	}
 	return usagef("unknown memory subcommand %q (list | add | remove)", sub)
+}
+
+// accountStatsView is the JSON form of `stats --accounts`.
+type accountStatsView struct {
+	Accounts []metrics.AccountSummary `json:"accounts"`
+	Quota    []quota.AccountQuota     `json:"quota,omitempty"`
+	Note     string                   `json:"note"`
+}
+
+func (a *App) printAccountStats(ctx context.Context, cfg *config.Loaded, recs []metrics.Record, from time.Time, providerFilter, accountFilter string, withQuota bool) error {
+	filter := accountFilter
+	if filter == "native" {
+		filter = ""
+	}
+	sums := metrics.AggregateAccounts(recs, from, providerFilter, filter)
+	if accountFilter == "native" {
+		var keep []metrics.AccountSummary
+		for _, s := range sums {
+			if s.AccountID == "" {
+				keep = append(keep, s)
+			}
+		}
+		sums = keep
+	}
+	note := "Token counts are reported by the provider CLIs per invocation. Subscription quota cannot be derived from them; see `quota`."
+	var views []quota.AccountQuota
+	if withQuota {
+		var reg *account.Registry
+		if cfg.Accounts.Enabled {
+			if r, _, err := account.OpenDefault(); err == nil {
+				reg = r
+			}
+		}
+		m := orchestrator.NewQuotaManager(cfg.Config, reg)
+		for _, t := range quota.Targets(reg, providerFilter, true) {
+			if accountFilter != "" && accountFilter != "native" && (t.Account == nil || t.Account.ID != accountFilter) {
+				continue
+			}
+			views = append(views, m.Cached(t))
+		}
+	}
+	if a.jsonOut {
+		if sums == nil {
+			sums = []metrics.AccountSummary{}
+		}
+		return a.printJSON(accountStatsView{Accounts: sums, Quota: views, Note: note})
+	}
+	p := a.out
+	p.Title("Usage by account")
+	if len(sums) == 0 {
+		p.Println("No recorded agent invocations match.")
+	} else {
+		rows := [][]string{{p.Bold("PROVIDER"), p.Bold("ACCOUNT"), p.Bold("CALLS"), p.Bold("OK"), p.Bold("ERRORS"), p.Bold("RESUMED"), p.Bold("INPUT"), p.Bold("OUTPUT"), p.Bold("COST"), p.Bold("LAST USED")}}
+		for _, s := range sums {
+			acc := s.AccountID
+			if acc == "" {
+				acc = "native login"
+			}
+			in, out, cost := "-", "-", "-"
+			if s.Reported.Reported {
+				in, out = ui.Num(s.Reported.InputTokens), ui.Num(s.Reported.OutputTokens)
+			}
+			if s.Reported.CostReported {
+				cost = fmt.Sprintf("$%.4f", s.Reported.CostUSD)
+			}
+			rows = append(rows, []string{s.Provider, acc, fmt.Sprint(s.Invocations), fmt.Sprint(s.Successes), fmt.Sprint(s.Errors),
+				fmt.Sprint(s.SessionReuses), in, out, cost, s.LastUsed.Local().Format("Jan 02 15:04")})
+		}
+		p.Rows(rows)
+	}
+	p.Println(p.Dim("  " + note))
+	if withQuota {
+		p.Println()
+		p.Section("Plan quota (cached; run `quota --refresh` to update)")
+		rows := [][]string{}
+		for _, v := range views {
+			label := v.AccountID
+			if label == "" {
+				label = "native login"
+			}
+			rows = append(rows, []string{v.Provider, label, quota.StatusSegment(v)})
+		}
+		p.Rows(rows)
+	}
+	return nil
 }

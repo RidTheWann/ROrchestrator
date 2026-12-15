@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
@@ -42,21 +43,27 @@ type Options struct {
 // REPL drives the interactive `RO` terminal loop with per-provider session
 // continuity and full integration with ROrchestrator's execution pipeline.
 type REPL struct {
-	opts           Options
-	root           string
-	cfg            *config.Config
-	out            *ui.Printer
-	engine         *orchestrator.Engine
-	history        *History
-	editor         *Editor
-	renderer       *Renderer
-	providerMode   string // auto | claude | antigravity
-	statuses       []orchestrator.ProviderStatus
-	activeSessions map[string]string // provider -> ROrchestrator session ID
+	opts         Options
+	root         string
+	cfg          *config.Config
+	out          *ui.Printer
+	engine       *orchestrator.Engine
+	history      *History
+	editor       *Editor
+	renderer     *Renderer
+	providerMode string // auto | claude | antigravity
+	statuses     []orchestrator.ProviderStatus
+	// activeSessions maps an execution identity (account.IdentityKey:
+	// provider, or provider/account) -> ROrchestrator session ID.
+	activeSessions map[string]string
 	modelOverrides map[string]string // provider -> model override
-	lastUndo       *turnUndo         // pre-turn backup of the most recent editing task
-	pendingPlan    *orchestrator.PlanReport
-	lastArena      *orchestrator.CompeteReport
+	// providerAccounts maps provider -> account ID chosen with /account use.
+	providerAccounts map[string]string
+	effortOverride   string    // /effort <level>
+	routing          string    // /routing, /model auto|manual
+	lastUndo         *turnUndo // pre-turn backup of the most recent editing task
+	pendingPlan      *orchestrator.PlanReport
+	lastArena        *orchestrator.CompeteReport
 }
 
 // New constructs a ready-to-run interactive REPL instance.
@@ -105,17 +112,19 @@ func New(ctx context.Context, opts Options) *REPL {
 	}
 
 	r := &REPL{
-		opts:           opts,
-		root:           opts.Root,
-		cfg:            opts.Cfg,
-		out:            out,
-		engine:         eng,
-		history:        hist,
-		providerMode:   mode,
-		activeSessions: map[string]string{},
-		modelOverrides: map[string]string{},
+		opts:             opts,
+		root:             opts.Root,
+		cfg:              opts.Cfg,
+		out:              out,
+		engine:           eng,
+		history:          hist,
+		providerMode:     mode,
+		activeSessions:   map[string]string{},
+		modelOverrides:   map[string]string{},
+		providerAccounts: map[string]string{},
 	}
 	r.editor = NewEditor(opts.Stdin, opts.Stdout, hist, r.newCompleter())
+	r.editor.SetMenu(slashMenu)
 	r.renderer = NewRenderer(opts.Stdout, out, r.editor.Interactive(), r.editor.Width)
 	return r
 }
@@ -159,7 +168,7 @@ func (r *REPL) Run(ctx context.Context) error {
 		}
 	}
 
-	if !r.opts.Quiet {
+	if !r.opts.Quiet && r.cfg.REPL.ShowChatHeader {
 		r.renderer.StartupScreen(StartupInfo{
 			Version:      version.Version,
 			Providers:    r.statuses,
@@ -168,12 +177,18 @@ func (r *REPL) Run(ctx context.Context) error {
 			ProjectRoot:  r.root,
 			ProviderMode: r.providerMode,
 			SessionLabel: "Ready",
+			Routing:      strings.ToUpper(r.routingMode()),
 		})
+	} else if !r.opts.Quiet {
+		r.out.Println(r.out.Bold("RORCHESTRATOR") + " " + version.Version + r.out.Dim(" · /help for commands"))
 	}
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil
+		}
+		if r.editor.Interactive() && !r.opts.Quiet && r.cfg.REPL.ShowStatusBar {
+			r.out.Println(r.out.Dim(truncateText(r.statusLine(), r.editor.Width()-1)))
 		}
 		input, err := r.editor.ReadPrompt(r.renderer.PromptFor(r.providerMode), r.renderer.ContinuationPrompt())
 		if err != nil {
@@ -238,21 +253,29 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 		close(stopSig)
 	}()
 
-	r.engine.Out = NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	rep0 := NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
+	r.engine.Out = rep0
+	if r.editor.Interactive() {
+		rep0.StartActivity()
+	}
 	preTurn := capturePreTurn(taskCtx, r.engine.Git)
 
 	runOpts := orchestrator.RunOptions{
 		Task:             task,
 		ProviderSessions: cloneStringMap(r.activeSessions),
 		ModelOverrides:   cloneStringMap(r.modelOverrides),
+		ProviderAccounts: cloneStringMap(r.providerAccounts),
+		EffortOverride:   r.effortOverride,
+		Routing:          r.routing,
 	}
 	if r.providerMode == "claude" || r.providerMode == "antigravity" {
 		runOpts.Agent = r.providerMode
 	}
 
 	rep, err := r.engine.Run(taskCtx, runOpts)
+	rep0.StopActivity()
 	if rep != nil && rep.Session != "" && rep.ProviderSession != "" && rep.Decision.Primary != "" {
-		r.activeSessions[rep.Decision.Primary] = rep.Session
+		r.activeSessions[account.IdentityKey(rep.Decision.Primary, rep.Account)] = rep.Session
 	}
 	if rep != nil && len(rep.ChangedFiles) > 0 {
 		if u := buildTurnUndo(context.Background(), r.engine.Git, preTurn, task, rep.ChangedFiles); u != nil {
@@ -283,10 +306,10 @@ func cloneStringMap(m map[string]string) map[string]string {
 	return out
 }
 
-// ActiveSession returns the tracked ROrchestrator session ID for a provider
-// (exposed for diagnostics and testing).
+// ActiveSession returns the tracked ROrchestrator session ID of a provider's
+// current execution identity (exposed for diagnostics and testing).
 func (r *REPL) ActiveSession(providerName string) string {
-	return r.activeSessions[providerName]
+	return r.activeSessions[r.sessionKey(providerName)]
 }
 
 // ProviderMode returns the active interactive provider selection ("auto",

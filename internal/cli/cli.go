@@ -62,6 +62,8 @@ type App struct {
 	color   string
 	quiet   bool
 	verbose bool
+	// account is the global --account selection (RO --account ID "task").
+	account string
 }
 
 type command struct {
@@ -77,6 +79,9 @@ func commands() []command {
 		{"doctor", "Check dependencies, provider CLIs, versions and configuration", (*App).cmdDoctor},
 		{"auth", "Show native provider authentication status (auth status)", (*App).cmdAuth},
 		{"providers", "List AI providers and detected capabilities", (*App).cmdProviders},
+		{"accounts", "Manage provider accounts (add, login, status, use, remove, doctor)", (*App).cmdAccounts},
+		{"quota", "Show plan quota and usage bars reported by the native CLIs", (*App).cmdQuota},
+		{"models", "Show models, thinking-effort support and the model router mode", (*App).cmdModels},
 		{"run", "Run a task with automatic routing", (*App).cmdRun},
 		{"compete", "Run Claude Code vs Antigravity in parallel worktrees and score both", (*App).cmdCompete},
 		{"plan", "Draft a read-only implementation plan (with optional --critique)", (*App).cmdPlan},
@@ -124,6 +129,7 @@ func (a *App) Run(args []string) int {
 	noColor := fs.Bool("no-color", a.color == "never", "")
 	fs.BoolVar(&a.quiet, "quiet", a.quiet, "")
 	fs.BoolVar(&a.quiet, "q", a.quiet, "")
+	fs.StringVar(&a.account, "account", "", "")
 	fs.BoolVar(&a.verbose, "verbose", false, "")
 	fs.BoolVar(&a.verbose, "v", false, "")
 	showVersion := fs.Bool("version", false, "")
@@ -319,6 +325,7 @@ func (a *App) printUsage(w io.Writer) {
 	fmt.Fprintf(w, `
 Global flags:
   -C, --project DIR   Project directory (default: git root of the current directory)
+  --account ID        Run with a specific registered account (see '%[1]s accounts')
   --json              Machine-readable JSON output where supported
   --no-color          Disable colours (also honours NO_COLOR)
   -q, --quiet         Only print results and warnings
@@ -329,13 +336,18 @@ Examples:
   RO
   RO "fix the failing login test"
   RO doctor --json
+  RO --account claude-max-2 "refactor the auth module"
+  RO accounts add claude
+  RO quota --all
+  RO models --provider antigravity
+  RO run --effort high "investigate the flaky upload test"
   RO stats --cache
   RO update --check
   RO completion bash
   rorch run "add pagination to the users endpoint" --agent claude
   rorch review --mode cross-agent
 
-Run '%s <command> --help' for command options.
+Run '%[1]s <command> --help' for command options.
 `, bin)
 }
 
@@ -457,6 +469,52 @@ func printFlags(w io.Writer, fs *flag.FlagSet) {
 
 // groupHelp documents commands that take a subcommand.
 var groupHelp = map[string]string{
+	"accounts": `Usage:
+  RO accounts [list] [--json]                 Registered accounts, defaults and last known auth state
+  RO accounts add claude [<id>] [options]     Register a Claude account with its own profile and sign in
+        --plan LABEL --name NAME --model M      (plan labels are informational, never verified)
+        --native                                Register Claude Code's existing global login instead
+        --no-login                              Register only; sign in later
+  RO accounts add antigravity [<id>]          Register the Antigravity CLI's own login
+  RO accounts login <id>                      Launch the provider's official sign-in for an account
+  RO accounts status [<id>] [--json]          Verify authentication now with the native CLIs
+  RO accounts use <id>                        Use this account for new conversations of its provider
+  RO accounts default <id>                    Make it the provider's default account
+  RO accounts enable|disable <id>
+  RO accounts rename <id> <name> | plan <id> <label> | model <id> <model|->
+  RO accounts remove <id> [--delete-profile] [--yes]
+                                              Unregister; --delete-profile also deletes the profile
+                                              directory and the sign-in stored in it
+  RO accounts doctor [--json]                 Diagnose profiles, permissions and CLI support
+
+Accounts are stored in the user configuration directory, never in a project.
+ROrchestrator stores no credentials: each Claude account signs in with Claude
+Code's own login inside a private CLAUDE_CONFIG_DIR. Antigravity supports a
+single native account: its one profile is named "default", you sign in and
+out yourself with ` + "`agy login` / `agy logout`" + `, and ROrchestrator never switches it.
+Conversations always continue on the account that started them.
+`,
+	"quota": `Usage: RO quota [--all] [--provider claude|antigravity] [--refresh|--cached] [--json]
+
+Shows plan quota as reported by the native CLIs:
+  Antigravity  ` + "`agy usage --json`" + ` (agy 1.5.22+, not with Gemini API key sign-in), per quota group
+  Claude Code  rate-limit events Claude Code emits during runs (five-hour and weekly
+               windows, when reported); otherwise N/A with a link to
+               https://claude.ai/settings/usage
+Values that were not reported are shown as N/A, never as zero.
+`,
+	"models": `Usage: RO models [--provider claude|antigravity] [--refresh|--cached] [--json]
+
+Shows what each provider CLI supports for model and thinking-effort selection:
+  Antigravity  models listed by ` + "`agy models`" + ` for the signed-in account (cached,
+               with the time of the last check; models that disappear are flagged)
+  Claude Code  no model list command: --model takes an alias or full name and
+               Claude Code validates it
+Effort levels come from each CLI's documented --effort flag. ROrchestrator never
+invents models; an unrecognized model list output is reported, not guessed.
+
+Routing: RO run --model ID --effort LEVEL --routing manual|auto|model-auto|effort-auto
+`,
 	"auth": `Usage: rorch auth status
 
 Shows whether each provider CLI reports itself as signed in, using the CLI's
