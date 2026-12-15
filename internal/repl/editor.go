@@ -26,6 +26,8 @@ var ErrInterrupted = errors.New("input interrupted")
 // Editor provides cross-platform terminal line editing with graceful plain-text
 // fallback whenever stdin or stdout is not an interactive TTY (or TERM=dumb).
 type Editor struct {
+	// shiftTab runs on Shift+Tab (cycling the permission mode).
+	shiftTab    func()
 	in          io.Reader
 	out         io.Writer
 	inFile      *os.File
@@ -53,6 +55,9 @@ func (e *Editor) SetDraft(text string) { e.draft = text }
 // SetFrame draws the interactive input inside f (nil restores the plain
 // prompt line). It has no effect on piped input.
 func (e *Editor) SetFrame(f *Frame) { e.frame = f }
+
+// SetShiftTab sets what Shift+Tab does (the box is redrawn after it).
+func (e *Editor) SetShiftTab(f func()) { e.shiftTab = f }
 
 // SetMenu sets the slash-command menu provider.
 func (e *Editor) SetMenu(f func(prefix string) []string) { e.menu = f }
@@ -776,6 +781,11 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 			case "[F", "[4~", "OF": // End
 				cursor = len(buf)
 				redraw()
+			case "[Z": // Shift+Tab
+				if e.shiftTab != nil {
+					e.shiftTab()
+					redraw()
+				}
 			case "[3~": // Delete
 				if cursor < len(buf) {
 					buf = append(buf[:cursor], buf[cursor+1:]...)

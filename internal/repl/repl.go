@@ -56,8 +56,11 @@ type REPL struct {
 	renderer     *Renderer
 	providerMode string // auto | claude | antigravity | manual
 	// saved totals the tokens saved in this session (the bar under the box).
-	saved    savings
-	statuses []orchestrator.ProviderStatus
+	saved savings
+	// permOverride is the permission mode chosen with Shift+Tab ("" uses
+	// [permissions] policy).
+	permOverride string
+	statuses     []orchestrator.ProviderStatus
 	// activeSessions maps an execution identity (account.IdentityKey:
 	// provider, or provider/account) -> ROrchestrator session ID.
 	activeSessions map[string]string
@@ -147,6 +150,7 @@ func New(ctx context.Context, opts Options) *REPL {
 	if r.editor.Interactive() {
 		scr.enable(r.editor.Width)
 		r.editor.SetFrame(r.inputFrame())
+		r.editor.SetShiftTab(r.cycleMode)
 	}
 	return r
 }
@@ -181,7 +185,7 @@ func (r *REPL) inputFrame() *Frame {
 			if r.opts.Quiet || !r.cfg.REPL.ShowStatusBar {
 				return []string{"  /help for commands"}
 			}
-			return []string{"  " + r.statusLine() + " · /help", "  " + r.savingsLine()}
+			return []string{"  " + r.modeLabel() + " · " + r.statusLine() + " · /help", "  " + r.savingsLine()}
 		},
 		Echo: func(text string, first bool) string { return r.echoPrompt(text, first) },
 	}
@@ -300,6 +304,12 @@ func (r *REPL) Run(ctx context.Context) error {
 		}
 		r.history.Add(trimmed)
 
+		// "!command" runs a shell command in the project, like a terminal.
+		if strings.HasPrefix(trimmed, "!") {
+			r.runShell(ctx, strings.TrimSpace(trimmed[1:]))
+			continue
+		}
+
 		// Natural-language prompts never trigger slash commands unless they
 		// explicitly begin with "/".
 		if strings.HasPrefix(trimmed, "/") {
@@ -392,6 +402,7 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 		ProviderAccounts: cloneStringMap(r.providerAccounts),
 		EffortOverride:   r.effortOverride,
 		Routing:          r.routing,
+		Permission:       r.permOverride,
 	}
 	switch r.providerMode {
 	case "claude", "antigravity":
