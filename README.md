@@ -169,6 +169,9 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 | `/models [refresh\|capabilities\|<model>]` | Models with capability states, a fresh discovery, or one model's details |
 | `/effort [auto\|low\|medium\|high\|xhigh\|max]` | Show or set thinking effort (unsupported levels are lowered, never sent) |
 | `/routing [manual\|auto\|model-auto\|effort-auto]` | Routing mode for this interactive session |
+| `/computer [on\|off]` | Let Claude Code use your Chrome (Claude in Chrome) for the next tasks |
+| `!command` | Run a shell command in the project and show its output |
+| Shift+Tab | Switch the permission mode of the next tasks (edits on / read-only) |
 | `/account [list\|use <id>\|status [<id>]\|default <id>]` | Show or switch accounts for new conversations |
 | `/accounts` | Registered accounts and the Antigravity native-profile panel |
 | `/quota` / `/usage` | Plan quota as reported by the native CLIs (`/quota refresh`) |
@@ -523,7 +526,7 @@ Configuration merges in three layers (unknown keys are rejected and values are v
 3. Project config: `.rorch/config.toml`
 
 > [!TIP]
-> **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `permissions.claude_disallowed_tools`, `quality.commands`, `quality.command_timeout`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`, however their names are capitalized. Any later edit revokes trust automatically.
+> **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `permissions.claude_disallowed_tools`, `permissions.allow_personal_tools`, `[computer]`, `quality.commands`, `quality.command_timeout`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`, however their names are capitalized. Any later edit revokes trust automatically.
 
 New in v0.9.5: `[arena]` (`isolation`, `copy_max_mb`) and `[session] retention_days / transfer_budget_tokens / interrupted_after`. New in v0.9: `[router.provider_selection]` (strategy, priority, per-task preferences, capability requirements, and local history settings). New in v0.8: `[accounts]` (user config only, never from a project), `[router]` and `[repl] show_chat_header / show_status_bar`. Existing v0.8 and v0.7 configurations load unchanged without migration. See [docs/router.md](docs/router.md) and [docs/accounts.md](docs/accounts.md).
 
@@ -612,6 +615,10 @@ claude_disallowed_tools = [
   "Bash(git reset --hard:*)", "Bash(curl:*)", "Bash(wget:*)"
 ]
 # claude_allowed_tools = ["Bash(go test:*)", "mcp__blender"]  # restricted key in project config; mcp__<server> allows an MCP server's tools
+allow_personal_tools = true      # pre-approve your own MCP servers, enabled plugins' servers and skills for Claude Code (restricted)
+
+[computer]
+browser = false                  # Claude in Chrome for Claude Code runs (/computer on, RO run --browser); restricted
 
 [review]
 cross_review = "auto"            # auto (high-risk tasks) | always | off

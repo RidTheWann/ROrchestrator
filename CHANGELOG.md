@@ -5,6 +5,51 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- **The input box stays on screen while a task runs.** The activity line,
+  the box and a hint stay at the bottom of the terminal; output scrolls
+  above them. Text typed meanwhile is kept: Enter queues it as the next
+  message, sent when the task ends (a stopped task puts it back in the box
+  instead). Esc with nothing typed stops the task, like Ctrl+C.
+- **Your own MCP servers, plugin servers and skills are pre-approved for
+  Claude Code** (`[permissions] allow_personal_tools`, on by default). A
+  headless run cannot ask for permission, so their tools used to be denied
+  ("needs approval"). RO now adds `--allowedTools` rules for user-scope
+  servers, local-scope servers of the project, the MCP servers of enabled
+  plugins (`mcp__plugin_<plugin>_<server>`) and the `Skill` tool, for native
+  logins and isolated accounts, in runs that edit. A repository's own
+  `.mcp.json` servers are never approved; the key is restricted in project
+  configs. agy keeps its own setup: `RO accounts sync-agy` gives it yours.
+- **Computer use through Claude in Chrome.** `/computer on`, `RO run
+  --browser` or `[computer] browser = true` start Claude Code with
+  `--chrome` (when its `--help` lists it) and pre-approve its browser
+  tools, so it can open pages, click, type and read them in your Chrome.
+  Read-only runs never use it; agy says it cannot.
+- **Tokens saved bar** under the input box: the prompt tokens kept out of
+  this session's prompts by targeted context, deduplication, compression
+  and output filtering, the share of prompt size that is, and the cache
+  reads providers report.
+- **Shift+Tab** switches the permission mode of the next tasks (edits on /
+  read-only), shown under the box. **`!command`** runs a shell command in
+  the project and prints its output.
+- **Grounded answers.** Every prompt asks the agent to base claims on files
+  it opened and commands it ran, never to invent names, APIs or results,
+  and never to say tests pass without running them. When a reply says
+  tests pass but no test run was seen, the summary flags the claim as
+  unconfirmed.
+
+### Changed
+
+- Interactive output is word-wrapped to the terminal width, and wrapped
+  lines continue under their text instead of at column 0. Sent prompts
+  are shaded, with a blank line between each reply and the next prompt.
+- Python verification uses pytest when the project configures it or it is
+  installed, and otherwise the standard library's `unittest`. A project
+  without Python test files gets no test check (pytest failed with "no
+  tests collected"), and a `tests/` folder in a non-Python project no
+  longer adds one.
+
 ### Fixed
 
 - Tool calls in interactive mode showed as a blue emoji square on Windows

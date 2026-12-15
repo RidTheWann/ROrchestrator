@@ -24,6 +24,7 @@ prints data accepts `--json`.
 Global flags:
 - `RO --agent claude|antigravity "<task>"` (explicit provider override; also `RO run --agent ...`)
 - `RO --account <id> "<task>"` (also `RO run --account <id>`)
+- `RO run --browser "<task>"` (Claude in Chrome for this run; see `[computer] browser`)
 
 See [accounts.md](accounts.md).
 
@@ -173,6 +174,9 @@ no subscription percentage or cost is derived from them.
 | `/model auto` · `/model manual` · `/model list` · `/model <name>` · `/model default` | Model routing and overrides |
 | `/effort` · `/effort auto` · `/effort <level>` | Thinking effort |
 | `/routing [manual\|auto\|model-auto\|effort-auto]` | Routing mode for this interactive session |
+| `/computer [on\|off]` | Claude in Chrome for the next tasks: Claude Code can open pages, click, type and read them in your Chrome |
+| `!command` | Run a shell command in the project (`sh -c`, or `cmd /C` on Windows); Ctrl+C stops it |
+| Shift+Tab | Switch the permission mode of the next tasks between the configured policy and edits on / read-only |
 | `/models` · `/models refresh` · `/models capabilities` · `/models <model>` | Models, capabilities and details (same data as `RO models`) |
 | `/session info` | Session ID, identity, status, routing, last execution, transfer origin |
 | `/session transfer <provider> [account]` | Transfer the current session's context to another provider or account |
