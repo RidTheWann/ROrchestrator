@@ -148,7 +148,7 @@ func TestDeniedActionWithoutResultFails(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 	all := strings.Join(rep.Warnings, "\n")
-	for _, want := range []string{"e.g. command(Get-ChildItem)", "/mode auto", "permissions.allow in agy's settings.json"} {
+	for _, want := range []string{"e.g. command(Get-ChildItem)", "/mode auto", "permissions.allow in ~/.gemini/antigravity-cli/settings.json", "command(regex:"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("warnings miss %q:\n%s", want, all)
 		}
