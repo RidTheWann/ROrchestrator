@@ -84,7 +84,7 @@ Running `RO` (or `rorch interactive`) inside a repository opens the interactive 
 |                   RORCHESTRATOR                    |
 |                AI Coding Assistant                 |
 +----------------------------------------------------+
-| Version      : v0.5.0                              |
+| Version      : v0.7.0                              |
 | Claude Code  : Connected                           |
 | Antigravity  : Connected                           |
 | Cache Engine : Active (42 entries)                 |
@@ -180,7 +180,7 @@ irm https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/install.ps1 
 
 Custom flags when invoking [install.ps1](install.ps1) directly:
 ```powershell
-.\install.ps1 -Version v0.5.0
+.\install.ps1 -Version v0.7.0
 .\install.ps1 -InstallDir "$env:LOCALAPPDATA\Programs\ROrchestrator\bin" -NoPathModify
 ```
 
@@ -194,7 +194,7 @@ curl -fsSL https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/insta
 - On case-sensitive filesystems (Linux, case-sensitive APFS), the primary command is uppercase **`RO`**.
 - Pin a version or custom directory via environment variables:
   ```sh
-  RORCH_VERSION=v0.5.0 RORCH_INSTALL_DIR="$HOME/.local/bin" \
+  RORCH_VERSION=v0.7.0 RORCH_INSTALL_DIR="$HOME/.local/bin" \
     curl -fsSL https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/install.sh | sh
   ```
 - If `$HOME/.local/bin` is not in your `PATH`, add it to your shell profile:
