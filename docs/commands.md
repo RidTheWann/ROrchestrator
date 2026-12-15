@@ -25,6 +25,7 @@ Global flags:
 - `RO --agent claude|antigravity "<task>"` (explicit provider override; also `RO run --agent ...`)
 - `RO --account <id> "<task>"` (also `RO run --account <id>`)
 - `RO run --browser "<task>"` (Claude in Chrome for this run; see `[computer] browser`)
+- `RO run --permission auto|manual|read-only|bypass|ultra "<task>"` (`bypass` and `ultra` ask for confirmation, or pass `--yes`)
 
 See [accounts.md](accounts.md).
 
@@ -176,7 +177,8 @@ no subscription percentage or cost is derived from them.
 | `/routing [manual\|auto\|model-auto\|effort-auto]` | Routing mode for this interactive session |
 | `/computer [on\|off]` | Claude in Chrome for the next tasks: Claude Code can open pages, click, type and read them in your Chrome |
 | `!command` | Run a shell command in the project (`sh -c`, or `cmd /C` on Windows); Ctrl+C stops it |
-| Shift+Tab | Switch the permission mode of the next tasks between the configured policy and edits on / read-only |
+| `/mode [manual\|auto\|read-only\|bypass\|ultra]` | Show or set the permission mode of the next tasks (aliases `/permission`, `/permissions`). `bypass` and `ultra` print a warning; choosing one is the confirmation |
+| Shift+Tab | Switch the permission mode of the next tasks: manual → auto → read-only, plus bypass / ultra once chosen with `/mode` (or set as `permissions.policy`) |
 | `/models` · `/models refresh` · `/models capabilities` · `/models <model>` | Models, capabilities and details (same data as `RO models`) |
 | `/session info` | Session ID, identity, status, routing, last execution, transfer origin |
 | `/session transfer <provider> [account]` | Transfer the current session's context to another provider or account |

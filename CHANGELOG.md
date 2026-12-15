@@ -46,6 +46,14 @@ All notable changes to ROrchestrator are listed here. Versions follow
   The summary shows the chain, e.g. `antigravity planned → claude
   implemented → antigravity reviewed: approved`.
 
+- **Permission modes: manual, auto, bypass and ultra bypass.** `/mode`,
+  Shift+Tab, `RO run --permission` and `[permissions] policy` take
+  `manual` (= `edit`), `auto` (Claude Code's auto mode, agy `--mode
+  auto`), `read-only`, `bypass` (= `full`) and the new `ultra`, which
+  also drops RO's deny list (`rm -rf`, `sudo`, `git push`, `curl`, ...)
+  so nothing is blocked. Both bypass modes need a confirmation: `--yes`,
+  or choosing them with `/mode`.
+
 ### Changed
 
 - **Balanced routing** (`[router.provider_selection] balance`, on by
@@ -54,6 +62,8 @@ All notable changes to ROrchestrator are listed here. Versions follow
   architecture and complex work to Claude Code, unless your
   `task_preferences` say otherwise; and when one provider handled most of
   the recent runs, the other gets a small boost.
+- A `permissions.policy = "full"` in your user config works in interactive
+  mode; it used to stop every task with "re-run with --yes".
 - Interactive output is word-wrapped to the terminal width, and wrapped
   lines continue under their text instead of at column 0. Sent prompts
   are shaded, with a blank line between each reply and the next prompt.

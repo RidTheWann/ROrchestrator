@@ -170,8 +170,9 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 | `/effort [auto\|low\|medium\|high\|xhigh\|max]` | Show or set thinking effort (unsupported levels are lowered, never sent) |
 | `/routing [manual\|auto\|model-auto\|effort-auto]` | Routing mode for this interactive session |
 | `/computer [on\|off]` | Let Claude Code use your Chrome (Claude in Chrome) for the next tasks |
+| `/mode [manual\|auto\|read-only\|bypass\|ultra]` | Show or set the permission mode of the next tasks |
 | `!command` | Run a shell command in the project and show its output |
-| Shift+Tab | Switch the permission mode of the next tasks (edits on / read-only) |
+| Shift+Tab | Switch the permission mode of the next tasks: manual → auto → read-only (plus bypass / ultra once chosen with `/mode`) |
 | `/account [list\|use <id>\|status [<id>]\|default <id>]` | Show or switch accounts for new conversations |
 | `/accounts` | Registered accounts and the Antigravity native-profile panel |
 | `/quota` / `/usage` | Plan quota as reported by the native CLIs (`/quota refresh`) |
@@ -406,7 +407,7 @@ RO config trust                                      # trust restricted keys in 
 | `--account ID` | Run with a registered account (its provider is used) |
 | `--model ID`, `--effort LEVEL`, `--routing MODE` | Override the model, the thinking effort (`low`…`max`) or the model routing mode |
 | `--mode auto\|claude\|antigravity\|manual\|cross-review` | Routing mode for this run (`cross-agent` alias supported) |
-| `--permission read-only\|edit\|full` | Override permission policy (`full` always requires confirmation or `--yes`) |
+| `--permission read-only\|manual\|auto\|bypass\|ultra` | Override the permission mode (`edit` = `manual`, `full` = `bypass`; `bypass` and `ultra` always require confirmation or `--yes`) |
 | `--dry-run`, `--show-prompt` | Inspect routing, context selection, and assembled prompt without calling a provider |
 | `--no-verify`, `--no-review` | Skip automated verification or cross-agent review |
 | `--continue`, `--session <id>`, `--new-session` | Control native session reuse |
@@ -532,11 +533,15 @@ New in v0.9.5: `[arena]` (`isolation`, `copy_max_mb`) and `[session] retention_d
 
 ### Permission Policies
 
-| Policy | Claude Code | Antigravity |
+| Mode (policy) | Claude Code | Antigravity |
 |---|---|---|
 | `read-only` | `--permission-mode dontAsk` (or `plan` on older CLIs); read/search tools only | `--mode plan` |
-| `edit` *(default)* | `--permission-mode acceptEdits` + disallowed destructive tools | `--mode accept-edits` |
-| `full` | `--permission-mode bypassPermissions` *(requires confirmation or `--yes`)* | `--dangerously-skip-permissions` *(requires confirmation or `--yes`)* |
+| `manual` (`edit`, *default*) | `--permission-mode acceptEdits` + disallowed destructive tools; other tools only when pre-approved | `--mode accept-edits` |
+| `auto` | `--permission-mode auto`: Claude Code's classifier approves safe actions and blocks risky ones (`acceptEdits` on versions without it) + disallowed destructive tools | `--mode auto` |
+| `bypass` (`full`) | `--permission-mode bypassPermissions`; `claude_disallowed_tools` still apply *(requires confirmation or `--yes`)* | `--dangerously-skip-permissions` *(requires confirmation or `--yes`)* |
+| `ultra` | `--permission-mode bypassPermissions` with **no** disallowed tools: `rm -rf`, `sudo`, `git push`, `curl`, ... are allowed *(requires confirmation or `--yes`)* | `--dangerously-skip-permissions` *(requires confirmation or `--yes`)* |
+
+In interactive mode, `/mode bypass` or `/mode ultra` is the confirmation; Shift+Tab then cycles through it too. Questions and reviews always run read-only, whatever the mode. Use `bypass` and `ultra` only in a project you can restore (git, `/undo`, `/checkpoint`).
 
 <details>
 <summary><strong>Full default configuration (TOML)</strong> — click to expand</summary>
@@ -611,7 +616,7 @@ isolation = "auto"               # auto (worktree in a git repo with a commit, e
 copy_max_mb = 2048               # size limit per sandbox copy in copy mode
 
 [permissions]
-policy = "edit"                  # read-only | edit | full
+policy = "edit"                  # read-only | edit (manual) | auto | full (bypass) | ultra
 claude_disallowed_tools = [
   "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)",
   "Bash(git reset --hard:*)", "Bash(curl:*)", "Bash(wget:*)"

@@ -360,11 +360,22 @@ func BuildArgs(req provider.TaskRequest, caps provider.Capabilities) ([]string, 
 		} else if caps.HasMode("plan") {
 			mode = "plan"
 		}
-	case provider.PermFull:
+	case provider.PermFull, provider.PermUltra:
 		if !caps.HasMode("bypassPermissions") {
 			return nil, fmt.Errorf("%w: claude permission mode bypassPermissions not detected", provider.ErrUnsupported)
 		}
 		mode = "bypassPermissions"
+		if req.Permission == provider.PermUltra {
+			// Ultra bypass: no deny rules either.
+			disallowed = nil
+		}
+	case provider.PermAuto:
+		switch {
+		case caps.HasMode("auto"):
+			mode = "auto"
+		case caps.HasMode("acceptEdits"):
+			mode = "acceptEdits"
+		}
 	default: // edit
 		if caps.HasMode("acceptEdits") {
 			mode = "acceptEdits"
@@ -375,7 +386,7 @@ func BuildArgs(req provider.TaskRequest, caps provider.Capabilities) ([]string, 
 			return nil, fmt.Errorf("%w: claude --chrome not detected (update Claude Code with `claude update`)", provider.ErrUnsupported)
 		}
 		args = append(args, "--chrome")
-		if req.Permission != provider.PermFull {
+		if !provider.IsBypass(req.Permission) {
 			// The browser tools cannot be approved in a headless run.
 			allowed = append(allowed, BrowserToolRule)
 		}
@@ -383,7 +394,7 @@ func BuildArgs(req provider.TaskRequest, caps provider.Capabilities) ([]string, 
 	if mode != "" {
 		args = append(args, "--permission-mode", mode)
 	}
-	if caps.Has("--permission-prompts") && req.Permission != provider.PermFull {
+	if caps.Has("--permission-prompts") && !provider.IsBypass(req.Permission) {
 		// Nobody can answer prompts in a headless run: deny instead of hang.
 		args = append(args, "--permission-prompts", "none")
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
+	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/contextpack"
 	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
@@ -354,8 +355,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	if opts.NoReview {
 		rep.Decision.Review, decision.Review = false, false
 	}
-	if decision.Permission == provider.PermFull && !opts.ConfirmFull {
-		return rep, fmt.Errorf("%w: permission policy \"full\" lets the agent run any command without approval; re-run with --yes to confirm", ErrNeedsConfirmation)
+	if provider.IsBypass(decision.Permission) && !opts.ConfirmFull {
+		return rep, fmt.Errorf("%w: permission policy %q (%s) lets the agent run any command without approval; re-run with --yes to confirm", ErrNeedsConfirmation, decision.Permission, config.PolicyLabel(decision.Permission))
 	}
 	if decision.BudgetTokens < q.BudgetTokens || decision.MaxFiles < q.MaxFiles {
 		q = e.query(opts.Task, decision.BudgetTokens, decision.MaxFiles, nil)

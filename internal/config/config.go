@@ -22,8 +22,45 @@ const (
 const (
 	PolicyReadOnly = "read-only"
 	PolicyEdit     = "edit"
+	PolicyAuto     = "auto"
 	PolicyFull     = "full"
+	PolicyUltra    = "ultra"
 )
+
+// NormalizePolicy maps the names people use for permission policies to
+// the canonical ones: "manual" → "edit", "bypass" → "full",
+// "ultra-bypass" → "ultra", "readonly" → "read-only". It returns "" for an
+// unknown name.
+func NormalizePolicy(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "read-only", "readonly", "read_only", "ro", "plan":
+		return PolicyReadOnly
+	case "edit", "manual", "accept-edits", "acceptedits":
+		return PolicyEdit
+	case "auto":
+		return PolicyAuto
+	case "full", "bypass", "bypass-permissions", "bypasspermissions":
+		return PolicyFull
+	case "ultra", "ultra-bypass", "ultrabypass", "ultra_bypass":
+		return PolicyUltra
+	}
+	return ""
+}
+
+// PolicyLabel is the name shown to people for a permission policy.
+func PolicyLabel(perm string) string {
+	switch perm {
+	case PolicyReadOnly:
+		return "read-only"
+	case PolicyAuto:
+		return "auto"
+	case PolicyFull:
+		return "bypass"
+	case PolicyUltra:
+		return "ultra bypass"
+	}
+	return "manual"
+}
 
 // Duration is a time.Duration that (un)marshals as a Go duration string.
 type Duration struct{ time.Duration }
@@ -563,7 +600,7 @@ func (c *Config) Validate() error {
 	oneOf("general.routing_mode", c.General.RoutingMode, ModeAuto, ModeClaude, ModeAntigravity, ModeManual, ModeCrossReview)
 	oneOf("general.log_level", c.General.LogLevel, "error", "warn", "info", "debug")
 	oneOf("general.color", c.General.Color, "auto", "always", "never")
-	oneOf("permissions.policy", c.Permissions.Policy, PolicyReadOnly, PolicyEdit, PolicyFull)
+	oneOf("permissions.policy", c.Permissions.Policy, PolicyReadOnly, PolicyEdit, PolicyAuto, PolicyFull, PolicyUltra)
 	oneOf("review.cross_review", c.Review.CrossReview, "off", "auto", "always")
 	if c.Router.Collaboration != "" {
 		oneOf("router.collaboration", c.Router.Collaboration, "off", "auto", "always")

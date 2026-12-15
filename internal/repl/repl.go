@@ -16,6 +16,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
 	"github.com/RidTheWann/ROrchestrator/internal/version"
 )
@@ -60,7 +61,9 @@ type REPL struct {
 	// permOverride is the permission mode chosen with Shift+Tab ("" uses
 	// [permissions] policy).
 	permOverride string
-	statuses     []orchestrator.ProviderStatus
+	// bypassModes are the bypass modes turned on with /mode this session.
+	bypassModes map[string]bool
+	statuses    []orchestrator.ProviderStatus
 	// activeSessions maps an execution identity (account.IdentityKey:
 	// provider, or provider/account) -> ROrchestrator session ID.
 	activeSessions map[string]string
@@ -403,6 +406,9 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 		EffortOverride:   r.effortOverride,
 		Routing:          r.routing,
 		Permission:       r.permOverride,
+		// A bypass mode is either the user's own configured policy (a
+		// project config cannot set it) or was chosen with /mode.
+		ConfirmFull: provider.IsBypass(r.mode()),
 	}
 	switch r.providerMode {
 	case "claude", "antigravity":

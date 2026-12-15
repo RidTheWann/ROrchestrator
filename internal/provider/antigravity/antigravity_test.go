@@ -193,3 +193,24 @@ func TestDescribeModelSelection(t *testing.T) {
 		t.Fatalf("selection without models command: %+v", sel)
 	}
 }
+
+func TestPermissionModeArgs(t *testing.T) {
+	caps := ParseCapabilities("-p, --print\n --output-format text|json|stream-json\n --mode <accept-edits|auto|plan>\n --dangerously-skip-permissions")
+	for perm, want := range map[string]string{
+		provider.PermEdit:     "--mode accept-edits",
+		provider.PermAuto:     "--mode auto",
+		provider.PermReadOnly: "--mode plan",
+		provider.PermFull:     "--dangerously-skip-permissions",
+		provider.PermUltra:    "--dangerously-skip-permissions",
+	} {
+		inv, err := BuildInvocation(provider.TaskRequest{Prompt: "hi", Permission: perm}, caps)
+		if err != nil || !strings.Contains(strings.Join(inv.Args, " "), want) {
+			t.Fatalf("%s: %v %v", perm, inv.Args, err)
+		}
+	}
+	old := ParseCapabilities("-p, --print\n --output-format text|json|stream-json\n --mode accept-edits|plan")
+	inv, err := BuildInvocation(provider.TaskRequest{Prompt: "hi", Permission: provider.PermAuto}, old)
+	if err != nil || !strings.Contains(strings.Join(inv.Args, " "), "--mode accept-edits") {
+		t.Fatalf("auto fallback: %v %v", inv.Args, err)
+	}
+}

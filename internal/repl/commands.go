@@ -53,6 +53,7 @@ var slashCommands = []struct {
 	{"/models", "Show models and capabilities (/models refresh|capabilities|<model>)"},
 	{"/effort", "Show or set thinking effort (/effort auto|low|medium|high|xhigh|max)"},
 	{"/routing", "Show or set model routing (/routing manual|auto|model-auto|effort-auto)"},
+	{"/mode", "Show or set the permission mode (/mode manual|auto|read-only|bypass|ultra)"},
 	{"/computer", "Let Claude Code use your Chrome: open pages, click, type, read (/computer on|off)"},
 	{"/stats", "Show usage statistics (/stats cache for Cache Intelligence)"},
 	{"/doctor", "Run environment, provider CLI, and configuration diagnostics"},
@@ -82,6 +83,7 @@ func SlashCommandCompletions(prefix string) []string {
 		"/models", "/models refresh", "/models capabilities ",
 		"/effort", "/effort auto", "/effort low", "/effort medium", "/effort high", "/effort xhigh", "/effort max",
 		"/computer", "/computer on", "/computer off",
+		"/mode", "/mode manual", "/mode auto", "/mode read-only", "/mode bypass", "/mode ultra",
 		"/routing", "/routing manual", "/routing auto", "/routing model-auto", "/routing effort-auto",
 		"/account", "/account list", "/account use ", "/account status", "/account default ",
 		"/accounts", "/quota", "/quota refresh", "/usage", "/history", "/history clear", "/update",
@@ -160,6 +162,8 @@ func (r *REPL) handleSlashCommand(ctx context.Context, raw string) (exit bool) {
 		r.cmdEffort(args)
 	case "/routing":
 		r.cmdRouting(args)
+	case "/mode", "/permission", "/permissions":
+		r.cmdMode(args)
 	case "/computer", "/browser":
 		r.cmdComputer(args)
 	case "/account":
@@ -210,7 +214,7 @@ func (r *REPL) cmdHelp() {
 		{"Ctrl+G", "Compose the prompt in $VISUAL / $EDITOR"},
 		{"Esc", "Discard the current input"},
 		{"Ctrl+L", "Clear the screen"},
-		{"Shift+Tab", "Switch the permission mode for the next tasks (edits on / read-only)"},
+		{"Shift+Tab", "Switch the permission mode for the next tasks (manual / auto / read-only, plus bypass modes chosen with /mode)"},
 		{"!command", "Run a shell command in the project (!git status); Ctrl+C stops it"},
 		{"While a task runs", "Keep typing: Enter queues the message for when the task ends; Esc stops the task"},
 		{"Ctrl+C", "Cancel current input line or abort running task"},
@@ -236,7 +240,7 @@ func (r *REPL) cmdStatus(ctx context.Context) {
 		{"Project", r.root},
 		{"Provider routing", strings.ToUpper(r.providerMode)},
 		{"Cache engine", cacheStatus},
-		{"Permission policy", r.cfg.Permissions.Policy},
+		{"Permission mode", config.PolicyLabel(r.mode())},
 	}
 	for _, st := range r.statuses {
 		rows = append(rows, []string{st.DisplayName, formatProviderDetail(st)})

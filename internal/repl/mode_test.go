@@ -37,12 +37,26 @@ func TestShellCommandAndModeCycle(t *testing.T) {
 	if r.mode() != config.PolicyEdit || !strings.Contains(r.modeLabel(), "edits on") {
 		t.Fatalf("mode %q", r.mode())
 	}
-	r.cycleMode()
-	if r.mode() != config.PolicyReadOnly || r.permOverride != config.PolicyReadOnly || !strings.Contains(r.modeLabel(), "read-only") {
-		t.Fatalf("after Shift+Tab: %q", r.mode())
+	// Shift+Tab: manual → auto → read-only → manual. The bypass modes are
+	// not offered until chosen with /mode.
+	for _, want := range []string{config.PolicyAuto, config.PolicyReadOnly, config.PolicyEdit} {
+		r.cycleMode()
+		if r.mode() != want {
+			t.Fatalf("after Shift+Tab: %q, want %q", r.mode(), want)
+		}
+	}
+	if r.permOverride != "" || !strings.Contains(r.modeLabel(), "manual") {
+		t.Fatalf("cycle did not wrap: %q %q", r.mode(), r.permOverride)
+	}
+	r.cmdMode([]string{"ultra", "bypass"})
+	if r.mode() != config.PolicyUltra || !strings.Contains(r.modeLabel(), "ultra bypass") {
+		t.Fatalf("/mode ultra bypass: %q", r.mode())
+	}
+	if got := strings.Join(r.modes(), ","); got != "edit,auto,read-only,ultra" {
+		t.Fatalf("modes %s", got)
 	}
 	r.cycleMode()
-	if r.mode() != config.PolicyEdit || r.permOverride != "" {
-		t.Fatalf("cycle did not wrap: %q %q", r.mode(), r.permOverride)
+	if r.mode() != config.PolicyEdit {
+		t.Fatalf("after ultra: %q", r.mode())
 	}
 }

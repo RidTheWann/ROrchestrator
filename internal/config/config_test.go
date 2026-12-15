@@ -308,3 +308,27 @@ window = "168h"
 		}
 	}
 }
+
+func TestPermissionPolicyNames(t *testing.T) {
+	for in, want := range map[string]string{
+		"manual": PolicyEdit, "edit": PolicyEdit, "auto": PolicyAuto, "read-only": PolicyReadOnly, "readonly": PolicyReadOnly,
+		"bypass": PolicyFull, "full": PolicyFull, "Ultra Bypass": "", "ultra-bypass": PolicyUltra, "ultra": PolicyUltra, "yolo": "",
+	} {
+		if got := NormalizePolicy(in); got != want {
+			t.Errorf("NormalizePolicy(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if PolicyLabel(PolicyFull) != "bypass" || PolicyLabel(PolicyUltra) != "ultra bypass" || PolicyLabel(PolicyEdit) != "manual" {
+		t.Fatal("labels")
+	}
+	cfgDir, root := isolate(t)
+	os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("[permissions]\npolicy = \"bypass\"\n"), 0o600)
+	l, err := Load(root)
+	if err != nil || l.Permissions.Policy != PolicyFull {
+		t.Fatalf("policy %q %v", l.Permissions.Policy, err)
+	}
+	os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("[permissions]\npolicy = \"ultra\"\n"), 0o600)
+	if l, err = Load(root); err != nil || l.Permissions.Policy != PolicyUltra {
+		t.Fatalf("policy %v", err)
+	}
+}

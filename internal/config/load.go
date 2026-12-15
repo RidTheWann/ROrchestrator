@@ -180,6 +180,9 @@ func Load(projectRoot string) (*Loaded, error) {
 			return nil, err
 		}
 	}
+	if p := NormalizePolicy(cfg.Permissions.Policy); p != "" {
+		cfg.Permissions.Policy = p // "manual", "bypass", "ultra-bypass", ...
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}

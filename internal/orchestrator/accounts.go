@@ -291,7 +291,7 @@ func (e *Engine) inheritPersonal(ctx context.Context, p provider.Provider, provi
 			e.Out.Info(fmt.Sprintf("account %s inherits from your personal Claude Code config: %s", a.ID, strings.Join(parts, "; ")))
 		}
 	}
-	if req.Permission != provider.PermFull && len(in.MCPServers) > 0 {
+	if !provider.IsBypass(req.Permission) && len(in.MCPServers) > 0 {
 		if need := account.MCPServersNeedingApproval(in.MCPServers, req.AllowedTools); len(need) > 0 {
 			rules := make([]string, len(need))
 			for i, n := range need {
@@ -312,7 +312,7 @@ func (e *Engine) allowPersonalTools(providerName string, a *account.Account, wor
 	if providerName != "claude" || e.Cfg == nil || !e.Cfg.Permissions.AllowPersonalTools {
 		return
 	}
-	if req.Permission == provider.PermReadOnly || req.Permission == provider.PermFull {
+	if req.Permission == provider.PermReadOnly || provider.IsBypass(req.Permission) {
 		return
 	}
 	personal := e.PersonalClaude
