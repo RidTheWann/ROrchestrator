@@ -29,6 +29,8 @@ var restrictedKeys = []string{
 	"permissions.policy",
 	"permissions.claude_allowed_tools",
 	"permissions.claude_disallowed_tools",
+	"permissions.allow_personal_tools",
+	"computer",
 	"quality.commands",
 	"quality.command_timeout",
 	"security",
@@ -178,6 +180,9 @@ func Load(projectRoot string) (*Loaded, error) {
 			return nil, err
 		}
 	}
+	if p := NormalizePolicy(cfg.Permissions.Policy); p != "" {
+		cfg.Permissions.Policy = p // "manual", "bypass", "ultra-bypass", ...
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -281,6 +286,8 @@ type restrictedValues struct {
 	Policy        string
 	Allowed       []string
 	Disallowed    []string
+	PersonalTools bool
+	Computer      Computer
 	Commands      Commands
 	Security      Security
 	Timeout       Duration
@@ -308,9 +315,11 @@ func cloneArgv(cmds [][]string) [][]string {
 
 func captureRestricted(c *Config) restrictedValues {
 	r := restrictedValues{
-		Policy:     c.Permissions.Policy,
-		Allowed:    cloneStrings(c.Permissions.ClaudeAllowedTools),
-		Disallowed: cloneStrings(c.Permissions.ClaudeDisallowedTools),
+		Policy:        c.Permissions.Policy,
+		Allowed:       cloneStrings(c.Permissions.ClaudeAllowedTools),
+		Disallowed:    cloneStrings(c.Permissions.ClaudeDisallowedTools),
+		PersonalTools: c.Permissions.AllowPersonalTools,
+		Computer:      c.Computer,
 		Commands: Commands{Build: cloneArgv(c.Quality.Commands.Build), Test: cloneArgv(c.Quality.Commands.Test),
 			Lint: cloneArgv(c.Quality.Commands.Lint)},
 		Security:      c.Security,
@@ -331,6 +340,8 @@ func (r restrictedValues) restore(c *Config) {
 	c.Permissions.Policy = r.Policy
 	c.Permissions.ClaudeAllowedTools = cloneStrings(r.Allowed)
 	c.Permissions.ClaudeDisallowedTools = cloneStrings(r.Disallowed)
+	c.Permissions.AllowPersonalTools = r.PersonalTools
+	c.Computer = r.Computer
 	c.Quality.Commands = Commands{Build: cloneArgv(r.Commands.Build), Test: cloneArgv(r.Commands.Test),
 		Lint: cloneArgv(r.Commands.Lint)}
 	c.Security = r.Security

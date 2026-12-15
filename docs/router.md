@@ -83,13 +83,15 @@ In `intelligent` strategy, each eligible provider's score is a transparent sum o
 | Exact task-type preference (`task_preferences.<type>`) | `+40` | Types: `question`, `bugfix`, `feature`, `refactor`, `architecture`, `review`, `test`, `docs`. |
 | Task-profile preference (`task_preferences.<profile>`) | `+30` | Profiles: `simple`, `normal`, `complex`, `critical`, `extreme`. |
 | Configured `general.default_provider` | `+20` | Preserves backward-compatible precedence when set to `claude` or `antigravity`. |
+| Balanced routing default (`provider_selection.balance`) | `+25` | Built-in split used only for keys you did not set in `task_preferences`: `question`, `docs` and `test` go to `antigravity`; `security`, `architecture`, `complex`, `critical` and `extreme` go to `claude`. |
+| Load balance | `+6` | When one provider handled more than 60% of the last 20 local runs (at least 6 runs), the others get `+6` so work spreads out. |
 | Configured `priority` order | `+10`, `+8`, ... | Deterministic fallback and tie-breaker (`["claude", "antigravity"]` by default). |
 | Reported `LOW` quota | `-15` | Applied only when `providers.<name>.quota_aware_routing = true`. `AVAILABLE`, `UNKNOWN`, `STALE`, and `UNSUPPORTED` are strictly neutral (`0`). |
 | Local historical reliability | `-15` to `+10` | Applied **only** when `history.enabled = true` **and** local non-canceled observations `>= history.min_observations` (default `5`). |
 
 Ties break deterministically by configured `priority` order, then alphabetically by provider name.
 
-ROrchestrator ships with **no hardcoded bias** claiming one provider is inherently smarter than another; task preferences are strictly opt-in user configuration.
+Without balanced routing, the `priority` tie-breaker made `claude` win almost every task. Balanced routing (on by default) gives each provider the work it is cheap and good at, and never overrides your own `task_preferences`: a key you set wins over the built-in default for that key. Set `balance = false` under `[router.provider_selection]` to go back to plain priority order. The `[RO PROVIDER ROUTER]` report shows every balance and load-balance point it added.
 
 ### 3. Local historical performance awareness
 
@@ -152,6 +154,19 @@ When independent review runs (high-risk auto review, `--mode cross-review`, `RO 
 - For automatic review (`RO run`), if no other eligible read-only provider exists, ROrchestrator falls back to a fresh read-only session of the same provider and explicitly explains why alternatives were ineligible.
 - For explicit cross-provider requests (`RO review --mode cross-agent`, `/review --cross`, `RO plan --critique`), same-provider fallback is refused with a clear explanation.
 
+### 7. Automatic collaboration
+
+For complex or high-risk changes (profile `complex`, `critical` or `extreme`, or high risk), two providers work together when both are eligible:
+
+1. **Plan** — the partner provider drafts an implementation plan in a fresh read-only session.
+2. **Implement** — the selected provider makes the change, with the plan attached as a suggestion to check against the code.
+3. **Review** — the partner reviews the diff read-only and ends with `VERDICT: APPROVE` or `VERDICT: CHANGES`.
+4. **Fix** — if it asked for changes, the implementing provider fixes them once in its own session; checks run again when quality checks are on.
+
+The run summary shows what happened, for example `Collaboration: antigravity planned → claude implemented → antigravity reviewed: changes requested → claude fixed them`.
+
+Collaboration never runs for questions, with an explicit `--agent`, a resumed session or a pinned/manual mode, or when no second provider is eligible. If the run fails over to the partner, collaboration is turned off for that run. Control it with `router.collaboration`: `auto` *(default)*, `always` (every change) or `off`.
+
 ---
 
 ## Part 2: Model and Thinking-Effort Router (`internal/modelroute/`)
@@ -175,13 +190,15 @@ Tasks are classified with local rules: task type, complexity, risk, scope and ke
 | System architecture | critical | reasoning | xhigh |
 | Extremely complex / in-depth analysis | extreme | reasoning | max |
 
+Rules understand English and Indonesian (`jelaskan`, `apa itu`, `kenapa` ask; `buatkan`, `tambahkan`, `bikin` build; `perbaiki` fixes; `rapikan` refactors). Small talk — a greeting or thanks such as `halo`, `hi`, `terima kasih` — is a simple question: read-only, the fastest model, low effort.
+
 A high-risk area (auth, credentials, payments, migrations, ...) raises the profile one step. When classification confidence is low, the request is treated as **ambiguous**: the default model and `router.thinking_effort.default` are used.
 
 ### Model selection
 
 - **Capability registry**: the Model Router reads model facts from the model capability registry (`internal/modelcap`, see [models.md](models.md)). The registry stores what the CLIs report, with tri-state capabilities (`supported` / `unsupported` / `unknown`). It never routes; the routing rules below decide.
 - **Antigravity**: candidates are only the models `agy models` lists for the signed-in account. The list is cached per identity in `<state dir>/models.json` (`router.model_selection.discovery_ttl`, default `6h`). Added and removed models are reported. No model is ever invented. Within the chosen tier, a model that reports the recommended effort level is preferred.
-- **Claude Code**: has no command that lists models. Automatic selection uses only a tier you pinned (`[router.models.claude] fast = "haiku"`). Otherwise Claude Code's default model is used.
+- **Claude Code**: has no command that lists models, so the router uses the aliases its `--model` help documents: `haiku` for the fast tier and `sonnet` for the balanced tier. The reasoning tier keeps Claude Code's default model, the best one your plan offers. Pin a tier yourself to change it (`[router.models.claude] reasoning = "opus"`), or set it to `""` to keep the default model for that tier. Choosing a model in `providers.claude.model` or for the account turns the aliases off.
 - **Quota-aware** (`providers.<name>.quota_aware_routing`, default on): a model whose quota group was *reported* as exhausted by `agy usage --json` is skipped.
 - **Conversations keep their model.** A resumed conversation continues with the model it used unless you explicitly override it.
 - **Evidence.** `[RO ROUTER]` prints `Evidence :` lines naming the facts used: which command listed the model and when, whether the tier was pinned or is a heuristic routing hint, and where support for the chosen effort is documented (the model's reported levels or the CLI's `--effort` help).
@@ -225,10 +242,12 @@ auto_failover = true
 
 [router]
 mode = "auto"                     # model/effort mode: manual | auto | model-auto | effort-auto
+collaboration = "auto"            # off | auto (complex or high-risk changes) | always
 
 [router.provider_selection]
 strategy = "intelligent"          # intelligent | priority | default
 priority = ["claude", "antigravity"]
+balance = true                    # spread work across providers (see "Balanced routing")
 # require_capabilities = ["resume"]  # optional: headless, stream_json, read_only, edit, full_access, resume, model_selection, effort, model_discovery
 
 [router.provider_selection.task_preferences]

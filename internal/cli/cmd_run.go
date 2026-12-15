@@ -10,6 +10,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
 )
 
@@ -27,10 +28,11 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	cont := fs.Bool("continue", false, "resume the most recent compatible session for the routed provider")
 	sess := fs.String("session", "", "resume a specific ROrchestrator session id (or prefix)")
 	newSess := fs.Bool("new-session", false, "never reuse a session (overrides session.auto_reuse)")
-	perm := fs.String("permission", "", "override permission policy: read-only | edit | full")
+	perm := fs.String("permission", "", "override permission mode: read-only | manual (edit) | auto | bypass (full) | ultra")
 	isolate := fs.Bool("isolate", false, "run in a new git worktree on a separate branch")
 	yes := fs.Bool("yes", false, "confirm potentially dangerous settings (required for --permission full in non-interactive use)")
 	showPrompt := fs.Bool("show-prompt", false, "with --dry-run, print the full prompt")
+	browser := fs.Bool("browser", false, "let Claude Code use your Chrome for this run (Claude in Chrome; see [computer] browser)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -51,8 +53,12 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	if *model != "" && *agent == "" && *acct == "" {
 		return usagef("--model needs --agent (or --account): model names differ between providers")
 	}
-	if *perm != "" && *perm != config.PolicyReadOnly && *perm != config.PolicyEdit && *perm != config.PolicyFull {
-		return usagef("--permission must be read-only, edit or full")
+	if *perm != "" {
+		p := config.NormalizePolicy(*perm)
+		if p == "" {
+			return usagef("--permission must be read-only, manual, auto, bypass or ultra")
+		}
+		*perm = p
 	}
 	if *mode == "cross-agent" {
 		*mode = config.ModeCrossReview
@@ -60,6 +66,9 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	root, cfg, err := a.load(ctx)
 	if err != nil {
 		return err
+	}
+	if *browser {
+		cfg.Computer.Browser = true
 	}
 	opts := orchestrator.RunOptions{Task: task, Agent: *agent, Mode: *mode, DryRun: *dry, NoVerify: *noVerify,
 		NoReview: *noReview, Continue: *cont, SessionID: *sess, NewSession: *newSess, Permission: *perm,
@@ -82,8 +91,16 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 }
 
 func (a *App) execRun(ctx context.Context, root string, cfg *config.Loaded, opts orchestrator.RunOptions, showPrompt bool) error {
-	if (opts.Permission == config.PolicyFull || cfg.Permissions.Policy == config.PolicyFull) && !opts.ConfirmFull && !opts.DryRun {
-		if confirmInteractive(a, a.out.Yellow("Permission policy \"full\" lets the agent run any command without approval.")) {
+	bypass := opts.Permission
+	if bypass == "" {
+		bypass = cfg.Permissions.Policy
+	}
+	if provider.IsBypass(bypass) && !opts.ConfirmFull && !opts.DryRun {
+		msg := "Permission mode \"bypass\" lets the agent run any command without approval."
+		if bypass == provider.PermUltra {
+			msg = "Permission mode \"ultra bypass\" lets the agent run any command without approval, including the commands RO normally blocks (rm -rf, sudo, git push, curl, ...)."
+		}
+		if confirmInteractive(a, a.out.Yellow(msg)) {
 			opts.ConfirmFull = true
 		}
 	}
@@ -133,6 +150,9 @@ func (a *App) printRunReport(rep *orchestrator.RunReport, showPrompt bool) {
 			fo += " (" + rep.FailoverReason + ")"
 		}
 		rows = append(rows, []string{"Failover", fo})
+	}
+	if line := rep.Collaboration.Line(d.Primary); line != "" {
+		rows = append(rows, []string{"Collaboration", line})
 	}
 	if rep.Account != "" {
 		acc := rep.Account

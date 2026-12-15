@@ -243,11 +243,17 @@ func BuildInvocation(req provider.TaskRequest, caps provider.Capabilities) (Invo
 			return inv, fmt.Errorf("%w: agy --mode plan (read-only) not detected", provider.ErrUnsupported)
 		}
 		inv.Args = append(inv.Args, "--mode", "plan")
-	case provider.PermFull:
+	case provider.PermFull, provider.PermUltra:
 		if !caps.Has("--dangerously-skip-permissions") {
 			return inv, fmt.Errorf("%w: agy --dangerously-skip-permissions not detected", provider.ErrUnsupported)
 		}
 		inv.Args = append(inv.Args, "--dangerously-skip-permissions")
+	case provider.PermAuto:
+		if caps.HasMode("auto") {
+			inv.Args = append(inv.Args, "--mode", "auto")
+		} else if caps.HasMode("accept-edits") {
+			inv.Args = append(inv.Args, "--mode", "accept-edits")
+		}
 	default:
 		if caps.HasMode("accept-edits") {
 			inv.Args = append(inv.Args, "--mode", "accept-edits")

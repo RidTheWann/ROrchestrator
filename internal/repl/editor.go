@@ -26,6 +26,8 @@ var ErrInterrupted = errors.New("input interrupted")
 // Editor provides cross-platform terminal line editing with graceful plain-text
 // fallback whenever stdin or stdout is not an interactive TTY (or TERM=dumb).
 type Editor struct {
+	// shiftTab runs on Shift+Tab (cycling the permission mode).
+	shiftTab    func()
 	in          io.Reader
 	out         io.Writer
 	inFile      *os.File
@@ -42,11 +44,20 @@ type Editor struct {
 	editorCmd string
 	// frame, when set, draws the interactive input inside a box.
 	frame *Frame
+	// draft is put in the input when the next line is read (text typed
+	// while a task ran).
+	draft string
 }
+
+// SetDraft puts text in the input the next time a line is read.
+func (e *Editor) SetDraft(text string) { e.draft = text }
 
 // SetFrame draws the interactive input inside f (nil restores the plain
 // prompt line). It has no effect on piped input.
 func (e *Editor) SetFrame(f *Frame) { e.frame = f }
+
+// SetShiftTab sets what Shift+Tab does (the box is redrawn after it).
+func (e *Editor) SetShiftTab(f func()) { e.shiftTab = f }
 
 // SetMenu sets the slash-command menu provider.
 func (e *Editor) SetMenu(f func(prefix string) []string) { e.menu = f }
@@ -158,6 +169,16 @@ func (e *Editor) Width() int {
 		}
 	}
 	return 80
+}
+
+// Height returns the terminal row count, or 0 when unknown.
+func (e *Editor) Height() int {
+	if e.outFile != nil && term.IsTerminal(int(e.outFile.Fd())) {
+		if _, h, err := term.GetSize(int(e.outFile.Fd())); err == nil && h > 0 {
+			return h
+		}
+	}
+	return 0
 }
 
 // ReadPrompt reads a complete single-line or multiline user prompt.
@@ -322,6 +343,12 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 	prevCursorRow := 0
 	inPaste := false
 	var pastedLines []string
+	if e.draft != "" {
+		lines := strings.Split(e.draft, "\n")
+		pastedLines, buf = lines[:len(lines)-1], []rune(lines[len(lines)-1])
+		cursor = len(buf)
+		e.draft = ""
+	}
 	var redraw func()
 	// Ctrl+R reverse history search state.
 	searching := false
@@ -439,7 +466,7 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 	// replaced by the echoed text.
 	submitLine := func(text string) {
 		if fv != nil {
-			_, _ = io.WriteString(e.out, fv.echo(origPrompt, text, first))
+			_, _ = io.WriteString(e.out, fv.echo(origPrompt, text, first, e.Width()))
 			return
 		}
 		finishLine()
@@ -754,6 +781,11 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 			case "[F", "[4~", "OF": // End
 				cursor = len(buf)
 				redraw()
+			case "[Z": // Shift+Tab
+				if e.shiftTab != nil {
+					e.shiftTab()
+					redraw()
+				}
 			case "[3~": // Delete
 				if cursor < len(buf) {
 					buf = append(buf[:cursor], buf[cursor+1:]...)

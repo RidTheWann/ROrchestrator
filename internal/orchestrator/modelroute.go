@@ -139,7 +139,7 @@ func (e *Engine) routeModel(ctx context.Context, opts RunOptions, decision route
 		Provider: providerName, Mode: mode, Class: class, Override: opts.ModelOverrides[providerName],
 		Pinned: e.pinnedModel(providerName, a), EffortOverride: opts.EffortOverride,
 		DefaultEffort: e.Cfg.Router.ThinkingEffort.Default, Resumed: resumed, Caps: modelroute.CapsOf(e.Providers[providerName], caps),
-		TierPins: e.Cfg.Router.Models[providerName], QuotaLevel: e.quotaLevelFunc(providerName, a),
+		TierPins: e.tierPins(providerName, a, caps), QuotaLevel: e.quotaLevelFunc(providerName, a),
 		ModelAuto: modelAuto, EffortAuto: e.Cfg.Router.EffortAuto(mode), ModelEnabled: e.Cfg.Router.ModelSelection.Enabled,
 	}
 	if sess != nil {
@@ -185,6 +185,38 @@ func routerLine(d modelroute.Decision) string {
 	}
 	return fmt.Sprintf("%s · %s complexity · model %s (%s) · effort %s (%s) · routing %s",
 		modelroute.CategoryLabel(d.Class.TaskCategory), d.Class.Complexity, model, d.ModelSource, effort, d.EffortSource, strings.ToUpper(d.Mode))
+}
+
+// builtinTierAliases are the model aliases a CLI documents for its own
+// latest models, used for tiers the user did not pin when the CLI cannot
+// list the account's models. Claude Code's --model takes "haiku" and
+// "sonnet" on every plan; the reasoning tier keeps the CLI's default model
+// (the best one the plan offers).
+var builtinTierAliases = map[string]map[string]string{
+	"claude": {config.TierFast: "haiku", config.TierBalanced: "sonnet"},
+}
+
+// tierPins returns the model pinned to each tier for providerName: the
+// user's [router.models.<provider>] pins, plus built-in aliases for tiers
+// left unset (a pin set to "" keeps the CLI default for that tier). A model
+// chosen in providers.<name>.model or the account turns the aliases off.
+func (e *Engine) tierPins(providerName string, a *account.Account, caps provider.Capabilities) map[string]string {
+	user := e.Cfg.Router.Models[providerName]
+	def := builtinTierAliases[providerName]
+	if len(def) == 0 || !caps.Has("--model") || e.pinnedModel(providerName, a) != "" {
+		return user // no flag, or the user chose the model of this provider or account
+	}
+	if p := e.Providers[providerName]; p != nil && provider.SelectionOf(p, caps).ModelList {
+		return user // the model list is the source of truth
+	}
+	out := make(map[string]string, len(def)+len(user))
+	for t, m := range def {
+		out[t] = m
+	}
+	for t, m := range user {
+		out[t] = m
+	}
+	return out
 }
 
 // ValidRoutingMode reports whether s is a model routing mode.

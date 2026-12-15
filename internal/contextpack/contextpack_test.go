@@ -100,3 +100,12 @@ func TestCompressLicense(t *testing.T) {
 		t.Fatalf("%q", Compress(block, true))
 	}
 }
+
+func TestGroundingRuleInEveryRole(t *testing.T) {
+	for _, role := range []string{RoleImplement, RoleReview, RoleFix, RoleAnswer} {
+		out := Build(Input{Role: role, Task: "x"})
+		if !strings.Contains(out.Prompt, GroundingRule) {
+			t.Errorf("role %s: prompt lacks the grounding rule", role)
+		}
+	}
+}

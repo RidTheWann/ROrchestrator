@@ -16,11 +16,30 @@ import (
 )
 
 // Permission levels requested from a provider.
+//
+//   - PermReadOnly: read and search only.
+//   - PermEdit ("manual"): file edits are approved; other tools only when
+//     pre-approved by an allow rule.
+//   - PermAuto: the CLI's own auto mode approves safe actions (falls back
+//     to PermEdit behaviour when the CLI has no auto mode).
+//   - PermFull ("bypass"): every permission check is skipped, but the
+//     configured deny rules still apply.
+//   - PermUltra ("ultra bypass"): like PermFull, and the deny rules are
+//     dropped too.
 const (
 	PermReadOnly = "read-only"
 	PermEdit     = "edit"
+	PermAuto     = "auto"
 	PermFull     = "full"
+	PermUltra    = "ultra"
 )
+
+// Permissions lists every permission level, safest first.
+var Permissions = []string{PermReadOnly, PermEdit, PermAuto, PermFull, PermUltra}
+
+// IsBypass reports whether perm skips the CLI's permission checks (PermFull
+// or PermUltra). Such runs need an explicit confirmation.
+func IsBypass(perm string) bool { return perm == PermFull || perm == PermUltra }
 
 // AuthState is the authentication state reported by a native CLI.
 type AuthState string
@@ -212,9 +231,9 @@ func (p CapabilityProfile) SupportsPermission(perm string) bool {
 	switch perm {
 	case PermReadOnly:
 		return p.ReadOnly
-	case PermFull:
+	case PermFull, PermUltra:
 		return p.FullAccess
-	case PermEdit, "":
+	case PermEdit, PermAuto, "":
 		return p.Edit
 	default:
 		return false
@@ -292,7 +311,11 @@ type TaskRequest struct {
 	// (Claude Code --mcp-config and --plugin-dir). Ignored by others.
 	MCPConfig  string
 	PluginDirs []string
-	ExtraArgs  []string
+	// Browser turns on Claude in Chrome (Claude Code --chrome): the agent
+	// can open pages, click, type and read them in the user's Chrome.
+	// Ignored by others and by read-only runs.
+	Browser   bool
+	ExtraArgs []string
 }
 
 // EventType classifies normalized agent events.

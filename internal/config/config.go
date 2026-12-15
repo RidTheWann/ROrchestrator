@@ -22,8 +22,45 @@ const (
 const (
 	PolicyReadOnly = "read-only"
 	PolicyEdit     = "edit"
+	PolicyAuto     = "auto"
 	PolicyFull     = "full"
+	PolicyUltra    = "ultra"
 )
+
+// NormalizePolicy maps the names people use for permission policies to
+// the canonical ones: "manual" → "edit", "bypass" → "full",
+// "ultra-bypass" → "ultra", "readonly" → "read-only". It returns "" for an
+// unknown name.
+func NormalizePolicy(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "read-only", "readonly", "read_only", "ro", "plan":
+		return PolicyReadOnly
+	case "edit", "manual", "accept-edits", "acceptedits":
+		return PolicyEdit
+	case "auto":
+		return PolicyAuto
+	case "full", "bypass", "bypass-permissions", "bypasspermissions":
+		return PolicyFull
+	case "ultra", "ultra-bypass", "ultrabypass", "ultra_bypass":
+		return PolicyUltra
+	}
+	return ""
+}
+
+// PolicyLabel is the name shown to people for a permission policy.
+func PolicyLabel(perm string) string {
+	switch perm {
+	case PolicyReadOnly:
+		return "read-only"
+	case PolicyAuto:
+		return "auto"
+	case PolicyFull:
+		return "bypass"
+	case PolicyUltra:
+		return "ultra bypass"
+	}
+	return "manual"
+}
 
 // Duration is a time.Duration that (un)marshals as a Go duration string.
 type Duration struct{ time.Duration }
@@ -52,6 +89,7 @@ type Config struct {
 	Execution    Execution            `toml:"execution"`
 	Arena        Arena                `toml:"arena"`
 	Permissions  Permissions          `toml:"permissions"`
+	Computer     Computer             `toml:"computer"`
 	Review       Review               `toml:"review"`
 	Quality      Quality              `toml:"quality"`
 	Analytics    Analytics            `toml:"analytics"`
@@ -89,7 +127,12 @@ const (
 // [router.model_selection] / [router.thinking_effort]. The two routing stages
 // remain strictly separate subsystems.
 type ModelRouting struct {
-	Mode              string            `toml:"mode"`
+	Mode string `toml:"mode"`
+	// Collaboration lets two providers work on one task: the partner drafts
+	// a plan, the primary implements it, the partner reviews and the primary
+	// fixes what the review found. auto (complex or high-risk changes) |
+	// always (every change) | off.
+	Collaboration     string            `toml:"collaboration"`
 	ProviderSelection ProviderSelection `toml:"provider_selection"`
 	ModelSelection    ModelSelection    `toml:"model_selection"`
 	ThinkingEffort    ThinkingEffort    `toml:"thinking_effort"`
@@ -115,6 +158,11 @@ type ProviderSelection struct {
 	// normal, complex, critical, extreme), or "security" to a preferred
 	// provider ("claude", "antigravity", or "auto").
 	TaskPreferences map[string]string `toml:"task_preferences"`
+	// Balance spreads work over the providers: built-in task preferences
+	// for task types you set none for (questions, docs and tests to
+	// antigravity; complex, critical and security work to claude), and a
+	// bonus for a provider that handled few of the recent runs.
+	Balance bool `toml:"balance"`
 	// RequireCapabilities lists capabilities a provider must confirm before
 	// automatic selection (e.g. "resume", "model_selection", "effort").
 	RequireCapabilities []string `toml:"require_capabilities"`
@@ -136,6 +184,7 @@ func DefaultProviderSelection() ProviderSelection {
 	return ProviderSelection{
 		Strategy: ProviderStrategyIntelligent,
 		Priority: []string{"claude", "antigravity"},
+		Balance:  true,
 		History: ProviderHistoryConfig{
 			Enabled:         true,
 			MinObservations: 5,
@@ -378,6 +427,20 @@ type Permissions struct {
 	Policy                string   `toml:"policy"`
 	ClaudeAllowedTools    []string `toml:"claude_allowed_tools"`
 	ClaudeDisallowedTools []string `toml:"claude_disallowed_tools"`
+	// AllowPersonalTools pre-approves, in Claude Code runs that edit, the
+	// tools you set up yourself: your MCP servers (user scope and local scope
+	// of the project), the MCP servers of your enabled plugins, and skills.
+	// A headless run cannot ask, so without it they are denied. Servers from
+	// a repository's .mcp.json are never included.
+	AllowPersonalTools bool `toml:"allow_personal_tools"`
+}
+
+// Computer controls tools that operate outside the project.
+type Computer struct {
+	// Browser starts Claude Code with Claude in Chrome (--chrome), so it can
+	// open pages, click, type and read them in your Chrome. Needs the Claude
+	// in Chrome extension. Not used by read-only runs.
+	Browser bool `toml:"browser"`
 }
 
 // Review settings.
@@ -453,7 +516,8 @@ func Default() *Config {
 		Execution: Execution{Timeout: Duration{30 * time.Minute}, ReviewTimeout: Duration{10 * time.Minute}, KillGrace: Duration{10 * time.Second}, Isolation: "none"},
 		Arena:     Arena{Isolation: ArenaAuto, CopyMaxMB: 2048},
 		Permissions: Permissions{
-			Policy: PolicyEdit,
+			Policy:             PolicyEdit,
+			AllowPersonalTools: true,
 			ClaudeDisallowedTools: []string{
 				"Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)", "Bash(git reset --hard:*)",
 				"Bash(curl:*)", "Bash(wget:*)",
@@ -468,6 +532,7 @@ func Default() *Config {
 			Quota:   AccountQuota{Enabled: true, RefreshInterval: Duration{5 * time.Minute}, ShowStatusBar: true},
 			Session: AccountSession{PreserveAccountAffinity: true}},
 		Router: ModelRouting{Mode: RouteAuto,
+			Collaboration:     "auto",
 			ProviderSelection: DefaultProviderSelection(),
 			ModelSelection:    ModelSelection{Enabled: true, Strategy: "task_complexity", DiscoveryTTL: Duration{6 * time.Hour}},
 			ThinkingEffort:    ThinkingEffort{Enabled: true, Default: "medium"},
@@ -535,8 +600,11 @@ func (c *Config) Validate() error {
 	oneOf("general.routing_mode", c.General.RoutingMode, ModeAuto, ModeClaude, ModeAntigravity, ModeManual, ModeCrossReview)
 	oneOf("general.log_level", c.General.LogLevel, "error", "warn", "info", "debug")
 	oneOf("general.color", c.General.Color, "auto", "always", "never")
-	oneOf("permissions.policy", c.Permissions.Policy, PolicyReadOnly, PolicyEdit, PolicyFull)
+	oneOf("permissions.policy", c.Permissions.Policy, PolicyReadOnly, PolicyEdit, PolicyAuto, PolicyFull, PolicyUltra)
 	oneOf("review.cross_review", c.Review.CrossReview, "off", "auto", "always")
+	if c.Router.Collaboration != "" {
+		oneOf("router.collaboration", c.Router.Collaboration, "off", "auto", "always")
+	}
 	oneOf("review.reviewer", c.Review.Reviewer, "auto", "claude", "antigravity")
 	oneOf("execution.isolation", c.Execution.Isolation, "none", "worktree")
 	oneOf("arena.isolation", c.Arena.Isolation, ArenaAuto, ArenaWorktree, ArenaCopy)

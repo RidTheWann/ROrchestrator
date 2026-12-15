@@ -105,7 +105,10 @@ type Availability struct {
 	QuotaLevel   string                      `json:"quota_level,omitempty"`
 	QuotaDetail  string                      `json:"quota_detail,omitempty"`
 	BlockingErr  string                      `json:"blocking_err,omitempty"`
-	History      *ProviderHistory            `json:"history,omitempty"`
+	// RecentRuns counts this provider's tasks among the project's most
+	// recent runs (for balanced routing).
+	RecentRuns int              `json:"recent_runs,omitempty"`
+	History    *ProviderHistory `json:"history,omitempty"`
 }
 
 // Usable reports whether the provider has confirmed availability for basic
@@ -151,23 +154,35 @@ type Input struct {
 // Decision is the provider-routing outcome.
 type Decision struct {
 	Classification
-	Role           string                  `json:"role"`
-	Permission     string                  `json:"permission"`
-	Primary        string                  `json:"primary"`
-	Review         bool                    `json:"review"`
-	Reviewer       string                  `json:"reviewer,omitempty"`
+	Role       string `json:"role"`
+	Permission string `json:"permission"`
+	Primary    string `json:"primary"`
+	Review     bool   `json:"review"`
+	Reviewer   string `json:"reviewer,omitempty"`
+	// Collaborate: Partner drafts a plan, Primary implements it, Partner
+	// reviews (Reviewer == Partner) and Primary fixes what it found.
+	Collaborate    bool                    `json:"collaborate,omitempty"`
+	Partner        string                  `json:"partner,omitempty"`
 	BudgetTokens   int                     `json:"budget_tokens"`
 	MaxFiles       int                     `json:"max_files"`
 	Reasons        []string                `json:"reasons"`
 	ProviderReport *ProviderDecisionReport `json:"provider_report,omitempty"`
 }
 
+// The classifier understands English and Indonesian.
 var (
-	questionStart = regexp.MustCompile(`(?i)^\s*(what|why|how|where|which|who|when|does|do|is|are|can|could|should|explain|describe|summari[sz]e|tell me|show me|list)\b`)
+	questionStart = regexp.MustCompile(`(?i)^\s*(what|why|how|where|which|who|when|does|do|is|are|can|could|should|explain|describe|summari[sz]e|tell me|show me|list|` +
+		`apa|apakah|kenapa|mengapa|bagaimana|gimana|dimana|di mana|kapan|siapa|berapa|bisakah|jelaskan|jelasin|terangkan|ceritakan|tunjukkan|rangkum(kan)?|ringkas(kan)?)\b`)
 	// strongQuestion starts are questions even when they mention identifiers
 	// that look like verbs ("Where is Add implemented?").
-	strongQuestion = regexp.MustCompile(`(?i)^\s*(what|why|where|which|who|when|explain|describe|summari[sz]e|how (does|do|is|are|can|did|would)|is there|are there|does|do)\b`)
-	actionWords    = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|fix|change|modify|update|remove|delete|rename|refactor|migrate|replace|introduce|support|convert|upgrade|optimi[sz]e)\b`)
+	strongQuestion = regexp.MustCompile(`(?i)^\s*(what|why|where|which|who|when|explain|describe|summari[sz]e|how (does|do|is|are|can|did|would)|is there|are there|does|do|` +
+		`apa itu|apa maksud|apakah|kenapa|mengapa|dimana|di mana|jelaskan|jelasin|terangkan)\b`)
+	actionWords = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|fix|change|modify|update|remove|delete|rename|refactor|migrate|replace|introduce|support|convert|upgrade|optimi[sz]e|` +
+		`tambah(kan|in)?|buatkan|buatin|bikin(kan|in)?|perbaiki|benerin|betulkan|ubah(lah)?|ganti(kan|in)?|hapus(kan|in)?|implementasi(kan)?|tuliskan|pasang(kan)?|perbarui|rapikan|rapihin)\b`)
+	// smallTalkRe is a greeting or thanks with nothing to do: it is answered
+	// as a simple question (cheapest model, read-only).
+	smallTalkRe = regexp.MustCompile(`(?i)^\s*(hi|hello|hey|hai|halo|hallo|helo|yo|good (morning|afternoon|evening)|selamat (pagi|siang|sore|malam)|pagi|siang|sore|malam|` +
+		`thanks?( you| a lot| so much)?|thank you|thx|ty|makasih|terima ?kasih|trims|apa kabar|gimana kabar|bye|goodbye|dadah)\b[\s\p{P}\p{S}]*(\p{L}+[\s\p{P}\p{S}]*){0,3}$`)
 	deepDebugRe    = regexp.MustCompile(`(?i)\b(race condition|deadlock|memory leak|heisenbug|intermittent|flaky|data corruption|segfault|stack overflow|concurren(t|cy)|production incident|root[- ]cause)\b`)
 	extremeScopeRe = regexp.MustCompile(`(?i)\b(exhaustive(ly)?|in[- ]depth|deep[- ]dive|comprehensive (analysis|audit|review)|formal(ly)? (proof|verif)|prove that|extremely (complex|difficult)|root[- ]cause analysis across)\b`)
 )
@@ -178,11 +193,14 @@ var typeKeywords = []struct {
 }{
 	{TypeReview, []string{"review", "audit", "inspect the changes", "code review"}},
 	{TypeArchitecture, []string{"architecture", "architect", "design a", "design the", "system design", "trade-off", "tradeoff", "propose", "evaluate options", "high-level plan", "roadmap"}},
-	{TypeBugfix, []string{"fix", "bug", "crash", "error", "exception", "fails", "failing", "broken", "regression", "incorrect", "wrong", "panic", "doesn't work", "does not work", "issue"}},
-	{TypeRefactor, []string{"refactor", "restructure", "rename", "extract", "clean up", "cleanup", "simplify", "deduplicate", "reorganize", "split", "migrate"}},
-	{TypeTest, []string{"add tests", "write tests", "unit test", "test coverage", "coverage", "integration test", "e2e"}},
-	{TypeDocs, []string{"readme", "documentation", "document ", "docstring", "comments", "changelog", "docs"}},
-	{TypeFeature, []string{"add", "implement", "create", "build", "support", "introduce", "new feature", "endpoint", "command"}},
+	{TypeBugfix, []string{"fix", "bug", "crash", "error", "exception", "fails", "failing", "broken", "regression", "incorrect", "wrong", "panic", "doesn't work", "does not work", "issue",
+		"perbaiki", "benerin", "betulkan", "gagal", "rusak", "tidak jalan", "gak jalan", "ga jalan", "nggak jalan", "tidak berfungsi"}},
+	{TypeRefactor, []string{"refactor", "restructure", "rename", "extract", "clean up", "cleanup", "simplify", "deduplicate", "reorganize", "split", "migrate",
+		"rapikan", "rapihin", "sederhanakan"}},
+	{TypeTest, []string{"add tests", "write tests", "unit test", "test coverage", "coverage", "integration test", "e2e", "tambahkan tes", "tambahkan test", "buatkan tes", "buatkan test"}},
+	{TypeDocs, []string{"readme", "documentation", "document ", "docstring", "comments", "changelog", "docs", "dokumentasi"}},
+	{TypeFeature, []string{"add", "implement", "create", "build", "support", "introduce", "new feature", "endpoint", "command",
+		"tambah", "buatkan", "buatin", "bikin", "implementasi", "fitur baru"}},
 }
 
 var securityWords = []string{"security", "vulnerab", "auth", "login", "password", "credential", "secret", "token", "crypto",
@@ -197,7 +215,10 @@ func Classify(task string, candidateFiles int) Classification {
 	c := Classification{Type: TypeFeature}
 	isQuestion := strongQuestion.MatchString(task) ||
 		(questionStart.MatchString(task) || strings.HasSuffix(strings.TrimSpace(task), "?")) && !actionWords.MatchString(task)
-	if isQuestion {
+	if smallTalkRe.MatchString(task) {
+		c.Type = TypeQuestion
+		c.Signals = append(c.Signals, "small talk: a greeting or thanks")
+	} else if isQuestion {
 		c.Type = TypeQuestion
 		c.Signals = append(c.Signals, "phrased as a question without change verbs")
 	} else {
@@ -376,8 +397,20 @@ func Route(in Input) (Decision, error) {
 	d.Primary = report.SelectedProvider
 	d.Reasons = append(d.Reasons, report.SelectionReasons...)
 
+	// Collaboration: a second provider plans and reviews the change.
+	if d.Role == contextpack.RoleImplement && in.Agent == "" && in.SessionProvider == "" &&
+		mode != config.ModeClaude && mode != config.ModeAntigravity && wantsCollaboration(cfg.Router.Collaboration, d.Classification) {
+		if rev, err := SelectReviewer(ReviewerInput{Primary: d.Primary, Providers: in.Providers, Config: cfg, RequireDifferent: true}); err == nil && rev.Reviewer != d.Primary {
+			d.Collaborate, d.Partner = true, rev.Reviewer
+			d.Review, d.Reviewer = true, rev.Reviewer
+			d.Reasons = append(d.Reasons, fmt.Sprintf("collaboration: %s drafts a plan and reviews, %s implements and fixes", rev.Reviewer, d.Primary))
+		}
+	}
+
 	// Independent review decision.
 	switch {
+	case d.Collaborate:
+		// Planned above.
 	case d.Role != contextpack.RoleImplement:
 		// Nothing to review.
 	case mode == config.ModeCrossReview || cfg.Review.CrossReview == "always":
@@ -387,7 +420,7 @@ func Route(in Input) (Decision, error) {
 		d.Review = true
 		d.Reasons = append(d.Reasons, "high-risk change → independent read-only review")
 	}
-	if d.Review {
+	if d.Review && !d.Collaborate {
 		revDec, revErr := SelectReviewer(ReviewerInput{
 			Primary:                   d.Primary,
 			Providers:                 in.Providers,
@@ -413,6 +446,23 @@ func Route(in Input) (Decision, error) {
 		}
 	}
 	return d, nil
+}
+
+// wantsCollaboration reports whether setting (router.collaboration) asks
+// for collaboration on a change classified as c: "always" for every change,
+// "auto" (the default) for complex or high-risk ones.
+func wantsCollaboration(setting string, c Classification) bool {
+	switch setting {
+	case "always":
+		return true
+	case "off":
+		return false
+	}
+	switch c.Profile {
+	case ProfileComplex, ProfileCritical, ProfileExtreme:
+		return true
+	}
+	return c.Risk == High
 }
 
 func maxInt(a, b int) int {

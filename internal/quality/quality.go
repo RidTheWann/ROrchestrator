@@ -165,24 +165,7 @@ func detectEcosystems(root string, changed []string) []Check {
 	out = append(out, dotnetChecks(root, changed)...)
 	out = append(out, rubyChecks(root, changed)...)
 	out = append(out, luauChecks(root, changed)...)
-	if exists(root, "pyproject.toml") || exists(root, "pytest.ini") || exists(root, "setup.cfg") || exists(root, "tests") {
-		py := "python3"
-		if !onPath(py) {
-			py = "python"
-		}
-		skip := ""
-		if !onPath(py) {
-			skip = "python not found on PATH"
-		}
-		var targets []string
-		for _, c := range changed {
-			if strings.HasSuffix(c, ".py") && (strings.HasPrefix(path.Base(c), "test_") || strings.HasSuffix(c, "_test.py")) {
-				targets = append(targets, c)
-			}
-		}
-		argv := append([]string{py, "-m", "pytest", "-q"}, targets...)
-		out = append(out, Check{Kind: KindTest, Name: "pytest", Argv: argv, Targeted: len(targets) > 0, SkipReason: skip})
-	}
+	out = append(out, pythonChecks(root, changed)...)
 	if len(out) == 0 && exists(root, "Makefile") {
 		if b, err := os.ReadFile(filepath.Join(root, "Makefile")); err == nil && regexp.MustCompile(`(?m)^test:`).Match(b) {
 			skip := ""

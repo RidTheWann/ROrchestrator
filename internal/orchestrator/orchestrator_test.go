@@ -76,6 +76,10 @@ func setup(t *testing.T, scenario string) *env {
 	cfg := config.Default()
 	cfg.Providers["claude"].Path = cp
 	cfg.Providers["antigravity"].Path = ap
+	// These tests pin the provider order: balanced routing and
+	// collaboration have their own tests.
+	cfg.Router.ProviderSelection.Balance = false
+	cfg.Router.Collaboration = "off"
 	return &env{root: root, rec: rec, cfg: cfg}
 }
 
@@ -266,6 +270,32 @@ func TestFullPermissionNeedsConfirmation(t *testing.T) {
 	_, err := e.engine(t).Run(context.Background(), RunOptions{Task: "Add a helper", Permission: provider.PermFull})
 	if !errors.Is(err, ErrNeedsConfirmation) {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestUltraBypassDropsDenyRules(t *testing.T) {
+	e := setup(t, "edit")
+	if _, err := e.engine(t).Run(context.Background(), RunOptions{Task: "Add a helper", Permission: provider.PermUltra}); !errors.Is(err, ErrNeedsConfirmation) {
+		t.Fatalf("ultra without confirmation: %v", err)
+	}
+	if _, err := e.engine(t).Run(context.Background(), RunOptions{Task: "Add a helper to the calc package", Agent: "claude",
+		Permission: provider.PermUltra, ConfirmFull: true}); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(taskRecord(t, e.rec).Args, " ")
+	if !strings.Contains(args, "--permission-mode bypassPermissions") || strings.Contains(args, "--disallowedTools") {
+		t.Fatalf("args %q", args)
+	}
+}
+
+func TestAutoPermissionMode(t *testing.T) {
+	e := setup(t, "edit")
+	if _, err := e.engine(t).Run(context.Background(), RunOptions{Task: "Add a helper to the calc package", Agent: "claude",
+		Permission: provider.PermAuto}); err != nil {
+		t.Fatal(err)
+	}
+	if args := strings.Join(taskRecord(t, e.rec).Args, " "); !strings.Contains(args, "--permission-mode auto") {
+		t.Fatalf("args %q", args)
 	}
 }
 

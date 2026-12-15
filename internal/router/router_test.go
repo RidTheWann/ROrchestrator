@@ -106,6 +106,7 @@ func TestRouteSecurityAddsCrossReview(t *testing.T) {
 	}
 	cfg := config.Default()
 	cfg.Review.CrossReview = "off"
+	cfg.Router.Collaboration = "off"
 	d, _ = Route(Input{Task: "Fix password hashing in the login handler", Providers: both(), Config: cfg})
 	if d.Review {
 		t.Fatal("review must be off when configured off")

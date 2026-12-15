@@ -299,9 +299,15 @@ func (e *Engine) routerAvailability(statuses []ProviderStatus, taskType string) 
 		}
 		perfMap = metrics.AggregateProviderPerformance(recs, outcomes, since, time.Now().UTC(), taskType)
 	}
+	var recent map[string]int
+	if e.Cfg != nil && e.Cfg.Router.ProviderSelection.Balance && e.Root != "" {
+		recs, _ := metrics.Load(e.Root)
+		recent = recentRuns(recs, recentRunWindow)
+	}
 	avail := make([]router.Availability, 0, len(statuses))
 	for _, s := range statuses {
 		av := s.Availability()
+		av.RecentRuns = recent[s.Name]
 		if perf, ok := perfMap[s.Name]; ok && perf.Observations > 0 {
 			av.History = &router.ProviderHistory{
 				Observations:        perf.Observations,
@@ -318,6 +324,48 @@ func (e *Engine) routerAvailability(statuses []ProviderStatus, taskType string) 
 		avail = append(avail, av)
 	}
 	return avail
+}
+
+// recentRunWindow is how many recent runs balanced routing looks at.
+const recentRunWindow = 20
+
+// recentRuns counts, per provider, the runs among the last n that it
+// carried out: the provider of a run's implement call, or of its answer
+// call when it changed nothing (a collaboration partner's plan is an answer
+// call too, so implement wins). Canceled calls are left out.
+func recentRuns(recs []metrics.Record, n int) map[string]int {
+	type run struct{ impl, answer string }
+	runs := map[string]*run{}
+	var order []string
+	for i := len(recs) - 1; i >= 0; i-- {
+		r := recs[i]
+		if r.Status == "canceled" || r.RunID == "" || (r.Role != "implement" && r.Role != "answer") {
+			continue
+		}
+		ru := runs[r.RunID]
+		if ru == nil {
+			if len(order) == n {
+				continue
+			}
+			ru = &run{}
+			runs[r.RunID] = ru
+			order = append(order, r.RunID)
+		}
+		if r.Role == "implement" {
+			ru.impl = r.Provider
+		} else {
+			ru.answer = r.Provider
+		}
+	}
+	out := map[string]int{}
+	for _, id := range order {
+		if p := runs[id].impl; p != "" {
+			out[p]++
+		} else if p := runs[id].answer; p != "" {
+			out[p]++
+		}
+	}
+	return out
 }
 
 // DetectProviders detects installation and auth state of all providers

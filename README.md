@@ -83,7 +83,7 @@ RO "Explain the retry logic" --dry-run                    # inspect [RO PROVIDER
 Running `RO` (or `rorch interactive`) inside a repository opens the interactive terminal assistant:
 
 ```text
-╭─ RO 1.1.0 ─────────────────────────────────────────────────╮
+╭─ RO 1.2.0 ─────────────────────────────────────────────────╮
 │ ~/Projects/example                                         │
 │ ● claude  work (Max)   ◆ agy  Connected                    │
 │ cache on (42 entries) · routing AUTO                       │
@@ -169,6 +169,10 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 | `/models [refresh\|capabilities\|<model>]` | Models with capability states, a fresh discovery, or one model's details |
 | `/effort [auto\|low\|medium\|high\|xhigh\|max]` | Show or set thinking effort (unsupported levels are lowered, never sent) |
 | `/routing [manual\|auto\|model-auto\|effort-auto]` | Routing mode for this interactive session |
+| `/computer [on\|off]` | Let Claude Code use your Chrome (Claude in Chrome) for the next tasks |
+| `/mode [manual\|auto\|read-only\|bypass\|ultra]` | Show or set the permission mode of the next tasks |
+| `!command` | Run a shell command in the project and show its output |
+| Shift+Tab | Switch the permission mode of the next tasks: manual → auto → read-only (plus bypass / ultra once chosen with `/mode`) |
 | `/account [list\|use <id>\|status [<id>]\|default <id>]` | Show or switch accounts for new conversations |
 | `/accounts` | Registered accounts and the Antigravity native-profile panel |
 | `/quota` / `/usage` | Plan quota as reported by the native CLIs (`/quota refresh`) |
@@ -403,7 +407,7 @@ RO config trust                                      # trust restricted keys in 
 | `--account ID` | Run with a registered account (its provider is used) |
 | `--model ID`, `--effort LEVEL`, `--routing MODE` | Override the model, the thinking effort (`low`…`max`) or the model routing mode |
 | `--mode auto\|claude\|antigravity\|manual\|cross-review` | Routing mode for this run (`cross-agent` alias supported) |
-| `--permission read-only\|edit\|full` | Override permission policy (`full` always requires confirmation or `--yes`) |
+| `--permission read-only\|manual\|auto\|bypass\|ultra` | Override the permission mode (`edit` = `manual`, `full` = `bypass`; `bypass` and `ultra` always require confirmation or `--yes`) |
 | `--dry-run`, `--show-prompt` | Inspect routing, context selection, and assembled prompt without calling a provider |
 | `--no-verify`, `--no-review` | Skip automated verification or cross-agent review |
 | `--continue`, `--session <id>`, `--new-session` | Control native session reuse |
@@ -523,17 +527,21 @@ Configuration merges in three layers (unknown keys are rejected and values are v
 3. Project config: `.rorch/config.toml`
 
 > [!TIP]
-> **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `permissions.claude_disallowed_tools`, `quality.commands`, `quality.command_timeout`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`, however their names are capitalized. Any later edit revokes trust automatically.
+> **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `permissions.claude_disallowed_tools`, `permissions.allow_personal_tools`, `[computer]`, `quality.commands`, `quality.command_timeout`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`, however their names are capitalized. Any later edit revokes trust automatically.
 
 New in v0.9.5: `[arena]` (`isolation`, `copy_max_mb`) and `[session] retention_days / transfer_budget_tokens / interrupted_after`. New in v0.9: `[router.provider_selection]` (strategy, priority, per-task preferences, capability requirements, and local history settings). New in v0.8: `[accounts]` (user config only, never from a project), `[router]` and `[repl] show_chat_header / show_status_bar`. Existing v0.8 and v0.7 configurations load unchanged without migration. See [docs/router.md](docs/router.md) and [docs/accounts.md](docs/accounts.md).
 
 ### Permission Policies
 
-| Policy | Claude Code | Antigravity |
+| Mode (policy) | Claude Code | Antigravity |
 |---|---|---|
 | `read-only` | `--permission-mode dontAsk` (or `plan` on older CLIs); read/search tools only | `--mode plan` |
-| `edit` *(default)* | `--permission-mode acceptEdits` + disallowed destructive tools | `--mode accept-edits` |
-| `full` | `--permission-mode bypassPermissions` *(requires confirmation or `--yes`)* | `--dangerously-skip-permissions` *(requires confirmation or `--yes`)* |
+| `manual` (`edit`, *default*) | `--permission-mode acceptEdits` + disallowed destructive tools; other tools only when pre-approved | `--mode accept-edits` |
+| `auto` | `--permission-mode auto`: Claude Code's classifier approves safe actions and blocks risky ones (`acceptEdits` on versions without it) + disallowed destructive tools | `--mode auto` |
+| `bypass` (`full`) | `--permission-mode bypassPermissions`; `claude_disallowed_tools` still apply *(requires confirmation or `--yes`)* | `--dangerously-skip-permissions` *(requires confirmation or `--yes`)* |
+| `ultra` | `--permission-mode bypassPermissions` with **no** disallowed tools: `rm -rf`, `sudo`, `git push`, `curl`, ... are allowed *(requires confirmation or `--yes`)* | `--dangerously-skip-permissions` *(requires confirmation or `--yes`)* |
+
+In interactive mode, `/mode bypass` or `/mode ultra` is the confirmation; Shift+Tab then cycles through it too. Questions and reviews always run read-only, whatever the mode. Use `bypass` and `ultra` only in a project you can restore (git, `/undo`, `/checkpoint`).
 
 <details>
 <summary><strong>Full default configuration (TOML)</strong> — click to expand</summary>
@@ -546,10 +554,12 @@ auto_failover = true             # auto-switch to backup provider on rate-limit/
 
 [router]
 mode = "auto"                    # model/effort routing: manual | auto | model-auto | effort-auto
+collaboration = "auto"           # off | auto (complex/high-risk changes: plan → implement → review → fix) | always
 
 [router.provider_selection]
 strategy = "intelligent"         # intelligent | priority | default
 priority = ["claude", "antigravity"]
+balance = true                   # spread work: questions/docs/tests → antigravity, complex/security → claude
 # require_capabilities = []      # optional: resume, effort, model_selection, ...
 # [router.provider_selection.task_preferences]
 # question = "antigravity"
@@ -606,12 +616,16 @@ isolation = "auto"               # auto (worktree in a git repo with a commit, e
 copy_max_mb = 2048               # size limit per sandbox copy in copy mode
 
 [permissions]
-policy = "edit"                  # read-only | edit | full
+policy = "edit"                  # read-only | edit (manual) | auto | full (bypass) | ultra
 claude_disallowed_tools = [
   "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)",
   "Bash(git reset --hard:*)", "Bash(curl:*)", "Bash(wget:*)"
 ]
 # claude_allowed_tools = ["Bash(go test:*)", "mcp__blender"]  # restricted key in project config; mcp__<server> allows an MCP server's tools
+allow_personal_tools = true      # pre-approve your own MCP servers, enabled plugins' servers and skills for Claude Code (restricted)
+
+[computer]
+browser = false                  # Claude in Chrome for Claude Code runs (/computer on, RO run --browser); restricted
 
 [review]
 cross_review = "auto"            # auto (high-risk tasks) | always | off

@@ -16,6 +16,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
 	"github.com/RidTheWann/ROrchestrator/internal/version"
 )
@@ -55,7 +56,14 @@ type REPL struct {
 	editor       *Editor
 	renderer     *Renderer
 	providerMode string // auto | claude | antigravity | manual
-	statuses     []orchestrator.ProviderStatus
+	// saved totals the tokens saved in this session (the bar under the box).
+	saved savings
+	// permOverride is the permission mode chosen with Shift+Tab ("" uses
+	// [permissions] policy).
+	permOverride string
+	// bypassModes are the bypass modes turned on with /mode this session.
+	bypassModes map[string]bool
+	statuses    []orchestrator.ProviderStatus
 	// activeSessions maps an execution identity (account.IdentityKey:
 	// provider, or provider/account) -> ROrchestrator session ID.
 	activeSessions map[string]string
@@ -67,6 +75,10 @@ type REPL struct {
 	lastUndo         *turnUndo // pre-turn backup of the most recent editing task
 	pendingPlan      *orchestrator.PlanReport
 	lastArena        *orchestrator.CompeteReport
+	// screen is the printer's writer; queued holds messages typed while a
+	// task ran, sent one by one after it.
+	screen *screen
+	queued []string
 }
 
 // New constructs a ready-to-run interactive REPL instance.
@@ -90,7 +102,10 @@ func New(ctx context.Context, opts Options) *REPL {
 	if colorMode == "" {
 		colorMode = "auto"
 	}
-	out := ui.New(opts.Stdout, colorMode)
+	// The printer writes through the screen, which wraps lines and keeps
+	// the input box below the output while a task runs.
+	scr := newScreen(opts.Stdout)
+	out := ui.New(scr, ui.ColorMode(opts.Stdout, colorMode))
 	out.Quiet, out.Verbose = opts.Quiet, opts.Verbose
 
 	histPath := opts.HistoryFile
@@ -134,10 +149,33 @@ func New(ctx context.Context, opts Options) *REPL {
 	r.editor = NewEditor(opts.Stdin, opts.Stdout, hist, r.newCompleter())
 	r.editor.SetMenu(slashMenu)
 	r.renderer = NewRenderer(opts.Stdout, out, r.editor.Interactive(), r.editor.Width)
+	r.screen = scr
 	if r.editor.Interactive() {
+		scr.enable(r.editor.Width)
 		r.editor.SetFrame(r.inputFrame())
+		r.editor.SetShiftTab(r.cycleMode)
 	}
 	return r
+}
+
+// echoPrompt is how a sent prompt stays in the transcript: "> text" on a
+// shaded background (plain without color), then a blank line before the
+// response. Continuation lines of a multiline prompt are indented.
+func (r *REPL) echoPrompt(text string, first bool) string {
+	lead := r.out.G().User + " "
+	if !first {
+		lead = "  "
+	}
+	body := lead + strings.ReplaceAll(text, "\n", "\n  ")
+	if r.out.Color() {
+		lines := strings.Split(body, "\n")
+		for i, l := range lines {
+			lines[i] = "\x1b[48;5;236m" + l + " \x1b[0m"
+		}
+		lines[0] = strings.Replace(lines[0], lead, "\x1b[1m"+lead+"\x1b[22m", 1)
+		body = strings.Join(lines, "\n")
+	}
+	return body + "\n"
 }
 
 // inputFrame is the boxed composer of an interactive terminal: the status
@@ -150,16 +188,19 @@ func (r *REPL) inputFrame() *Frame {
 			if r.opts.Quiet || !r.cfg.REPL.ShowStatusBar {
 				return []string{"  /help for commands"}
 			}
-			return []string{"  " + r.statusLine() + " · /help"}
+			return []string{"  " + r.modeLabel() + " · " + r.statusLine() + " · /help", "  " + r.savingsLine()}
 		},
-		Echo: func(text string, first bool) string {
-			lead := r.out.Bold(r.out.G().User) + " "
-			if !first {
-				lead = "  "
-			}
-			return lead + strings.ReplaceAll(text, "\n", "\n  ")
-		},
+		Echo: func(text string, first bool) string { return r.echoPrompt(text, first) },
 	}
+}
+
+// savingsLine is the token-savings bar under the input box.
+func (r *REPL) savingsLine() string {
+	g := barGlyphs{full: "█", empty: "░", approx: "≈"}
+	if r.out.ASCII() {
+		g = barGlyphs{full: "#", empty: "-", approx: "~"}
+	}
+	return r.saved.line(g)
 }
 
 // Run displays the startup screen and enters the interactive prompt loop until
@@ -233,7 +274,19 @@ func (r *REPL) Run(ctx context.Context) error {
 		} else if r.editor.Interactive() && !r.opts.Quiet && r.cfg.REPL.ShowStatusBar {
 			r.out.Println(r.out.Dim(truncateText(r.statusLine(), r.editor.Width()-1)))
 		}
-		input, err := r.editor.ReadPrompt(prompt, cont)
+		var input string
+		var err error
+		if len(r.queued) > 0 {
+			// A message typed while the last task ran.
+			input, r.queued = r.queued[0], r.queued[1:]
+			r.out.Println(r.echoPrompt(input, true))
+		} else {
+			input, err = r.editor.ReadPrompt(prompt, cont)
+			if err == nil && r.editor.frame != nil {
+				// The box echoes the prompt followed by a blank line.
+				r.screen.markBlank()
+			}
+		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				if r.editor.Interactive() {
@@ -253,6 +306,12 @@ func (r *REPL) Run(ctx context.Context) error {
 			continue
 		}
 		r.history.Add(trimmed)
+
+		// "!command" runs a shell command in the project, like a terminal.
+		if strings.HasPrefix(trimmed, "!") {
+			r.runShell(ctx, strings.TrimSpace(trimmed[1:]))
+			continue
+		}
 
 		// Natural-language prompts never trigger slash commands unless they
 		// explicitly begin with "/".
@@ -324,7 +383,17 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 
 	rep0 := NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
 	r.engine.Out = rep0
-	if r.editor.Interactive() {
+	var dk *dock
+	if r.editor.frame != nil && !r.opts.Quiet {
+		// The input box stays below the output while the task runs.
+		dk = newDock(r.out, r.editor.Height)
+		if r.cfg.REPL.ShowStatusBar {
+			dk.footer = r.savingsLine
+		}
+		rep0.SetActivity(dk.setLabel)
+		r.screen.attach(dk)
+		dk.run(r.editor.inFile, r.screen.redraw, cancel)
+	} else if r.editor.Interactive() {
 		rep0.StartActivity()
 	}
 	preTurn := capturePreTurn(taskCtx, r.engine.Git)
@@ -336,6 +405,10 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 		ProviderAccounts: cloneStringMap(r.providerAccounts),
 		EffortOverride:   r.effortOverride,
 		Routing:          r.routing,
+		Permission:       r.permOverride,
+		// A bypass mode is either the user's own configured policy (a
+		// project config cannot set it) or was chosen with /mode.
+		ConfirmFull: provider.IsBypass(r.mode()),
 	}
 	switch r.providerMode {
 	case "claude", "antigravity":
@@ -352,6 +425,19 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 
 	rep, err := r.engine.Run(taskCtx, runOpts)
 	rep0.StopActivity()
+	if dk != nil {
+		dk.finish()
+		r.screen.detach()
+		queued, draft := dk.take()
+		if taskCtx.Err() != nil {
+			// Stopped: nothing is sent; what was typed comes back in the input.
+			queued = append(queued, draft)
+			r.editor.SetDraft(strings.TrimSpace(strings.Join(queued, "\n")))
+		} else {
+			r.queued = append(r.queued, queued...)
+			r.editor.SetDraft(draft)
+		}
+	}
 	if rep != nil && rep.Session != "" && rep.ProviderSession != "" && rep.Decision.Primary != "" {
 		r.activeSessions[account.IdentityKey(rep.Decision.Primary, rep.Account)] = rep.Session
 	}
@@ -361,6 +447,7 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 		}
 	}
 	if rep != nil {
+		r.saved.add(rep.Estimated, rep.Reported)
 		r.renderer.RunSummary(rep)
 	}
 	if err != nil {

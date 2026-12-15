@@ -12,6 +12,7 @@ import (
 
 	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
+	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/contextpack"
 	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
@@ -85,20 +86,23 @@ type RunOptions struct {
 
 // Invocation records one provider call.
 type Invocation struct {
-	Provider        string               `json:"provider"`
-	AccountID       string               `json:"account_id,omitempty"`
-	Role            string               `json:"role"`
-	Model           string               `json:"model,omitempty"`
-	Effort          string               `json:"effort,omitempty"`
-	SessionID       string               `json:"session_id,omitempty"`
-	Resumed         bool                 `json:"resumed"`
-	Status          string               `json:"status"`
-	Error           string               `json:"error,omitempty"`
-	FailureCategory FailureCategory      `json:"failure_category,omitempty"`
-	Result          *provider.Result     `json:"result,omitempty"`
-	Local           metrics.LocalMetrics `json:"local,omitempty"`
-	Estimates       metrics.Estimates    `json:"estimates"`
-	Pack            contextpack.Metrics  `json:"pack"`
+	Provider        string           `json:"provider"`
+	AccountID       string           `json:"account_id,omitempty"`
+	Role            string           `json:"role"`
+	Model           string           `json:"model,omitempty"`
+	Effort          string           `json:"effort,omitempty"`
+	SessionID       string           `json:"session_id,omitempty"`
+	Resumed         bool             `json:"resumed"`
+	Status          string           `json:"status"`
+	Error           string           `json:"error,omitempty"`
+	FailureCategory FailureCategory  `json:"failure_category,omitempty"`
+	Result          *provider.Result `json:"result,omitempty"`
+	// RanTests is set when the agent ran a command that looks like a test
+	// run (see claimWarning).
+	RanTests  bool                 `json:"ran_tests,omitempty"`
+	Local     metrics.LocalMetrics `json:"local,omitempty"`
+	Estimates metrics.Estimates    `json:"estimates"`
+	Pack      contextpack.Metrics  `json:"pack"`
 	// Duration is the wall time of the provider call.
 	Duration time.Duration `json:"duration"`
 	// err keeps the provider's sentinel error (ErrAuth, ErrUnavailable, ...)
@@ -144,19 +148,22 @@ type RunReport struct {
 	FixAttempts      int                  `json:"fix_attempts"`
 	ReviewProvider   string               `json:"review_provider,omitempty"`
 	ReviewText       string               `json:"review,omitempty"`
-	Selection        retrieval.Selection  `json:"selection"`
-	Prompt           string               `json:"prompt,omitempty"`
-	Reported         provider.Usage       `json:"reported_usage"`
-	Local            metrics.LocalMetrics `json:"local_measured,omitempty"`
-	LocalCache       cache.Snapshot       `json:"local_cache,omitempty"`
-	Estimated        metrics.Estimates    `json:"estimated"`
-	Warnings         []string             `json:"warnings,omitempty"`
-	WorkDir          string               `json:"work_dir"`
-	WorktreeBranch   string               `json:"worktree_branch,omitempty"`
-	LogDir           string               `json:"log_dir,omitempty"`
-	IndexStats       index.Stats          `json:"index_stats"`
-	Duration         time.Duration        `json:"duration"`
-	Timings          Timings              `json:"timings"`
+	// Collaboration records how a second provider took part (nil when it
+	// did not).
+	Collaboration  *Collaboration       `json:"collaboration,omitempty"`
+	Selection      retrieval.Selection  `json:"selection"`
+	Prompt         string               `json:"prompt,omitempty"`
+	Reported       provider.Usage       `json:"reported_usage"`
+	Local          metrics.LocalMetrics `json:"local_measured,omitempty"`
+	LocalCache     cache.Snapshot       `json:"local_cache,omitempty"`
+	Estimated      metrics.Estimates    `json:"estimated"`
+	Warnings       []string             `json:"warnings,omitempty"`
+	WorkDir        string               `json:"work_dir"`
+	WorktreeBranch string               `json:"worktree_branch,omitempty"`
+	LogDir         string               `json:"log_dir,omitempty"`
+	IndexStats     index.Stats          `json:"index_stats"`
+	Duration       time.Duration        `json:"duration"`
+	Timings        Timings              `json:"timings"`
 }
 
 // Timings splits a run's wall time into phases, so slow steps are visible.
@@ -227,6 +234,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 			rep.Timings.Prepare = time.Since(tPrepare)
 		}
 		rep.Timings.finish(rep.Duration, rep.Invocations)
+		if w := claimWarning(rep); w != "" {
+			rep.Warnings = append(rep.Warnings, w)
+		}
 		if e.Cache != nil {
 			rep.LocalCache = e.Cache.SessionStats()
 			_ = e.Cache.FlushStats()
@@ -345,8 +355,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	if opts.NoReview {
 		rep.Decision.Review, decision.Review = false, false
 	}
-	if decision.Permission == provider.PermFull && !opts.ConfirmFull {
-		return rep, fmt.Errorf("%w: permission policy \"full\" lets the agent run any command without approval; re-run with --yes to confirm", ErrNeedsConfirmation)
+	if provider.IsBypass(decision.Permission) && !opts.ConfirmFull {
+		return rep, fmt.Errorf("%w: permission policy %q (%s) lets the agent run any command without approval; re-run with --yes to confirm", ErrNeedsConfirmation, decision.Permission, config.PolicyLabel(decision.Permission))
 	}
 	if decision.BudgetTokens < q.BudgetTokens || decision.MaxFiles < q.MaxFiles {
 		q = e.query(opts.Task, decision.BudgetTokens, decision.MaxFiles, nil)
@@ -439,6 +449,19 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 			}
 		}
 	}
+	var planAtt []contextpack.Attachment
+	if decision.Collaborate && !opts.DryRun {
+		rep.Collaboration = &Collaboration{Partner: decision.Partner}
+		if plan := e.partnerPlan(ctx, rep, decision, sel, idx, workDir, g); plan != "" {
+			rep.Collaboration.Planned = true
+			planAtt = []contextpack.Attachment{{Label: "Implementation plan drafted by " + decision.Partner +
+				" (check it against the code and deviate where the code says otherwise)", Content: plan}}
+		}
+		if ctx.Err() != nil {
+			rep.Status = StatusCanceled
+			return rep, ctx.Err()
+		}
+	}
 	conventions, dynMemory := e.memorySectionsFor(opts.Task)
 	pack := contextpack.Build(contextpack.Input{
 		Task: opts.Task, Role: decision.Role, Constraints: baseConstraints(decision.Role),
@@ -446,7 +469,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		Verification: verifyNames, PriorChunks: sess.SentChunks, PriorProjectMapHash: sess.ProjectMapHash,
 		Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression,
 		Resumed:     resumed && e.Cfg.Optimization.SessionDedup,
-		Attachments: e.sessionContext(sess, resumed, opts.Task, sel),
+		Attachments: append(e.sessionContext(sess, resumed, opts.Task, sel), planAtt...),
 	})
 	if opts.DryRun {
 		rep.Prompt = pack.Prompt
@@ -522,6 +545,12 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 					rep.FailoverFrom = primaryName
 					rep.FailoverReason = failWhy
 					decision.Primary = backup
+					if decision.Collaborate && decision.Partner == backup {
+						// The partner now implements: there is no second
+						// provider left to plan and review.
+						decision.Collaborate = false
+						rep.warn(e, "collaboration ends: "+backup+" took over the implementation after "+primaryName+" failed")
+					}
 					if decision.Review && decision.Reviewer == backup {
 						// The planned reviewer is now the author. The failed
 						// provider is not usable, so the review runs in a fresh
@@ -562,7 +591,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 							Verification: verifyNames, PriorChunks: sess.SentChunks, PriorProjectMapHash: sess.ProjectMapHash,
 							Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression,
 							Resumed:     resumed && e.Cfg.Optimization.SessionDedup,
-							Attachments: e.sessionContext(sess, resumed, opts.Task, sel),
+							Attachments: append(e.sessionContext(sess, resumed, opts.Task, sel), planAtt...),
 						})
 						e.Out.Stage("Execute", fmt.Sprintf("%s (%s, failover)", backup, decision.Role))
 						inv = e.invoke(ctx, rep, invokeArgs{provider: backup, role: decision.Role, taskType: decision.Type, permission: decision.Permission,
@@ -650,6 +679,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	// Optional independent review of the final changes.
 	if decision.Review && len(rep.ChangedFiles) > 0 {
 		e.reviewRun(ctx, rep, decision, workDir, g)
+		if decision.Collaborate && rep.ReviewText != "" && ctx.Err() == nil {
+			e.collaborativeFix(ctx, rep, idx, sess, decision, workDir, g, snap, opts)
+		}
 	}
 	e.remember(opts.Task, rep)
 	if rep.Status == StatusVerificationFailed {
@@ -975,6 +1007,8 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		Timeout: a.timeout, KillGrace: e.Cfg.Execution.KillGrace.Duration, ExtraArgs: pc.ExtraArgs,
 		AllowedTools: e.Cfg.Permissions.ClaudeAllowedTools, DisallowedTools: e.Cfg.Permissions.ClaudeDisallowedTools,
 	}
+	e.allowPersonalTools(a.provider, a.acct, a.workDir, &req)
+	e.useBrowser(ctx, p, a.provider, &req)
 	e.inheritPersonal(ctx, p, a.provider, a.acct, a.workDir, &req)
 	if a.resumed {
 		req.SessionID = a.sess.ProviderSessionID
@@ -1003,6 +1037,9 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 				if qerr := e.Quota.RecordRateLimit(a.provider, accountID(a.acct), *ev.RateLimit); qerr != nil {
 					e.Out.Warn("could not record quota: " + qerr.Error())
 				}
+			}
+			if ev.Type == provider.EventToolUse && looksLikeTestRun(ev.Tool, ev.Detail) {
+				inv.RanTests = true
 			}
 			e.Out.AgentEvent(a.provider, ev)
 		})

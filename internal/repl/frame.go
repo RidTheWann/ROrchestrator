@@ -172,13 +172,19 @@ func (v *frameView) clear() string {
 }
 
 // echo replaces the box with the submitted text.
-func (v *frameView) echo(prompt, text string, first bool) string {
+func (v *frameView) echo(prompt, text string, first bool, width int) string {
 	var shown string
 	if v.f.Echo != nil {
 		shown = v.f.Echo(text, first)
 	} else {
 		shown = prompt + text
 	}
-	shown = strings.ReplaceAll(strings.ReplaceAll(shown, "\r\n", "\n"), "\n", "\r\n")
-	return v.clear() + shown + "\r\n"
+	if width < 10 {
+		width = 80
+	}
+	var rows []string
+	for _, l := range strings.Split(strings.ReplaceAll(shown, "\r\n", "\n"), "\n") {
+		rows = append(rows, wrapLine(l, width-1)...)
+	}
+	return v.clear() + strings.Join(rows, "\r\n") + "\r\n"
 }

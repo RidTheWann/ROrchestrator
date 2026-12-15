@@ -41,6 +41,7 @@ import (
 const ClaudeHelp = `Usage: claude [options] [command] [prompt]
 Options:
   --allowedTools, --allowed-tools <tools...>  Comma or space-separated list of tool names to allow
+  --chrome                 Turn on Claude in Chrome
   --disallowedTools, --disallowed-tools <tools...>
   --mcp-config <configs...>  Load MCP servers from JSON files or strings (space-separated)
   --input-format <format>  Input format (only works with --print): "text" (default), or "stream-json"
@@ -318,6 +319,9 @@ func fakeClaude(args []string) int {
 		time.Sleep(30 * time.Second)
 		return 0
 	}
+	if d, err := time.ParseDuration(os.Getenv("FAKE_DELAY")); err == nil {
+		time.Sleep(d)
+	}
 	emit(map[string]any{"type": "system", "subtype": "init", "session_id": sid, "model": "claude-test"})
 	emit(map[string]any{"type": "stream_event", "session_id": sid, "event": map[string]any{"type": "message_start"}})
 	if os.Getenv("FAKE_RATE_LIMIT") != "" {
@@ -326,7 +330,7 @@ func fakeClaude(args []string) int {
 	}
 	emit(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
 		"content": []any{
-			map[string]any{"type": "text", "text": "Working on it."},
+			map[string]any{"type": "text", "text": "Working on it." + os.Getenv("FAKE_TEXT")},
 			map[string]any{"type": "tool_use", "name": "Edit", "input": map[string]any{"file_path": "main.go"}},
 		},
 		"usage": map[string]any{"input_tokens": 10, "output_tokens": 5},
@@ -450,6 +454,9 @@ func fakeAgy(args []string) int {
 	}
 	fmt.Fprintln(os.Stderr, "Notice: permission denied for tool run_command (requires approval)")
 	status, resp, errMsg := "SUCCESS", "Reviewed the code.\n", ""
+	if r := os.Getenv("FAKE_AGY_RESPONSE"); r != "" {
+		resp = r
+	}
 	if scenario == "error_result" {
 		status, resp, errMsg = "ERROR", "", "invalid model selection"
 	}

@@ -50,7 +50,7 @@ func TestREPLModelsAndSessionTransfer(t *testing.T) {
 	}
 	var agy []providertest.Record
 	for _, rec := range providertest.ReadRecords(t, recPath) {
-		if len(rec.Args) > 0 && rec.Args[0] != "models" && rec.Args[0] != "usage" && strings.Contains(strings.Join(rec.Args, " "), "--mode") {
+		if len(rec.Args) > 0 && rec.Args[0] != "models" && rec.Args[0] != "usage" && strings.Contains(" "+strings.Join(rec.Args, " ")+" ", " --mode ") {
 			agy = append(agy, rec)
 		}
 	}

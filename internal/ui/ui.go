@@ -32,6 +32,16 @@ func New(w io.Writer, mode string) *Printer {
 	return &Printer{w: w, color: colorEnabled(w, mode), ascii: !UnicodeSupported()}
 }
 
+// ColorMode resolves mode ("auto", "always" or "never") for w to "always"
+// or "never", so that a printer writing through a wrapper of w styles its
+// output as if it wrote to w.
+func ColorMode(w io.Writer, mode string) string {
+	if colorEnabled(w, mode) {
+		return "always"
+	}
+	return "never"
+}
+
 func colorEnabled(w io.Writer, mode string) bool {
 	switch mode {
 	case "always":

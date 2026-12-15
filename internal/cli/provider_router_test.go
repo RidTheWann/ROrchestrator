@@ -43,7 +43,8 @@ func TestROGlobalAgentFlagAndProviderRouterDryRun(t *testing.T) {
 		"Strategy      : Intelligent Auto",
 		"Candidates:",
 		"ELIGIBLE",
-		"Selected Provider : claude",
+		"Selected Provider : antigravity", // balanced routing: questions go to agy
+		"balanced routing: question tasks go to antigravity",
 		"Alternative:",
 		"Decision Source:",
 		"[RO ROUTER]",

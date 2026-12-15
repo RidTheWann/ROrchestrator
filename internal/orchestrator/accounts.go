@@ -291,16 +291,87 @@ func (e *Engine) inheritPersonal(ctx context.Context, p provider.Provider, provi
 			e.Out.Info(fmt.Sprintf("account %s inherits from your personal Claude Code config: %s", a.ID, strings.Join(parts, "; ")))
 		}
 	}
-	if req.Permission != provider.PermFull && len(in.MCPServers) > 0 {
+	if !provider.IsBypass(req.Permission) && len(in.MCPServers) > 0 {
 		if need := account.MCPServersNeedingApproval(in.MCPServers, req.AllowedTools); len(need) > 0 {
 			rules := make([]string, len(need))
 			for i, n := range need {
 				rules[i] = fmt.Sprintf("%q", "mcp__"+n)
 			}
 			e.inheritWarn("approve:"+strings.Join(need, ","), fmt.Sprintf(
-				"tools of MCP server(s) %s need approval, which a headless run cannot ask for, so Claude Code will deny them; to allow them, add to your user config: [permissions] claude_allowed_tools = [%s]",
+				"tools of MCP server(s) %s need approval, which a headless run cannot ask for, so Claude Code will deny them; to allow them, set in your user config: [permissions] allow_personal_tools = true (or claude_allowed_tools = [%s])",
 				strings.Join(need, ", "), strings.Join(rules, ", ")))
 		}
+	}
+}
+
+// allowPersonalTools pre-approves, for a Claude Code run that edits, the
+// tools the user set up themselves (see account.PersonalToolRules): a
+// headless run cannot ask for permission, so they would be denied. Read-only
+// runs keep their fixed tool list, and full-permission runs need nothing.
+func (e *Engine) allowPersonalTools(providerName string, a *account.Account, workDir string, req *provider.TaskRequest) {
+	if providerName != "claude" || e.Cfg == nil || !e.Cfg.Permissions.AllowPersonalTools {
+		return
+	}
+	if req.Permission == provider.PermReadOnly || provider.IsBypass(req.Permission) {
+		return
+	}
+	personal := e.PersonalClaude
+	if personal.ConfigDir == "" {
+		var err error
+		if personal, err = account.PersonalClaudeFrom(os.Environ()); err != nil {
+			return
+		}
+	}
+	profile := ""
+	if a != nil && a.Isolation == account.IsolationConfigDir && e.Accounts != nil {
+		profile, _ = e.Accounts.ProfileDir(a)
+	}
+	rules := account.PersonalToolRules(personal, profile, []string{e.Root, workDir})
+	have := map[string]bool{}
+	merged := make([]string, 0, len(req.AllowedTools)+len(rules))
+	for _, r := range req.AllowedTools {
+		have[r] = true
+		merged = append(merged, r)
+	}
+	added := 0
+	for _, r := range rules {
+		if !have[r] {
+			have[r] = true
+			merged = append(merged, r)
+			added++
+		}
+	}
+	req.AllowedTools = merged
+	if added > 0 && e.mcpNotes.first("allowed:"+accountID(a)) {
+		what := "your skills"
+		if servers := len(rules) - 1; servers > 0 { // all but the Skill rule
+			what = fmt.Sprintf("your %d MCP server(s) and skills", servers)
+		}
+		e.Out.Info("Claude Code may use " + what + " without asking (permissions.allow_personal_tools)")
+	}
+}
+
+// useBrowser turns on Claude in Chrome for the run when [computer] browser
+// is on and the provider can do it; otherwise it says why once.
+func (e *Engine) useBrowser(ctx context.Context, p provider.Provider, providerName string, req *provider.TaskRequest) {
+	if e.Cfg == nil || !e.Cfg.Computer.Browser || req.Permission == provider.PermReadOnly {
+		return
+	}
+	if providerName != "claude" {
+		e.inheritWarn("browser:"+providerName, providerName+" cannot control the browser from a headless run; computer use works with Claude Code (use /provider claude)")
+		return
+	}
+	inst, err := p.Detect(ctx)
+	if err != nil {
+		return
+	}
+	if !inst.Capabilities.Has("--chrome") {
+		e.inheritWarn("browser:no-chrome", "this Claude Code version has no --chrome flag, so the browser is not used (update it with `claude update`)")
+		return
+	}
+	req.Browser = true
+	if e.mcpNotes.first("browser") {
+		e.Out.Info("Claude in Chrome is on: Claude Code can open pages, click, type and read them in your Chrome (needs the Claude in Chrome extension)")
 	}
 }
 

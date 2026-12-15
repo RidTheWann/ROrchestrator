@@ -242,3 +242,53 @@ func TestBuildArgsInheritedMCPAndPlugins(t *testing.T) {
 		t.Fatalf("plugin-dir without the flag: %v", err)
 	}
 }
+
+func TestBuildArgsBrowser(t *testing.T) {
+	caps := ParseCapabilities(providertest.ClaudeHelp)
+	args, err := BuildArgs(provider.TaskRequest{Browser: true, Permission: provider.PermEdit, AllowedTools: []string{"Skill"}}, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, " --chrome ") || !strings.Contains(joined, "--allowedTools Skill,"+BrowserToolRule) {
+		t.Fatalf("args %q", joined)
+	}
+	// Read-only runs never get the browser.
+	args, err = BuildArgs(provider.TaskRequest{Browser: true, Permission: provider.PermReadOnly}, caps)
+	if err != nil || strings.Contains(strings.Join(args, " "), "chrome") {
+		t.Fatalf("read-only: %v %v", args, err)
+	}
+	old := ParseCapabilities(strings.ReplaceAll(providertest.ClaudeHelp, "--chrome", "--other"))
+	if _, err := BuildArgs(provider.TaskRequest{Browser: true}, old); !errors.Is(err, provider.ErrUnsupported) {
+		t.Fatalf("browser without --chrome: %v", err)
+	}
+}
+
+func TestBuildArgsAutoAndUltra(t *testing.T) {
+	caps := ParseCapabilities(providertest.ClaudeHelp)
+	deny := []string{"Bash(rm -rf:*)", "Bash(curl:*)"}
+	args, err := BuildArgs(provider.TaskRequest{Permission: provider.PermAuto, DisallowedTools: deny}, caps)
+	joined := strings.Join(args, " ")
+	if err != nil || !strings.Contains(joined, "--permission-mode auto") || !strings.Contains(joined, "--permission-prompts none") ||
+		!strings.Contains(joined, "--disallowedTools Bash(rm -rf:*),Bash(curl:*)") {
+		t.Fatalf("auto: %q %v", joined, err)
+	}
+	// A Claude Code without auto mode gets acceptEdits.
+	old := ParseCapabilities(strings.Replace(providertest.ClaudeHelp, `"auto", `, "", 1))
+	args, err = BuildArgs(provider.TaskRequest{Permission: provider.PermAuto}, old)
+	if err != nil || !strings.Contains(strings.Join(args, " "), "--permission-mode acceptEdits") {
+		t.Fatalf("auto fallback: %v %v", args, err)
+	}
+
+	// Bypass keeps the deny rules; ultra drops them.
+	args, _ = BuildArgs(provider.TaskRequest{Permission: provider.PermFull, DisallowedTools: deny}, caps)
+	if joined := strings.Join(args, " "); !strings.Contains(joined, "bypassPermissions") || !strings.Contains(joined, "--disallowedTools") {
+		t.Fatalf("full: %q", joined)
+	}
+	args, err = BuildArgs(provider.TaskRequest{Permission: provider.PermUltra, DisallowedTools: deny, Browser: true}, caps)
+	joined = strings.Join(args, " ")
+	if err != nil || !strings.Contains(joined, "--permission-mode bypassPermissions") || strings.Contains(joined, "--disallowedTools") ||
+		strings.Contains(joined, "--permission-prompts") || strings.Contains(joined, BrowserToolRule) || !strings.Contains(joined, "--chrome") {
+		t.Fatalf("ultra: %q %v", joined, err)
+	}
+}
