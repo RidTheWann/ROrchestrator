@@ -147,19 +147,22 @@ type RunReport struct {
 	FixAttempts      int                  `json:"fix_attempts"`
 	ReviewProvider   string               `json:"review_provider,omitempty"`
 	ReviewText       string               `json:"review,omitempty"`
-	Selection        retrieval.Selection  `json:"selection"`
-	Prompt           string               `json:"prompt,omitempty"`
-	Reported         provider.Usage       `json:"reported_usage"`
-	Local            metrics.LocalMetrics `json:"local_measured,omitempty"`
-	LocalCache       cache.Snapshot       `json:"local_cache,omitempty"`
-	Estimated        metrics.Estimates    `json:"estimated"`
-	Warnings         []string             `json:"warnings,omitempty"`
-	WorkDir          string               `json:"work_dir"`
-	WorktreeBranch   string               `json:"worktree_branch,omitempty"`
-	LogDir           string               `json:"log_dir,omitempty"`
-	IndexStats       index.Stats          `json:"index_stats"`
-	Duration         time.Duration        `json:"duration"`
-	Timings          Timings              `json:"timings"`
+	// Collaboration records how a second provider took part (nil when it
+	// did not).
+	Collaboration  *Collaboration       `json:"collaboration,omitempty"`
+	Selection      retrieval.Selection  `json:"selection"`
+	Prompt         string               `json:"prompt,omitempty"`
+	Reported       provider.Usage       `json:"reported_usage"`
+	Local          metrics.LocalMetrics `json:"local_measured,omitempty"`
+	LocalCache     cache.Snapshot       `json:"local_cache,omitempty"`
+	Estimated      metrics.Estimates    `json:"estimated"`
+	Warnings       []string             `json:"warnings,omitempty"`
+	WorkDir        string               `json:"work_dir"`
+	WorktreeBranch string               `json:"worktree_branch,omitempty"`
+	LogDir         string               `json:"log_dir,omitempty"`
+	IndexStats     index.Stats          `json:"index_stats"`
+	Duration       time.Duration        `json:"duration"`
+	Timings        Timings              `json:"timings"`
 }
 
 // Timings splits a run's wall time into phases, so slow steps are visible.
@@ -445,6 +448,19 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 			}
 		}
 	}
+	var planAtt []contextpack.Attachment
+	if decision.Collaborate && !opts.DryRun {
+		rep.Collaboration = &Collaboration{Partner: decision.Partner}
+		if plan := e.partnerPlan(ctx, rep, decision, sel, idx, workDir, g); plan != "" {
+			rep.Collaboration.Planned = true
+			planAtt = []contextpack.Attachment{{Label: "Implementation plan drafted by " + decision.Partner +
+				" (check it against the code and deviate where the code says otherwise)", Content: plan}}
+		}
+		if ctx.Err() != nil {
+			rep.Status = StatusCanceled
+			return rep, ctx.Err()
+		}
+	}
 	conventions, dynMemory := e.memorySectionsFor(opts.Task)
 	pack := contextpack.Build(contextpack.Input{
 		Task: opts.Task, Role: decision.Role, Constraints: baseConstraints(decision.Role),
@@ -452,7 +468,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		Verification: verifyNames, PriorChunks: sess.SentChunks, PriorProjectMapHash: sess.ProjectMapHash,
 		Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression,
 		Resumed:     resumed && e.Cfg.Optimization.SessionDedup,
-		Attachments: e.sessionContext(sess, resumed, opts.Task, sel),
+		Attachments: append(e.sessionContext(sess, resumed, opts.Task, sel), planAtt...),
 	})
 	if opts.DryRun {
 		rep.Prompt = pack.Prompt
@@ -528,6 +544,12 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 					rep.FailoverFrom = primaryName
 					rep.FailoverReason = failWhy
 					decision.Primary = backup
+					if decision.Collaborate && decision.Partner == backup {
+						// The partner now implements: there is no second
+						// provider left to plan and review.
+						decision.Collaborate = false
+						rep.warn(e, "collaboration ends: "+backup+" took over the implementation after "+primaryName+" failed")
+					}
 					if decision.Review && decision.Reviewer == backup {
 						// The planned reviewer is now the author. The failed
 						// provider is not usable, so the review runs in a fresh
@@ -568,7 +590,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 							Verification: verifyNames, PriorChunks: sess.SentChunks, PriorProjectMapHash: sess.ProjectMapHash,
 							Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression,
 							Resumed:     resumed && e.Cfg.Optimization.SessionDedup,
-							Attachments: e.sessionContext(sess, resumed, opts.Task, sel),
+							Attachments: append(e.sessionContext(sess, resumed, opts.Task, sel), planAtt...),
 						})
 						e.Out.Stage("Execute", fmt.Sprintf("%s (%s, failover)", backup, decision.Role))
 						inv = e.invoke(ctx, rep, invokeArgs{provider: backup, role: decision.Role, taskType: decision.Type, permission: decision.Permission,
@@ -656,6 +678,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	// Optional independent review of the final changes.
 	if decision.Review && len(rep.ChangedFiles) > 0 {
 		e.reviewRun(ctx, rep, decision, workDir, g)
+		if decision.Collaborate && rep.ReviewText != "" && ctx.Err() == nil {
+			e.collaborativeFix(ctx, rep, idx, sess, decision, workDir, g, snap, opts)
+		}
 	}
 	e.remember(opts.Task, rep)
 	if rep.Status == StatusVerificationFailed {

@@ -39,8 +39,21 @@ All notable changes to ROrchestrator are listed here. Versions follow
   tests pass but no test run was seen, the summary flags the claim as
   unconfirmed.
 
+- **Providers collaborate on complex changes** (`[router] collaboration`,
+  `auto` by default). For complex or high-risk changes the second provider
+  drafts a plan, the selected one implements it, the second reviews the
+  diff and gives a verdict, and the first fixes what it asked for once.
+  The summary shows the chain, e.g. `antigravity planned → claude
+  implemented → antigravity reviewed: approved`.
+
 ### Changed
 
+- **Balanced routing** (`[router.provider_selection] balance`, on by
+  default). Ties used to go to Claude Code on priority order, so agy was
+  rarely picked. Questions, docs and tests now go to agy and security,
+  architecture and complex work to Claude Code, unless your
+  `task_preferences` say otherwise; and when one provider handled most of
+  the recent runs, the other gets a small boost.
 - Interactive output is word-wrapped to the terminal width, and wrapped
   lines continue under their text instead of at column 0. Sent prompts
   are shaded, with a blank line between each reply and the next prompt.

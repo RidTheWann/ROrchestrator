@@ -580,6 +580,9 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 		}
 		r.out.Println("  " + r.out.Yellow(msg))
 	}
+	if line := rep.Collaboration.Line(rep.Decision.Primary); line != "" {
+		r.out.Println("  " + r.out.Dim("Collaboration: "+line))
+	}
 	if len(rep.ChangedFiles) > 0 {
 		files := rep.ChangedFiles
 		suffix := ""

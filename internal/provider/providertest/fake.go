@@ -454,6 +454,9 @@ func fakeAgy(args []string) int {
 	}
 	fmt.Fprintln(os.Stderr, "Notice: permission denied for tool run_command (requires approval)")
 	status, resp, errMsg := "SUCCESS", "Reviewed the code.\n", ""
+	if r := os.Getenv("FAKE_AGY_RESPONSE"); r != "" {
+		resp = r
+	}
 	if scenario == "error_result" {
 		status, resp, errMsg = "ERROR", "", "invalid model selection"
 	}

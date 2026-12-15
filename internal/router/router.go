@@ -105,7 +105,10 @@ type Availability struct {
 	QuotaLevel   string                      `json:"quota_level,omitempty"`
 	QuotaDetail  string                      `json:"quota_detail,omitempty"`
 	BlockingErr  string                      `json:"blocking_err,omitempty"`
-	History      *ProviderHistory            `json:"history,omitempty"`
+	// RecentRuns counts this provider's tasks among the project's most
+	// recent runs (for balanced routing).
+	RecentRuns int              `json:"recent_runs,omitempty"`
+	History    *ProviderHistory `json:"history,omitempty"`
 }
 
 // Usable reports whether the provider has confirmed availability for basic
@@ -151,11 +154,15 @@ type Input struct {
 // Decision is the provider-routing outcome.
 type Decision struct {
 	Classification
-	Role           string                  `json:"role"`
-	Permission     string                  `json:"permission"`
-	Primary        string                  `json:"primary"`
-	Review         bool                    `json:"review"`
-	Reviewer       string                  `json:"reviewer,omitempty"`
+	Role       string `json:"role"`
+	Permission string `json:"permission"`
+	Primary    string `json:"primary"`
+	Review     bool   `json:"review"`
+	Reviewer   string `json:"reviewer,omitempty"`
+	// Collaborate: Partner drafts a plan, Primary implements it, Partner
+	// reviews (Reviewer == Partner) and Primary fixes what it found.
+	Collaborate    bool                    `json:"collaborate,omitempty"`
+	Partner        string                  `json:"partner,omitempty"`
 	BudgetTokens   int                     `json:"budget_tokens"`
 	MaxFiles       int                     `json:"max_files"`
 	Reasons        []string                `json:"reasons"`
@@ -376,8 +383,20 @@ func Route(in Input) (Decision, error) {
 	d.Primary = report.SelectedProvider
 	d.Reasons = append(d.Reasons, report.SelectionReasons...)
 
+	// Collaboration: a second provider plans and reviews the change.
+	if d.Role == contextpack.RoleImplement && in.Agent == "" && in.SessionProvider == "" &&
+		mode != config.ModeClaude && mode != config.ModeAntigravity && wantsCollaboration(cfg.Router.Collaboration, d.Classification) {
+		if rev, err := SelectReviewer(ReviewerInput{Primary: d.Primary, Providers: in.Providers, Config: cfg, RequireDifferent: true}); err == nil && rev.Reviewer != d.Primary {
+			d.Collaborate, d.Partner = true, rev.Reviewer
+			d.Review, d.Reviewer = true, rev.Reviewer
+			d.Reasons = append(d.Reasons, fmt.Sprintf("collaboration: %s drafts a plan and reviews, %s implements and fixes", rev.Reviewer, d.Primary))
+		}
+	}
+
 	// Independent review decision.
 	switch {
+	case d.Collaborate:
+		// Planned above.
 	case d.Role != contextpack.RoleImplement:
 		// Nothing to review.
 	case mode == config.ModeCrossReview || cfg.Review.CrossReview == "always":
@@ -387,7 +406,7 @@ func Route(in Input) (Decision, error) {
 		d.Review = true
 		d.Reasons = append(d.Reasons, "high-risk change → independent read-only review")
 	}
-	if d.Review {
+	if d.Review && !d.Collaborate {
 		revDec, revErr := SelectReviewer(ReviewerInput{
 			Primary:                   d.Primary,
 			Providers:                 in.Providers,
@@ -413,6 +432,23 @@ func Route(in Input) (Decision, error) {
 		}
 	}
 	return d, nil
+}
+
+// wantsCollaboration reports whether setting (router.collaboration) asks
+// for collaboration on a change classified as c: "always" for every change,
+// "auto" (the default) for complex or high-risk ones.
+func wantsCollaboration(setting string, c Classification) bool {
+	switch setting {
+	case "always":
+		return true
+	case "off":
+		return false
+	}
+	switch c.Profile {
+	case ProfileComplex, ProfileCritical, ProfileExtreme:
+		return true
+	}
+	return c.Risk == High
 }
 
 func maxInt(a, b int) int {

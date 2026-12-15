@@ -380,6 +380,10 @@ func selectProvider(in Input, c Classification, perm, mode string, cfg *config.C
 		return report, fmt.Errorf("%w: no eligible provider (%s); run `RO doctor`", ErrNoProvider, strings.Join(reasons, "; "))
 	}
 
+	if strategy == config.ProviderStrategyIntelligent && ps.Balance {
+		balanceLoad(evals, eligibleIdx, availByName)
+	}
+
 	// Rank eligible candidates deterministically:
 	// 1. Higher preference score
 	// 2. Configured priority order
@@ -579,6 +583,12 @@ func scoreCandidate(ev *CandidateEval, a Availability, c Classification, cfg *co
 			add("profile_preference", 30, fmt.Sprintf("matches configured %s profile preference", c.Profile))
 		}
 	}
+	// Balanced routing: built-in preferences for the keys you set none for.
+	if cfg.Router.ProviderSelection.Balance {
+		if key, want := balancedPreference(c, prefs); want == a.Name {
+			add("balance", 25, fmt.Sprintf("balanced routing: %s tasks go to %s (router.provider_selection.balance)", key, want))
+		}
+	}
 
 	// Quota adjustment: low reported quota receives a transparent penalty;
 	// available, unknown, stale, and unsupported stay neutral (0).
@@ -674,6 +684,74 @@ func scoreCandidate(ev *CandidateEval, a Availability, c Classification, cfg *co
 		add(f.Source, f.Delta, f.Reason)
 	}
 	return true, ""
+}
+
+// balancedDefaults are the built-in task preferences of balanced routing,
+// by classification key. They only spread the work: they say nothing about
+// which provider is better, and a task_preferences entry for the same key
+// replaces them.
+var balancedDefaults = map[string]string{
+	"security":       "claude",
+	ProfileExtreme:   "claude",
+	ProfileCritical:  "claude",
+	ProfileComplex:   "claude",
+	TypeQuestion:     "antigravity",
+	TypeDocs:         "antigravity",
+	TypeTest:         "antigravity",
+	TypeArchitecture: "claude",
+}
+
+// balancedPreference returns the balanced-routing key and provider for c,
+// or "" when the user configured a preference for it or none applies.
+func balancedPreference(c Classification, prefs map[string]string) (string, string) {
+	keys := []string{c.Profile, c.Type}
+	if c.SecuritySensitive {
+		keys = append([]string{"security"}, keys...)
+	}
+	for _, k := range keys {
+		if _, set := prefs[k]; set {
+			return "", ""
+		}
+		if p, ok := balancedDefaults[k]; ok {
+			return k, p
+		}
+	}
+	return "", ""
+}
+
+// Load balancing: when one eligible provider handled more than
+// loadShareLimit of the recent runs (at least loadMinRuns of them), every
+// other eligible provider gets loadBonus.
+const (
+	loadMinRuns    = 6
+	loadShareLimit = 0.6
+	loadBonus      = 6
+)
+
+func balanceLoad(evals []CandidateEval, eligible []int, avail map[string]Availability) {
+	if len(eligible) < 2 {
+		return
+	}
+	total, top, leader := 0, 0, ""
+	for _, i := range eligible {
+		n := avail[evals[i].Provider].RecentRuns
+		total += n
+		if n > top {
+			top, leader = n, evals[i].Provider
+		}
+	}
+	if total < loadMinRuns || float64(top) <= loadShareLimit*float64(total) {
+		return
+	}
+	for _, i := range eligible {
+		ev := &evals[i]
+		if ev.Provider == leader {
+			continue
+		}
+		ev.Score += loadBonus
+		ev.ScoreBreakdown = append(ev.ScoreBreakdown, ScoreFactor{Source: "balance", Delta: loadBonus,
+			Reason: fmt.Sprintf("load balance: %s handled %d of the last %d runs", leader, top, total)})
+	}
 }
 
 // effectivePriority returns the deterministic provider priority list, adding

@@ -549,10 +549,12 @@ auto_failover = true             # auto-switch to backup provider on rate-limit/
 
 [router]
 mode = "auto"                    # model/effort routing: manual | auto | model-auto | effort-auto
+collaboration = "auto"           # off | auto (complex/high-risk changes: plan → implement → review → fix) | always
 
 [router.provider_selection]
 strategy = "intelligent"         # intelligent | priority | default
 priority = ["claude", "antigravity"]
+balance = true                   # spread work: questions/docs/tests → antigravity, complex/security → claude
 # require_capabilities = []      # optional: resume, effort, model_selection, ...
 # [router.provider_selection.task_preferences]
 # question = "antigravity"

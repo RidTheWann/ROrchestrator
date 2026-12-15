@@ -138,6 +138,9 @@ func (a *App) printRunReport(rep *orchestrator.RunReport, showPrompt bool) {
 		}
 		rows = append(rows, []string{"Failover", fo})
 	}
+	if line := rep.Collaboration.Line(d.Primary); line != "" {
+		rows = append(rows, []string{"Collaboration", line})
+	}
 	if rep.Account != "" {
 		acc := rep.Account
 		if rep.AccountReason != "" {

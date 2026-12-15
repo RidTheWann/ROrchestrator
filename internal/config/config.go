@@ -90,7 +90,12 @@ const (
 // [router.model_selection] / [router.thinking_effort]. The two routing stages
 // remain strictly separate subsystems.
 type ModelRouting struct {
-	Mode              string            `toml:"mode"`
+	Mode string `toml:"mode"`
+	// Collaboration lets two providers work on one task: the partner drafts
+	// a plan, the primary implements it, the partner reviews and the primary
+	// fixes what the review found. auto (complex or high-risk changes) |
+	// always (every change) | off.
+	Collaboration     string            `toml:"collaboration"`
 	ProviderSelection ProviderSelection `toml:"provider_selection"`
 	ModelSelection    ModelSelection    `toml:"model_selection"`
 	ThinkingEffort    ThinkingEffort    `toml:"thinking_effort"`
@@ -116,6 +121,11 @@ type ProviderSelection struct {
 	// normal, complex, critical, extreme), or "security" to a preferred
 	// provider ("claude", "antigravity", or "auto").
 	TaskPreferences map[string]string `toml:"task_preferences"`
+	// Balance spreads work over the providers: built-in task preferences
+	// for task types you set none for (questions, docs and tests to
+	// antigravity; complex, critical and security work to claude), and a
+	// bonus for a provider that handled few of the recent runs.
+	Balance bool `toml:"balance"`
 	// RequireCapabilities lists capabilities a provider must confirm before
 	// automatic selection (e.g. "resume", "model_selection", "effort").
 	RequireCapabilities []string `toml:"require_capabilities"`
@@ -137,6 +147,7 @@ func DefaultProviderSelection() ProviderSelection {
 	return ProviderSelection{
 		Strategy: ProviderStrategyIntelligent,
 		Priority: []string{"claude", "antigravity"},
+		Balance:  true,
 		History: ProviderHistoryConfig{
 			Enabled:         true,
 			MinObservations: 5,
@@ -484,6 +495,7 @@ func Default() *Config {
 			Quota:   AccountQuota{Enabled: true, RefreshInterval: Duration{5 * time.Minute}, ShowStatusBar: true},
 			Session: AccountSession{PreserveAccountAffinity: true}},
 		Router: ModelRouting{Mode: RouteAuto,
+			Collaboration:     "auto",
 			ProviderSelection: DefaultProviderSelection(),
 			ModelSelection:    ModelSelection{Enabled: true, Strategy: "task_complexity", DiscoveryTTL: Duration{6 * time.Hour}},
 			ThinkingEffort:    ThinkingEffort{Enabled: true, Default: "medium"},
@@ -553,6 +565,9 @@ func (c *Config) Validate() error {
 	oneOf("general.color", c.General.Color, "auto", "always", "never")
 	oneOf("permissions.policy", c.Permissions.Policy, PolicyReadOnly, PolicyEdit, PolicyFull)
 	oneOf("review.cross_review", c.Review.CrossReview, "off", "auto", "always")
+	if c.Router.Collaboration != "" {
+		oneOf("router.collaboration", c.Router.Collaboration, "off", "auto", "always")
+	}
 	oneOf("review.reviewer", c.Review.Reviewer, "auto", "claude", "antigravity")
 	oneOf("execution.isolation", c.Execution.Isolation, "none", "worktree")
 	oneOf("arena.isolation", c.Arena.Isolation, ArenaAuto, ArenaWorktree, ArenaCopy)

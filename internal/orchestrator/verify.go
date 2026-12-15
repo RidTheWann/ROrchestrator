@@ -211,7 +211,11 @@ func (e *Engine) reviewRun(ctx context.Context, rep *RunReport, d router.Decisio
 		return
 	}
 	e.Out.Stage("Review", "independent read-only review by "+d.Reviewer)
-	text, err := e.review(ctx, rep, d.Reviewer, "Independently review the changes made for this task: "+rep.Task, rep.ChangedFiles, "", workDir, g, d.BudgetTokens)
+	task := "Independently review the changes made for this task: " + rep.Task
+	if d.Collaborate {
+		task += "\n" + verdictInstruction
+	}
+	text, err := e.review(ctx, rep, d.Reviewer, task, rep.ChangedFiles, "", workDir, g, d.BudgetTokens)
 	rep.ReviewProvider = d.Reviewer
 	if err != nil {
 		rep.warn(e, "review failed: "+err.Error())

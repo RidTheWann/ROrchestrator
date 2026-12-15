@@ -76,6 +76,10 @@ func setup(t *testing.T, scenario string) *env {
 	cfg := config.Default()
 	cfg.Providers["claude"].Path = cp
 	cfg.Providers["antigravity"].Path = ap
+	// These tests pin the provider order: balanced routing and
+	// collaboration have their own tests.
+	cfg.Router.ProviderSelection.Balance = false
+	cfg.Router.Collaboration = "off"
 	return &env{root: root, rec: rec, cfg: cfg}
 }
 
