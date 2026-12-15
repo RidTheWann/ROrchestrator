@@ -223,10 +223,31 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	}
 	rep.Session = sess.ID
 
-	// Isolation in a dedicated git worktree.
+	// A resumed session keeps working where it worked before: in its own
+	// isolated worktree when it had one, rather than a fresh one whose
+	// snapshot would miss the agent's edits.
 	g := e.Git
 	workDir := e.Root
-	if (opts.Isolate || e.Cfg.Execution.Isolation == "worktree") && decision.Role == contextpack.RoleImplement && !opts.DryRun {
+	resumeDir := ""
+	if resumed && sess.WorkDir != "" && filepath.Clean(sess.WorkDir) != filepath.Clean(e.Root) {
+		if fi, err := os.Stat(sess.WorkDir); err == nil && fi.IsDir() {
+			resumeDir = sess.WorkDir
+		}
+	}
+	switch {
+	case resumeDir != "":
+		workDir = resumeDir
+		if !opts.DryRun {
+			rg, err := gitx.Open(ctx, resumeDir)
+			if err != nil {
+				return rep, fmt.Errorf("open session worktree %s: %w", rel(e.Root, resumeDir), err)
+			}
+			g = rg
+			rep.WorktreeBranch = rg.Branch(ctx)
+			e.Out.Info(fmt.Sprintf("resuming in isolated worktree %s on branch %s", rel(e.Root, resumeDir), rep.WorktreeBranch))
+		}
+	case (opts.Isolate || e.Cfg.Execution.Isolation == "worktree") && decision.Role == contextpack.RoleImplement && !opts.DryRun:
+		// Isolation in a dedicated git worktree.
 		wd, branch, wg, err := e.isolate(ctx, rep.RunID)
 		if err != nil {
 			return rep, err
@@ -235,12 +256,6 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		e.Out.Info(fmt.Sprintf("isolated worktree %s on branch %s", rel(e.Root, wd), branch))
 	}
 	rep.WorkDir = workDir
-	if resumed && sess.WorkDir != "" && sess.WorkDir != workDir {
-		if _, err := os.Stat(sess.WorkDir); err == nil {
-			workDir = sess.WorkDir
-			rep.WorkDir = workDir
-		}
-	}
 
 	var verifyNames []string
 	if decision.Role == contextpack.RoleImplement && e.Cfg.Quality.Enabled && !opts.NoVerify {
@@ -316,6 +331,13 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 					rep.warn(e, fmt.Sprintf("%s failed (%s); automatically failing over to %s", primaryName, inv.Error, backup))
 					rep.FailoverFrom = primaryName
 					decision.Primary = backup
+					if decision.Review && decision.Reviewer == backup {
+						// The planned reviewer is now the author. The failed
+						// provider is not usable, so the review runs in a fresh
+						// read-only session of the same provider; say so.
+						decision.Reasons = append(decision.Reasons, "after failover the reviewer is the same provider as the author (fresh read-only session)")
+						rep.warn(e, fmt.Sprintf("review after failover uses %s, which also wrote the changes, in a fresh read-only session", backup))
+					}
 					rep.Decision = decision
 
 					backupSess, backupResumed, serr := e.resolveSession(opts, backup)
