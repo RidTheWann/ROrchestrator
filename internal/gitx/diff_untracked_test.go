@@ -92,3 +92,37 @@ func TestDiffNoCommitsSHA256(t *testing.T) {
 		t.Fatalf("staged file missing from diff:\n%s", diff)
 	}
 }
+
+// A rename counts both paths as changed, so applying it removes the old file.
+func TestChangedSinceReportsBothSidesOfRename(t *testing.T) {
+	root, git := newTestRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "old.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	git("commit", "-qm", "init")
+	ctx := context.Background()
+	g, err := Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := g.TakeSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git("mv", "old.txt", "new.txt")
+	check := func(stage string) {
+		t.Helper()
+		changed, err := g.ChangedSince(ctx, snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(changed, ",")
+		if got != "new.txt,old.txt" {
+			t.Fatalf("%s: changed = %q, want both paths", stage, got)
+		}
+	}
+	check("staged rename")
+	git("commit", "-qm", "rename")
+	check("committed rename")
+}

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -43,6 +44,10 @@ func (a *App) cmdCompete(ctx context.Context, args []string) error {
 		return err
 	}
 	if err != nil {
+		// A refused auto-apply still has a scorecard worth showing.
+		if errors.Is(err, orchestrator.ErrVerificationFailed) && rep != nil && len(rep.Candidates) > 0 {
+			a.printCompeteReport(rep)
+		}
 		return err
 	}
 	a.printCompeteReport(rep)

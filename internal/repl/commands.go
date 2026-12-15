@@ -823,7 +823,8 @@ func (r *REPL) cmdApply(ctx context.Context, args []string) {
 	if len(args) > 0 {
 		choice = strings.ToLower(strings.TrimSpace(args[0]))
 	}
-	if choice == "best" {
+	best := choice == "best"
+	if best {
 		choice = r.lastArena.Winner
 	}
 	var chosen *orchestrator.CompeteCandidate
@@ -838,8 +839,14 @@ func (r *REPL) cmdApply(ctx context.Context, args []string) {
 		return
 	}
 
+	if best && !orchestrator.AutoApplicable(*chosen) {
+		r.out.Error(fmt.Sprintf("winner %s did not pass its checks, so `/apply best` applies nothing; use `/apply %s` to apply it anyway",
+			chosen.Provider, chosen.Provider))
+		return
+	}
+
 	preTurn := capturePreTurn(ctx, r.engine.Git)
-	if err := r.engine.ApplyCompeteCandidate(ctx, *chosen); err != nil {
+	if err := r.engine.ApplyArenaCandidate(ctx, r.lastArena, *chosen); err != nil {
 		r.out.Error("apply failed: " + err.Error())
 		return
 	}

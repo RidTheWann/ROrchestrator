@@ -141,7 +141,9 @@ type Change struct {
 
 // Status returns the porcelain status, including untracked files.
 func (g *Git) Status(ctx context.Context) ([]Change, error) {
-	out, err := g.Run(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	// --no-renames reports a rename as a deletion and an addition, so both
+	// paths count as changed.
+	out, err := g.Run(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +220,7 @@ func (g *Git) ChangedSince(ctx context.Context, s *Snapshot) ([]string, error) {
 		}
 	}
 	if head := g.Head(ctx); head != s.Head && s.Head != "" && head != "" {
-		out, err := g.Run(ctx, "diff", "--name-only", "-z", s.Head, head)
+		out, err := g.Run(ctx, "diff", "--name-only", "--no-renames", "-z", s.Head, head)
 		if err == nil {
 			for _, f := range bytes.Split(out, []byte{0}) {
 				if len(f) > 0 {

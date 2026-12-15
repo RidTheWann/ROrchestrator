@@ -62,6 +62,56 @@ type CompeteReport struct {
 	WinnerReason string             `json:"winner_reason,omitempty"`
 	Applied      string             `json:"applied,omitempty"`
 	Duration     time.Duration      `json:"duration"`
+
+	// base is the project's state when the arena started; applying checks
+	// it so a late apply cannot overwrite work done since.
+	base *gitx.Snapshot
+}
+
+// ErrArenaStale is returned when files a candidate would change were edited
+// in the project after the arena started.
+var ErrArenaStale = errors.New("project changed since the arena started")
+
+// AutoApplicable reports whether a candidate may be applied without being
+// named explicitly: it changed files and none of its checks failed.
+func AutoApplicable(c CompeteCandidate) bool {
+	return len(c.ChangedFiles) > 0 && (c.Status == StatusSuccess || c.Status == StatusUnverified)
+}
+
+// ArenaConflicts lists the files cand would change that were edited in the
+// project after the arena started (or since it was last checked).
+func (e *Engine) ArenaConflicts(ctx context.Context, rep *CompeteReport, cand CompeteCandidate) ([]string, error) {
+	if rep == nil || rep.base == nil || e.Git == nil {
+		return nil, nil
+	}
+	changed, err := e.Git.ChangedSince(ctx, rep.base)
+	if err != nil {
+		return nil, err
+	}
+	touched := map[string]bool{}
+	for _, p := range changed {
+		touched[p] = true
+	}
+	var out []string
+	for _, p := range cand.ChangedFiles {
+		if touched[p] {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// ApplyArenaCandidate applies cand after checking that none of its files were
+// edited in the project since the arena started.
+func (e *Engine) ApplyArenaCandidate(ctx context.Context, rep *CompeteReport, cand CompeteCandidate) error {
+	conflicts, err := e.ArenaConflicts(ctx, rep, cand)
+	if err != nil {
+		return err
+	}
+	if len(conflicts) > 0 {
+		return fmt.Errorf("%w: %s edited since; run the arena again", ErrArenaStale, strings.Join(conflicts, ", "))
+	}
+	return e.ApplyCompeteCandidate(ctx, cand)
 }
 
 // Compete executes the same task concurrently across all usable providers
@@ -91,6 +141,9 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 			continue
 		}
 		return rep, errors.New("compete mode requires a clean working tree (commit or stash changes first) so both agents start from identical code")
+	}
+	if rep.base, err = e.Git.TakeSnapshot(ctx); err != nil {
+		return rep, err
 	}
 
 	e.Out.Stage("Arena", "detecting providers and building shared context")
@@ -181,6 +234,15 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 	}
 	wg.Wait()
 
+	if ctx.Err() != nil {
+		// Canceled or interrupted: report what ran, apply nothing.
+		rep.Candidates = results
+		if !opts.KeepWorktrees {
+			e.CleanupCompete(context.Background(), rep)
+		}
+		return rep, ctx.Err()
+	}
+
 	// Rank candidates deterministically: higher score, fewer failed checks,
 	// fewer sensitive file edits, faster completion.
 	sort.SliceStable(results, func(i, j int) bool {
@@ -205,31 +267,11 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 	}
 
 	if opts.Apply != "" {
-		want := opts.Apply
-		if want == "best" {
-			want = rep.Winner
-		}
-		if want != "" {
-			applied := false
-			for _, c := range rep.Candidates {
-				if c.Provider == want {
-					if aerr := e.ApplyCompeteCandidate(ctx, c); aerr != nil {
-						if !opts.KeepWorktrees {
-							e.CleanupCompete(context.Background(), rep)
-						}
-						return rep, fmt.Errorf("apply %s solution: %w", want, aerr)
-					}
-					rep.Applied = want
-					applied = true
-					break
-				}
+		if err := e.applyArenaChoice(ctx, rep, opts.Apply); err != nil {
+			if !opts.KeepWorktrees {
+				e.CleanupCompete(context.Background(), rep)
 			}
-			if !applied {
-				if !opts.KeepWorktrees {
-					e.CleanupCompete(context.Background(), rep)
-				}
-				return rep, fmt.Errorf("candidate %q not found in arena results", want)
-			}
+			return rep, err
 		}
 	}
 
@@ -424,6 +466,34 @@ func buildWinnerReason(ranked []CompeteCandidate) string {
 	return fmt.Sprintf("%s tied on score (%d) and won tie-break (faster / cleaner)", top.Provider, top.Score)
 }
 
+// applyArenaChoice applies the candidate named by choice ("best" or a
+// provider). "best" only applies a winner whose checks did not fail; a
+// candidate named explicitly is applied whatever its status.
+func (e *Engine) applyArenaChoice(ctx context.Context, rep *CompeteReport, choice string) error {
+	want := choice
+	if want == "best" {
+		want = rep.Winner
+		if want == "" {
+			return nil
+		}
+	}
+	for _, c := range rep.Candidates {
+		if c.Provider != want {
+			continue
+		}
+		if choice == "best" && !AutoApplicable(c) {
+			return fmt.Errorf("%w: winner %s did not pass its checks, nothing applied (apply it anyway with --apply %s)",
+				ErrVerificationFailed, c.Provider, c.Provider)
+		}
+		if err := e.ApplyArenaCandidate(ctx, rep, c); err != nil {
+			return fmt.Errorf("apply %s solution: %w", want, err)
+		}
+		rep.Applied = want
+		return nil
+	}
+	return fmt.Errorf("candidate %q not found in arena results", want)
+}
+
 // ApplyCompeteCandidate copies the winning competitor's changed files from its
 // isolated worktree into the main project root safely (rejecting secret paths
 // and path traversal).
@@ -456,7 +526,10 @@ func (e *Engine) ApplyCompeteCandidate(ctx context.Context, cand CompeteCandidat
 		if err != nil || !strings.HasPrefix(cleanDst, rootAbs+string(filepath.Separator)) {
 			return fmt.Errorf("refusing path outside project root: %q", relPath)
 		}
-		info, err := os.Stat(cleanSrc)
+		// Lstat both sides: a symlink in the worktree is copied as a link,
+		// never followed, and a link in the project is replaced, not written
+		// through.
+		info, err := os.Lstat(cleanSrc)
 		if os.IsNotExist(err) {
 			_ = os.Remove(cleanDst)
 			continue
@@ -464,11 +537,30 @@ func (e *Engine) ApplyCompeteCandidate(ctx context.Context, cand CompeteCandidat
 		if err != nil || info.IsDir() {
 			continue
 		}
-		data, err := os.ReadFile(cleanSrc)
-		if err != nil {
+		if err := os.MkdirAll(filepath.Dir(cleanDst), 0o755); err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(cleanDst), 0o755); err != nil {
+		if di, err := os.Lstat(cleanDst); err == nil && di.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(cleanDst); err != nil {
+				return err
+			}
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(cleanSrc)
+			if err != nil {
+				return err
+			}
+			_ = os.Remove(cleanDst)
+			if err := os.Symlink(target, cleanDst); err != nil {
+				return err
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(cleanSrc)
+		if err != nil {
 			return err
 		}
 		if err := os.WriteFile(cleanDst, data, info.Mode().Perm()); err != nil {
