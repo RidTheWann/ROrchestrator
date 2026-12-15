@@ -49,12 +49,6 @@ func (c *Checker) Check(ctx context.Context, a *Account) Status {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	if a.Isolation == IsolationUnsupported {
-		_, detail := antigravity.IsolationSupport(provider.Capabilities{})
-		st.State = provider.AuthNotIsolated
-		st.Detail = detail + "; this profile is registered for bookkeeping only and is never invoked"
-		return st
-	}
 	switch a.Provider {
 	case ProviderClaude:
 		env, err := c.Registry.EnvFor(a)
@@ -72,7 +66,7 @@ func (c *Checker) Check(ctx context.Context, a *Account) Status {
 		}
 		pa, err := ad.ProfileAuthStatus(ctx, expect)
 		if err != nil && errors.Is(err, provider.ErrNotInstalled) {
-			st.State, st.Detail = provider.AuthUnavailable, "Claude Code CLI not found: "+err.Error()
+			st.State, st.Detail = provider.AuthNotInstalled, "Claude Code CLI not found"
 			return st
 		}
 		st.State, st.Method, st.Detail, st.DirVerified = pa.State, pa.Method, pa.Detail, pa.DirVerified
@@ -81,12 +75,15 @@ func (c *Checker) Check(ctx context.Context, a *Account) Status {
 		ad := antigravity.New(c.AgyPath)
 		as, err := ad.AuthStatus(ctx)
 		if err != nil && errors.Is(err, provider.ErrNotInstalled) {
-			st.State, st.Detail = provider.AuthUnavailable, "Antigravity CLI not found: "+err.Error()
+			st.State, st.Detail = provider.AuthNotInstalled, "Antigravity CLI (agy) not found"
 			return st
 		}
 		st.State, st.Method, st.Detail = as.State, as.Method, as.Detail
-		if st.State == provider.AuthOK {
-			st.Detail = "native agy login (shared by every Antigravity surface on this computer)"
+		switch st.State {
+		case provider.AuthOK:
+			st.Detail = "native agy login"
+		case provider.AuthMissing:
+			st.Detail = "not signed in: run `agy login` manually"
 		}
 		return st
 	}
@@ -139,16 +136,16 @@ type LoginIO struct {
 	Stderr io.Writer
 }
 
-// ErrLoginUnsupported is returned when an account cannot be signed in on its
-// own because the CLI has no supported isolation for it.
-var ErrLoginUnsupported = errors.New("independent sign-in is not supported for this account")
+// ErrManualLogin is returned for providers whose sign-in ROrchestrator never
+// starts itself (Antigravity): the user runs the official login manually.
+var ErrManualLogin = errors.New("sign-in is managed by the provider CLI")
 
 // Login launches the provider's official, unmodified sign-in flow inside the
 // account's context and then verifies the result. Output goes straight to
 // the terminal and is never captured or logged.
 func (c *Checker) Login(ctx context.Context, a *Account, tio LoginIO) (Status, error) {
-	if a.Isolation == IsolationUnsupported {
-		return Status{State: provider.AuthNotIsolated}, fmt.Errorf("%w: %s", ErrLoginUnsupported, a.ID)
+	if !StaticCapabilities(a.Provider).SupportsManagedLogin {
+		return Status{State: provider.AuthUnknown}, fmt.Errorf("%w: %s manages its own sign-in; run `agy login` yourself, then check with `RO accounts status`", ErrManualLogin, DisplayProvider(a.Provider))
 	}
 	var path string
 	var args []string
@@ -161,9 +158,6 @@ func (c *Checker) Login(ctx context.Context, a *Account, tio LoginIO) (Status, e
 	case ProviderClaude:
 		path, err = claude.New(c.ClaudePath).Path()
 		args = claude.LoginArgs()
-	case ProviderAntigravity:
-		path, err = antigravity.New(c.AgyPath).Path()
-		args = antigravity.LoginArgs()
 	default:
 		return Status{}, fmt.Errorf("unknown provider %q", a.Provider)
 	}

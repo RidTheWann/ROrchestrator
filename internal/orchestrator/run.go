@@ -250,7 +250,19 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	rep.Session = sess.ID
 	rep.Account = accountID(acct)
 	if acct != nil {
-		e.Out.Stage("Account", fmt.Sprintf("%s (%s)", acct.ID, acct.Label()))
+		if resumed {
+			rep.AccountReason = "session affinity"
+		} else if _, why, serr := e.SelectAccount(opts, decision.Primary); serr == nil {
+			rep.AccountReason = why
+		}
+		detail := acct.ID
+		if acct.PlanLabel != "" {
+			detail += " (" + acct.PlanLabel + ")"
+		}
+		if rep.AccountReason != "" {
+			detail += " — " + rep.AccountReason
+		}
+		e.Out.Stage("Account", detail)
 	}
 
 	// A resumed session keeps working where it worked before: in its own

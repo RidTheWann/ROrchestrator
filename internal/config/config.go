@@ -325,6 +325,9 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Sprintf("%s=%q is not a valid account id", d.key, d.v))
 		}
 	}
+	if v := c.Accounts.DefaultAntigravity; v != "" && v != "default" {
+		errs = append(errs, fmt.Sprintf("accounts.default_antigravity=%q is not supported: Antigravity has a single native profile named \"default\" (multiple Antigravity accounts are not supported)", v))
+	}
 	if c.Storage.RetentionDays < 0 {
 		errs = append(errs, "storage.retention_days must not be negative")
 	}

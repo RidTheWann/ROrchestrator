@@ -10,6 +10,9 @@
 //	FAKE_RATE_LIMIT  when set, claude emits a rate_limit_event (utilization 0.42)
 //	FAKE_AGY_USAGE   JSON printed by `agy usage --json` (default: a fixture)
 //	FAKE_AGY_VERSION version printed by `agy --version` (default 1.5.9)
+//	FAKE_AGY_MODELS  output of `agy models` (default: AgyModelsFixture)
+//	FAKE_SCENARIO for agy also accepts usage_api_key, usage_slow,
+//	               usage_unknown_command, models_fail, unverifiable_auth
 //
 // With CLAUDE_CONFIG_DIR set, the fake claude behaves like a real profile:
 // `auth login` marks the directory signed in, and `auth status` reports
@@ -308,8 +311,14 @@ func fakeAgy(args []string) int {
 		return 0
 	case len(args) >= 1 && args[0] == "usage":
 		record(args, "")
-		if scenario == "usage_api_key" {
+		switch scenario {
+		case "usage_api_key":
 			fmt.Fprintln(os.Stderr, "Error: usage is not available when authenticated with a Gemini API key")
+			return 1
+		case "usage_slow":
+			time.Sleep(10 * time.Second)
+		case "usage_unknown_command":
+			fmt.Fprintln(os.Stderr, "Error: unknown command \"usage\"")
 			return 1
 		}
 		if u := os.Getenv("FAKE_AGY_USAGE"); u != "" {
@@ -325,9 +334,17 @@ func fakeAgy(args []string) int {
 		fmt.Print(AgyHelp)
 		return 0
 	case len(args) >= 2 && args[0] == "login" && args[1] == "--status":
-		if scenario == "logged_out" {
+		switch scenario {
+		case "logged_out":
 			return 1
+		case "unverifiable_auth":
+			fmt.Fprintln(os.Stderr, "internal error")
+			return 7
 		}
+		return 0
+	case len(args) >= 1 && args[0] == "login":
+		// Interactive sign-in: ROrchestrator must never start it.
+		record(args, "")
 		return 0
 	}
 	stdin, _ := io.ReadAll(os.Stdin)

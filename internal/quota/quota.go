@@ -118,6 +118,76 @@ type AccountQuota struct {
 	UnavailableReason string    `json:"unavailable_reason,omitempty"`
 	LastRefresh       time.Time `json:"last_refresh,omitempty"`
 	DashboardURL      string    `json:"dashboard_url,omitempty"`
+	// Level summarizes the account's quota: AVAILABLE, LOW, EXHAUSTED,
+	// UNKNOWN, UNSUPPORTED or STALE.
+	Level string `json:"level"`
+}
+
+// Quota levels. They are derived only from values the native CLI reported.
+const (
+	LevelAvailable   = "AVAILABLE"
+	LevelLow         = "LOW"
+	LevelExhausted   = "EXHAUSTED"
+	LevelUnknown     = "UNKNOWN"
+	LevelUnsupported = "UNSUPPORTED"
+	LevelStale       = "STALE"
+)
+
+// LowRemainingPct is the display threshold at or below which a reported
+// remaining percentage is shown as LOW. It classifies reported values; it is
+// never used as a quota value itself.
+const LowRemainingPct = 20.0
+
+// Level classifies one snapshot.
+func (s Snapshot) Level() string {
+	switch {
+	case !s.Available:
+		return LevelUnknown
+	case s.Stale:
+		return LevelStale
+	case s.Exhausted():
+		return LevelExhausted
+	}
+	if u, ok := s.Used(); ok {
+		if 100-u <= LowRemainingPct {
+			return LevelLow
+		}
+		return LevelAvailable
+	}
+	switch s.Status {
+	case "allowed_warning":
+		return LevelLow
+	case "allowed":
+		return LevelAvailable
+	}
+	return LevelUnknown
+}
+
+// ViewLevel summarizes an account: the most severe level among its fresh
+// snapshots, STALE when every reading is stale, UNKNOWN without readings.
+func ViewLevel(v AccountQuota) string {
+	rank := map[string]int{LevelAvailable: 1, LevelLow: 2, LevelExhausted: 3}
+	best, stale, known := "", false, false
+	for _, s := range v.Snapshots {
+		l := s.Level()
+		switch l {
+		case LevelStale:
+			stale = true
+		case LevelUnknown:
+		default:
+			known = true
+			if rank[l] > rank[best] {
+				best = l
+			}
+		}
+	}
+	switch {
+	case known:
+		return best
+	case stale:
+		return LevelStale
+	}
+	return LevelUnknown
 }
 
 // ---- cache ---------------------------------------------------------------
@@ -310,10 +380,6 @@ func WindowLabel(group string) string {
 // Cached returns the cached quota of a target without running anything.
 func (m *Manager) Cached(t Target) AccountQuota {
 	aq := m.baseView(t)
-	if t.Account != nil && !t.Account.Isolated() {
-		aq.UnavailableReason = "NOT ISOLATED: no independent authentication context, so no quota can be attributed to this profile"
-		return aq
-	}
 	snaps := m.Cache.Get(t.key(), m.RefreshInterval, m.now())
 	aq.Snapshots = snaps
 	for _, s := range snaps {
@@ -327,6 +393,7 @@ func (m *Manager) Cached(t Target) AccountQuota {
 	if !aq.Available {
 		aq.UnavailableReason = m.unavailableReason(t)
 	}
+	aq.Level = ViewLevel(aq)
 	return aq
 }
 
@@ -370,7 +437,7 @@ func (m *Manager) Refresh(ctx context.Context, targets []Target) []AccountQuota 
 }
 
 func (m *Manager) refreshOne(ctx context.Context, t Target) AccountQuota {
-	if t.Provider != account.ProviderAntigravity || (t.Account != nil && !t.Account.Isolated()) {
+	if t.Provider != account.ProviderAntigravity {
 		return m.Cached(t)
 	}
 	timeout := m.Timeout
@@ -423,6 +490,9 @@ func (m *Manager) withError(t Target, err error) AccountQuota {
 		aq.UnavailableReason = "refresh failed (" + reason + "); showing the last successful reading"
 	} else {
 		aq.UnavailableReason = reason
+		if errors.Is(err, provider.ErrUnsupported) {
+			aq.Level = LevelUnsupported
+		}
 	}
 	return aq
 }

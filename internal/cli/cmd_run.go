@@ -17,6 +17,7 @@ import (
 func (a *App) cmdRun(ctx context.Context, args []string) error {
 	fs := a.newFlags("run", `run "task description" [options]`)
 	agent := fs.String("agent", "", "provider to use: claude | antigravity (default: automatic routing)")
+	acct := fs.String("account", a.account, "registered account to use (implies its provider); see `accounts`")
 	mode := fs.String("mode", "", "routing mode: auto | claude | antigravity | manual | cross-review")
 	dry := fs.Bool("dry-run", false, "show routing, selected context and the prompt without calling a provider")
 	noVerify := fs.Bool("no-verify", false, "skip build/test/lint verification")
@@ -51,7 +52,7 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	}
 	opts := orchestrator.RunOptions{Task: task, Agent: *agent, Mode: *mode, DryRun: *dry, NoVerify: *noVerify,
 		NoReview: *noReview, Continue: *cont, SessionID: *sess, NewSession: *newSess, Permission: *perm,
-		Isolate: *isolate, ConfirmFull: *yes}
+		Isolate: *isolate, ConfirmFull: *yes, Account: *acct}
 	return a.execRun(ctx, root, cfg, opts, *showPrompt)
 }
 
@@ -97,6 +98,13 @@ func (a *App) printRunReport(rep *orchestrator.RunReport, showPrompt bool) {
 		{"Status", p.Badge(statusWord)},
 		{"Task type", fmt.Sprintf("%s (%s complexity, %s risk)", d.Type, d.Complexity, d.Risk)},
 		{"Agent", fmt.Sprintf("%s — %s, %s", d.Primary, d.Role, d.Permission)},
+	}
+	if rep.Account != "" {
+		acc := rep.Account
+		if rep.AccountReason != "" {
+			acc += " (" + rep.AccountReason + ")"
+		}
+		rows = append(rows, []string{"Account", acc})
 	}
 	if rep.Session != "" {
 		rows = append(rows, []string{"Session", fmt.Sprintf("%s (provider %s)", rep.Session, shortID(rep.ProviderSession))})

@@ -44,20 +44,22 @@ func TestRegistryCRUDDefaultsAndPersistence(t *testing.T) {
 	a := mustAdd(t, r, AddOptions{Provider: "claude", ID: "claude-max-1", PlanLabel: "Max"})
 	mustAdd(t, r, AddOptions{Provider: "claude", ID: "claude-max-2", PlanLabel: "Max"})
 	mustAdd(t, r, AddOptions{Provider: "claude", ID: "claude-pro-1", PlanLabel: "Pro"})
-	g1 := mustAdd(t, r, AddOptions{Provider: "antigravity", ID: "agy-pro-1", PlanLabel: "Pro"})
-	g2 := mustAdd(t, r, AddOptions{Provider: "antigravity", ID: "agy-pro-2", PlanLabel: "Pro"})
-	g3 := mustAdd(t, r, AddOptions{Provider: "antigravity", ID: "agy-flash-1", PlanLabel: "Flash"})
+	g1 := mustAdd(t, r, AddOptions{Provider: "antigravity", PlanLabel: "Pro"})
+	// Antigravity supports one native account: no second profile, no other ID.
+	if _, err := r.Add(AddOptions{Provider: "antigravity", ID: "agy-pro-2"}); !errors.Is(err, ErrSingleProfile) {
+		t.Fatalf("second Antigravity profile: %v", err)
+	}
+	if _, err := r.Add(AddOptions{Provider: "antigravity"}); !errors.Is(err, ErrSingleProfile) {
+		t.Fatalf("duplicate default Antigravity profile: %v", err)
+	}
 
 	if a.Isolation != IsolationConfigDir {
 		t.Fatalf("claude account isolation = %s", a.Isolation)
 	}
-	if g1.Isolation != IsolationNative || g2.Isolation != IsolationUnsupported || g3.Isolation != IsolationUnsupported {
-		t.Fatalf("antigravity isolation: %s %s %s", g1.Isolation, g2.Isolation, g3.Isolation)
+	if g1.ID != AntigravityProfileID || g1.Isolation != IsolationNative {
+		t.Fatalf("antigravity profile: %+v", g1)
 	}
-	if g2.State() != provider.AuthNotIsolated {
-		t.Fatalf("unsupported account must report NOT ISOLATED before any check, got %s", g2.State())
-	}
-	if r.DefaultID("claude") != "claude-max-1" || r.DefaultID("antigravity") != "agy-pro-1" {
+	if r.DefaultID("claude") != "claude-max-1" || r.DefaultID("antigravity") != AntigravityProfileID {
 		t.Fatalf("first account of each provider should be default: %v %v", r.DefaultID("claude"), r.DefaultID("antigravity"))
 	}
 	if _, err := r.Add(AddOptions{Provider: "claude", ID: "claude-max-1"}); !errors.Is(err, ErrDuplicate) {
@@ -89,7 +91,7 @@ func TestRegistryCRUDDefaultsAndPersistence(t *testing.T) {
 	if err != nil || len(w) != 0 {
 		t.Fatalf("reopen: %v %v", err, w)
 	}
-	if r2.Len() != 6 || r2.DefaultID("claude") != "claude-max-2" {
+	if r2.Len() != 4 || r2.DefaultID("claude") != "claude-max-2" {
 		t.Fatalf("not persisted: len=%d default=%s", r2.Len(), r2.DefaultID("claude"))
 	}
 	got, _ := r2.Get("claude-max-1")
@@ -241,7 +243,7 @@ func TestEnvIsolationNoLeakage(t *testing.T) {
 	if e, err := Env(&Account{Provider: "claude", Isolation: IsolationNative}, "", base); err != nil || e != nil {
 		t.Fatal("native accounts inherit the environment unchanged")
 	}
-	if _, err := Env(&Account{ID: "g", Provider: "antigravity", Isolation: IsolationUnsupported}, "", base); !errors.Is(err, provider.ErrNotIsolated) {
+	if _, err := Env(&Account{ID: "g", Provider: "antigravity", Isolation: "unsupported"}, "", base); !errors.Is(err, provider.ErrNotIsolated) {
 		t.Fatalf("unsupported isolation must fail: %v", err)
 	}
 	if os.Getenv("CLAUDE_CONFIG_DIR") == dir {
@@ -256,8 +258,7 @@ func TestSelect(t *testing.T) {
 	}
 	mustAdd(t, r, AddOptions{Provider: "claude", ID: "claude-max-1"})
 	mustAdd(t, r, AddOptions{Provider: "claude", ID: "claude-max-2"})
-	mustAdd(t, r, AddOptions{Provider: "antigravity", ID: "agy-pro-1"})
-	mustAdd(t, r, AddOptions{Provider: "antigravity", ID: "agy-pro-2"})
+	mustAdd(t, r, AddOptions{Provider: "antigravity"})
 
 	s, _ := r.Select(SelectInput{Provider: "claude"})
 	if s.Account.ID != "claude-max-1" {
@@ -267,11 +268,11 @@ func TestSelect(t *testing.T) {
 	if s.Account.ID != "claude-max-2" {
 		t.Fatal("explicit")
 	}
-	if _, err := r.Select(SelectInput{Provider: "claude", Explicit: "agy-pro-1"}); err == nil {
+	if _, err := r.Select(SelectInput{Provider: "claude", Explicit: "default"}); err == nil {
 		t.Fatal("cross-provider explicit selection must fail")
 	}
-	if _, err := r.Select(SelectInput{Provider: "antigravity", Explicit: "agy-pro-2"}); err == nil {
-		t.Fatal("NOT ISOLATED account must not be selectable")
+	if s, err := r.Select(SelectInput{Provider: "antigravity"}); err != nil || s.Account.ID != AntigravityProfileID {
+		t.Fatalf("antigravity default profile: %+v %v", s, err)
 	}
 	r.Use("claude-max-2")
 	if s, _ = r.Select(SelectInput{Provider: "claude"}); s.Account.ID != "claude-max-2" {
@@ -310,25 +311,22 @@ func TestCheckerAndLoginWithFakeCLI(t *testing.T) {
 	c := &Checker{Registry: r, ClaudePath: claudePath, AgyPath: agyPath}
 	m1 := mustAdd(t, r, AddOptions{Provider: "claude", ID: "claude-max-1"})
 	m2 := mustAdd(t, r, AddOptions{Provider: "claude", ID: "claude-max-2"})
-	g1 := mustAdd(t, r, AddOptions{Provider: "antigravity", ID: "agy-pro-1"})
-	g2 := mustAdd(t, r, AddOptions{Provider: "antigravity", ID: "agy-pro-2"})
+	g1 := mustAdd(t, r, AddOptions{Provider: "antigravity"})
 
-	st := c.CheckAll(context.Background(), []*Account{m1, m2, g1, g2})
+	st := c.CheckAll(context.Background(), []*Account{m1, m2, g1})
 	if st["claude-max-1"].State != provider.AuthMissing || st["claude-max-2"].State != provider.AuthMissing {
 		t.Fatalf("fresh profiles must be unauthenticated: %+v", st)
 	}
-	if st["agy-pro-1"].State != provider.AuthOK {
-		t.Fatalf("native agy login: %+v", st["agy-pro-1"])
-	}
-	if st["agy-pro-2"].State != provider.AuthNotIsolated {
-		t.Fatalf("second agy profile must be NOT ISOLATED even though the global login is signed in: %+v", st["agy-pro-2"])
+	if st["default"].State != provider.AuthOK {
+		t.Fatalf("native agy login: %+v", st["default"])
 	}
 
 	if _, err := c.Login(context.Background(), m1, LoginIO{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Login(context.Background(), g2, LoginIO{}); !errors.Is(err, ErrLoginUnsupported) {
-		t.Fatalf("login of unsupported account: %v", err)
+	// ROrchestrator never starts the Antigravity sign-in itself.
+	if _, err := c.Login(context.Background(), g1, LoginIO{}); !errors.Is(err, ErrManualLogin) {
+		t.Fatalf("antigravity login must be manual: %v", err)
 	}
 	st = c.CheckAll(context.Background(), []*Account{m1, m2})
 	if st["claude-max-1"].State != provider.AuthOK || !st["claude-max-1"].DirVerified {
@@ -373,5 +371,66 @@ func TestConcurrentEnvNoCrossTalk(t *testing.T) {
 		if !strings.HasSuffix(e[len(e)-1], want) {
 			t.Fatalf("env %d has %s", i, e[len(e)-1])
 		}
+	}
+}
+
+func TestUnsupportedAntigravityConfigIgnoredOnLoad(t *testing.T) {
+	dir := t.TempDir()
+	doc := `{"schema":"rorch.accounts","version":1,"data":{"accounts":[
+{"id":"default","provider":"antigravity","isolation":"native","enabled":true},
+{"id":"agy-pro-2","provider":"antigravity","isolation":"unsupported","enabled":true},
+{"id":"agy-flash-1","provider":"antigravity","isolation":"native","enabled":true}],"defaults":{},"active":{}}}`
+	if err := os.WriteFile(filepath.Join(dir, "registry.json"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, warns, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.ForProvider("antigravity"); len(got) != 1 || got[0].ID != AntigravityProfileID {
+		t.Fatalf("antigravity accounts after load: %+v", got)
+	}
+	if len(warns) != 2 {
+		t.Fatalf("expected two warnings about ignored entries, got %v", warns)
+	}
+}
+
+func TestProviderCapabilities(t *testing.T) {
+	c := StaticCapabilities("claude")
+	if !c.SupportsMultipleAccounts || !c.SupportsManagedLogin {
+		t.Fatalf("claude caps %+v", c)
+	}
+	g := StaticCapabilities("antigravity")
+	if g.SupportsMultipleAccounts || g.SupportsAccountSwitching || g.SupportsManagedLogin || g.SupportsQuotaMonitoring {
+		t.Fatalf("antigravity static caps %+v", g)
+	}
+	old := DetectCapabilities("antigravity", provider.Installation{Path: "/x/agy", Version: "1.5.9"})
+	if old.SupportsQuotaMonitoring || !old.Detected {
+		t.Fatalf("old agy must not claim quota monitoring: %+v", old)
+	}
+	cur := DetectCapabilities("antigravity", provider.Installation{Path: "/x/agy", Version: "1.5.22", Capabilities: provider.Capabilities{Resume: true}})
+	if !cur.SupportsQuotaMonitoring || !cur.SupportsNativeSessionResume || cur.SupportsMultipleAccounts {
+		t.Fatalf("agy 1.5.22 caps %+v", cur)
+	}
+}
+
+func TestAntigravityAuthStates(t *testing.T) {
+	_, agyPath := providertest.Install(t)
+	prof := &Account{ID: AntigravityProfileID, Provider: ProviderAntigravity, Isolation: IsolationNative, Enabled: true}
+	c := &Checker{AgyPath: agyPath}
+	if st := c.Check(context.Background(), prof); st.State != provider.AuthOK {
+		t.Fatalf("signed in: %+v", st)
+	}
+	t.Setenv("FAKE_SCENARIO", "logged_out")
+	if st := c.Check(context.Background(), prof); st.State != provider.AuthMissing || !strings.Contains(st.Detail, "agy login") {
+		t.Fatalf("logged out: %+v", st)
+	}
+	t.Setenv("FAKE_SCENARIO", "unverifiable_auth")
+	if st := c.Check(context.Background(), prof); st.State != provider.AuthUnknown {
+		t.Fatalf("unverifiable auth must be UNKNOWN, not AUTHENTICATED: %+v", st)
+	}
+	missing := &Checker{AgyPath: filepath.Join(t.TempDir(), "agy")}
+	if st := missing.Check(context.Background(), prof); st.State != provider.AuthNotInstalled {
+		t.Fatalf("missing CLI: %+v", st)
 	}
 }

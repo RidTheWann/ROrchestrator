@@ -127,8 +127,14 @@ func Dashboard(p *ui.Printer, views []AccountQuota, width int, now time.Time, fo
 			if v.PlanLabel != "" {
 				head += "  " + strings.ToUpper(v.PlanLabel)
 			}
-			head += "  " + p.Badge(provider.AuthState(v.Auth).Label())
+			head += "  " + p.Badge(authDisplay(provider.AuthState(v.Auth)))
+			if v.Level != "" {
+				head += "  " + p.Dim("quota") + " " + levelBadge(p, v.Level)
+			}
 			lines = append(lines, head)
+			if v.Provider == account.ProviderAntigravity {
+				lines = append(lines, "  "+p.Dim("Native runner · single native account · multi-account NOT SUPPORTED"))
+			}
 			if v.LastRefresh.After(last) {
 				last = v.LastRefresh
 			}
@@ -164,9 +170,6 @@ func Dashboard(p *ui.Printer, views []AccountQuota, width int, now time.Time, fo
 // e.g. "Session 60% · Weekly 40%" or "Quota: N/A". Unknown values are never
 // shown as zero.
 func StatusSegment(v AccountQuota) string {
-	if v.AccountID != "" && v.Auth == string(provider.AuthNotIsolated) {
-		return "Quota: N/A (not isolated)"
-	}
 	var parts []string
 	stale := false
 	for _, s := range v.Snapshots {
@@ -202,4 +205,86 @@ func StatusSegment(v AccountQuota) string {
 		out += " (stale)"
 	}
 	return out
+}
+
+// authDisplay is the display label of an auth state.
+func authDisplay(s provider.AuthState) string {
+	if s == provider.AuthMissing {
+		return "NOT AUTHENTICATED"
+	}
+	return s.Label()
+}
+
+func levelBadge(p *ui.Printer, level string) string {
+	switch level {
+	case LevelAvailable:
+		return p.Green(level)
+	case LevelLow, LevelStale:
+		return p.Yellow(level)
+	case LevelExhausted:
+		return p.Red(level)
+	}
+	return p.Dim(level)
+}
+
+// AntigravityInfo is what the Antigravity panel shows.
+type AntigravityInfo struct {
+	Installed   bool
+	Version     string
+	Auth        provider.AuthState
+	Quota       *AccountQuota
+	LastChecked time.Time
+}
+
+// AntigravityPanel renders the single-native-account Antigravity summary.
+// It never offers account switching: Antigravity has one native login.
+func AntigravityPanel(p *ui.Printer, in AntigravityInfo, width int) []string {
+	if width > 60 {
+		width = 60
+	}
+	if width < 40 {
+		width = 40
+	}
+	g := p.G()
+	rule := strings.Repeat(g.H, width)
+	row := func(k, v string) string { return ui.PadRight(k, 15) + ": " + v }
+	prov := "Antigravity CLI"
+	if in.Version != "" && in.Version != "unknown" {
+		prov += " (v" + strings.TrimPrefix(in.Version, "v") + ")"
+	}
+	lines := []string{p.Bold("GOOGLE ANTIGRAVITY"), p.Dim(rule), row("Provider", prov), row("Runner", "Native"),
+		row("Profile", account.AntigravityProfileID)}
+	auth := in.Auth
+	if !in.Installed {
+		auth = provider.AuthNotInstalled
+	}
+	lines = append(lines, row("Authentication", p.Badge(authDisplay(auth))))
+	switch auth {
+	case provider.AuthNotInstalled:
+		lines = append(lines, row("Action", "Install the Antigravity CLI (agy)"))
+	case provider.AuthMissing:
+		lines = append(lines, row("Action", "Run `agy login` manually"))
+	case provider.AuthUnknown:
+		lines = append(lines, row("Action", "Authentication could not be verified; check `agy login --status`"))
+	}
+	lines = append(lines, row("Account Mode", "Single Native Account"), row("Multi-Account", "NOT SUPPORTED"))
+	level, reason := LevelUnknown, "not checked yet"
+	if in.Quota != nil {
+		level, reason = in.Quota.Level, in.Quota.UnavailableReason
+		if level == "" {
+			level = ViewLevel(*in.Quota)
+		}
+	}
+	lines = append(lines, row("Quota", levelBadge(p, level)))
+	if reason != "" && level != LevelAvailable {
+		lines = append(lines, row("Reason", reason))
+	}
+	last := "never"
+	if in.Quota != nil && !in.Quota.LastRefresh.IsZero() {
+		last = in.Quota.LastRefresh.Local().Format("15:04:05")
+	} else if !in.LastChecked.IsZero() {
+		last = in.LastChecked.Local().Format("15:04:05")
+	}
+	lines = append(lines, row("Last Checked", last), p.Dim(rule))
+	return lines
 }

@@ -204,14 +204,22 @@ func (a *App) cmdDoctor(ctx context.Context, args []string) error {
 			switch s.Auth.State {
 			case provider.AuthMissing:
 				authStatus = "MISSING"
-			case provider.AuthUnknown:
+			case provider.AuthUnknown, provider.AuthExpired, provider.AuthNotIsolated, provider.AuthUnavailable:
 				authStatus = "WARN"
 			}
-			add(name+" auth", authStatus, authDetail)
+			authName := name + " auth"
+			if s.Account != "" {
+				authName += " (" + s.Account + ")"
+			}
+			add(authName, authStatus, authDetail)
 			if s.Availability().Usable() && caps.StreamJSON {
 				usable++
 			}
 		}
+	}
+	if eng.Accounts != nil && eng.Accounts.Len() > 0 {
+		sum := eng.Accounts.Summary()
+		add("Accounts", "OK", fmt.Sprintf("%d registered (claude %d, antigravity %d); details: `%s accounts doctor`", eng.Accounts.Len(), sum["claude"], sum["antigravity"], a.binaryName()))
 	}
 	checks2 := quality.Detect(root, cfg.Quality, nil)
 	if len(checks2) == 0 {
@@ -342,7 +350,7 @@ func (a *App) cmdAuth(ctx context.Context, args []string) error {
 	if a.jsonOut {
 		out := map[string]any{}
 		for _, s := range statuses {
-			out[s.Name] = map[string]any{"installed": s.Installed, "enabled": s.Enabled, "auth": s.Auth}
+			out[s.Name] = map[string]any{"installed": s.Installed, "enabled": s.Enabled, "auth": s.Auth, "account": s.Account}
 		}
 		if err := a.printJSON(out); err != nil {
 			return err
@@ -355,13 +363,17 @@ func (a *App) cmdAuth(ctx context.Context, args []string) error {
 		state := "NOT INSTALLED"
 		detail := installHint(s.Name)
 		if s.Installed {
-			state = strings.ToUpper(string(s.Auth.State))
+			state = s.Auth.State.Label()
 			detail = s.Auth.Method
 			if s.Auth.Detail != "" {
 				detail = strings.TrimPrefix(detail+"; "+s.Auth.Detail, "; ")
 			}
 		}
-		rows = append(rows, []string{s.DisplayName, a.out.Badge(state), detail})
+		label := s.DisplayName
+		if s.Account != "" {
+			label += " (" + s.Account + ")"
+		}
+		rows = append(rows, []string{label, a.out.Badge(state), detail})
 	}
 	a.out.Rows(rows)
 	a.out.Println()

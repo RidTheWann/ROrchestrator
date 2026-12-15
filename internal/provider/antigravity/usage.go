@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -151,16 +152,15 @@ func ParseUsage(b []byte) (UsageReport, error) {
 }
 
 var (
-	nameKeys         = []string{"displayName", "display_name", "label", "modelGroup", "model_group", "group", "quotaGroup", "quota_group", "name", "model", "modelName", "model_name", "id"}
-	modelsKeys       = []string{"models", "modelNames", "model_names", "modelIds", "model_ids"}
-	remainFracKeys   = []string{"remainingFraction", "remaining_fraction"}
-	remainPctKeys    = []string{"remainingPercent", "remaining_percent", "remainingPercentage", "remaining_percentage", "percentRemaining", "percent_remaining"}
-	usedFracKeys     = []string{"usedFraction", "used_fraction"}
-	usedPctKeys      = []string{"usedPercent", "used_percent", "usedPercentage", "used_percentage", "percentUsed", "percent_used"}
-	remainCountKeys  = []string{"remaining", "remainingCount", "remaining_count", "remainingRequests", "remaining_requests"}
-	limitKeys        = []string{"limit", "quota", "total", "max", "limitCount", "limit_count"}
-	resetKeys        = []string{"resetTime", "reset_time", "resetsAt", "resets_at", "resetAt", "reset_at", "nextReset", "next_reset"}
-	containerSkipKey = map[string]bool{"models": true, "modelNames": true, "model_names": true, "modelIds": true, "model_ids": true}
+	nameKeys        = []string{"displayName", "display_name", "label", "modelGroup", "model_group", "group", "quotaGroup", "quota_group", "name", "model", "modelName", "model_name", "id"}
+	modelsKeys      = []string{"models", "modelNames", "model_names", "modelIds", "model_ids"}
+	remainFracKeys  = []string{"remainingFraction", "remaining_fraction"}
+	remainPctKeys   = []string{"remainingPercent", "remaining_percent", "remainingPercentage", "remaining_percentage", "percentRemaining", "percent_remaining"}
+	usedFracKeys    = []string{"usedFraction", "used_fraction"}
+	usedPctKeys     = []string{"usedPercent", "used_percent", "usedPercentage", "used_percentage", "percentUsed", "percent_used"}
+	remainCountKeys = []string{"remaining", "remainingCount", "remaining_count", "remainingRequests", "remaining_requests"}
+	limitKeys       = []string{"limit", "quota", "total", "max", "limitCount", "limit_count"}
+	resetKeys       = []string{"resetTime", "reset_time", "resetsAt", "resets_at", "resetAt", "reset_at", "nextReset", "next_reset"}
 )
 
 // collect walks the document. An object becomes a quota group when it
@@ -181,11 +181,13 @@ func collect(v any, key string, rep *UsageReport, depth int) {
 			rep.Groups = append(rep.Groups, g)
 			return
 		}
-		for k, child := range x {
-			if containerSkipKey[k] {
-				continue
-			}
-			collect(child, k, rep, depth+1)
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			collect(x[k], k, rep, depth+1)
 		}
 	}
 }

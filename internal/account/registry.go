@@ -24,6 +24,9 @@ const (
 var (
 	ErrNotFound  = errors.New("account not found")
 	ErrDuplicate = errors.New("account already exists")
+	// ErrSingleProfile: the provider's official CLI supports one native
+	// account only (Antigravity), so no further profile is created.
+	ErrSingleProfile = errors.New("multiple accounts are not supported for this provider")
 )
 
 type document struct {
@@ -99,8 +102,11 @@ func Open(dir string) (*Registry, []string, error) {
 	if r.doc.Active == nil {
 		r.doc.Active = map[string]string{}
 	}
-	// Drop entries that cannot be valid (hand-edited files).
+	// Drop entries that cannot be valid (hand-edited files), including any
+	// configuration the provider's official CLI cannot support (a second
+	// Antigravity account, or one that is not its native login).
 	kept := r.doc.Accounts[:0]
+	single := map[string]bool{}
 	for _, a := range r.doc.Accounts {
 		if a == nil || ValidateID(a.ID) != nil || !ValidProvider(a.Provider) {
 			if a != nil {
@@ -109,7 +115,18 @@ func Open(dir string) (*Registry, []string, error) {
 			continue
 		}
 		if a.Isolation == "" {
-			a.Isolation = defaultIsolationFor(a.Provider, false, nil)
+			a.Isolation = defaultIsolationFor(a.Provider, false)
+		}
+		if a.Isolation != IsolationNative && a.Isolation != IsolationConfigDir {
+			warnings = append(warnings, fmt.Sprintf("ignored account entry %q: unsupported isolation %q", a.ID, a.Isolation))
+			continue
+		}
+		if !StaticCapabilities(a.Provider).SupportsMultipleAccounts {
+			if single[a.Provider] || a.ID != AntigravityProfileID || a.Isolation != IsolationNative {
+				warnings = append(warnings, fmt.Sprintf("ignored account entry %q: %s supports only its native %q profile", a.ID, DisplayProvider(a.Provider), AntigravityProfileID))
+				continue
+			}
+			single[a.Provider] = true
 		}
 		kept = append(kept, a)
 	}
@@ -215,20 +232,11 @@ func (r *Registry) nativeFor(providerName string) *Account {
 	return nil
 }
 
-func defaultIsolationFor(providerName string, native bool, existingNative *Account) string {
-	switch providerName {
-	case ProviderClaude:
-		if native {
-			return IsolationNative
-		}
+func defaultIsolationFor(providerName string, native bool) string {
+	if providerName == ProviderClaude && !native {
 		return IsolationConfigDir
-	case ProviderAntigravity:
-		if existingNative == nil {
-			return IsolationNative
-		}
-		return IsolationUnsupported
 	}
-	return IsolationUnsupported
+	return IsolationNative
 }
 
 // AddOptions configure a new account.
@@ -239,7 +247,7 @@ type AddOptions struct {
 	PlanLabel string
 	Model     string
 	// Native registers the provider's existing global login instead of an
-	// isolated profile (Claude only; the first Antigravity account is
+	// isolated profile (Claude only; the single Antigravity profile is
 	// always the native login).
 	Native bool
 }
@@ -252,25 +260,38 @@ func (r *Registry) Add(o AddOptions) (*Account, error) {
 	if !ValidProvider(o.Provider) {
 		return nil, fmt.Errorf("unknown provider %q (use claude or antigravity)", o.Provider)
 	}
+	caps := StaticCapabilities(o.Provider)
+	if !caps.SupportsMultipleAccounts {
+		// Single native profile providers (Antigravity): one fixed ID.
+		if o.ID == "" {
+			o.ID = AntigravityProfileID
+		}
+		if o.ID != AntigravityProfileID {
+			return nil, fmt.Errorf("%w: %s has a single native profile named %q; multiple accounts are not supported by its official CLI", ErrSingleProfile, DisplayProvider(o.Provider), AntigravityProfileID)
+		}
+	}
 	if err := ValidateID(o.ID); err != nil {
 		return nil, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !caps.SupportsMultipleAccounts {
+		for _, x := range r.doc.Accounts {
+			if x.Provider == o.Provider {
+				return nil, fmt.Errorf("%w: the %s profile %q is already registered; its official CLI supports one native account", ErrSingleProfile, DisplayProvider(o.Provider), x.ID)
+			}
+		}
+	}
 	if r.find(o.ID) != nil {
 		return nil, fmt.Errorf("%w: %s", ErrDuplicate, o.ID)
 	}
-	existingNative := r.nativeFor(o.Provider)
-	if o.Native && existingNative != nil {
+	if existingNative := r.nativeFor(o.Provider); o.Native && existingNative != nil {
 		return nil, fmt.Errorf("%s already represents the native %s login; only one account can", existingNative.ID, DisplayProvider(o.Provider))
-	}
-	if o.Native && o.Provider == ProviderAntigravity && existingNative != nil {
-		return nil, fmt.Errorf("the native Antigravity login is already registered as %s", existingNative.ID)
 	}
 	now := time.Now().UTC()
 	a := &Account{ID: o.ID, Provider: o.Provider, Name: strings.TrimSpace(o.Name), PlanLabel: strings.TrimSpace(o.PlanLabel),
 		Enabled: true, Model: strings.TrimSpace(o.Model), CreatedAt: now, UpdatedAt: now,
-		Isolation: defaultIsolationFor(o.Provider, o.Native, existingNative)}
+		Isolation: defaultIsolationFor(o.Provider, o.Native)}
 	if a.Name == "" {
 		a.Name = a.ID
 	}

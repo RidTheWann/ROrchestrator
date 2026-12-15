@@ -131,3 +131,20 @@ func TestForbiddenExtraArg(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountConfigValidation(t *testing.T) {
+	c := Default()
+	c.Accounts.DefaultAntigravity = "agy-pro-2"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "single native profile") {
+		t.Fatalf("multi-account Antigravity config must be rejected: %v", err)
+	}
+	c.Accounts.DefaultAntigravity = "default"
+	c.Accounts.DefaultClaude = "claude-max-2"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.Accounts.Session.PreserveAccountAffinity = false
+	if err := c.Validate(); err == nil {
+		t.Fatal("disabling account affinity must be rejected")
+	}
+}

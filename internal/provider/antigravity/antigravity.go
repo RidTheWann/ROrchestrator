@@ -57,10 +57,6 @@ func (a *Adapter) WithEnv(env []string) provider.Provider {
 // Path returns the resolved executable path.
 func (a *Adapter) Path() (string, error) { return a.path() }
 
-// LoginArgs is the official interactive sign-in command. It signs in the
-// CLI's single shared login; Antigravity documents no per-profile login.
-func LoginArgs() []string { return []string{"login"} }
-
 // DisplayName implements provider.Provider.
 func (a *Adapter) DisplayName() string { return "Antigravity" }
 
@@ -135,7 +131,7 @@ func ParseAuthStatus(exitCode int) provider.AuthStatus {
 		return provider.AuthStatus{State: provider.AuthOK, Method: "native"}
 	case 1:
 		return provider.AuthStatus{State: provider.AuthMissing,
-			Detail: "run `agy login` (or configure Gemini API key / ADC auth as documented by Antigravity)"}
+			Detail: "not signed in: run `agy login` manually"}
 	default:
 		return provider.AuthStatus{State: provider.AuthUnknown, Detail: fmt.Sprintf("`agy login --status` exited %d", exitCode)}
 	}

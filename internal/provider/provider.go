@@ -41,6 +41,8 @@ const (
 	// its own: the native CLI offers no supported way to keep it apart from
 	// another login, so its state cannot be verified independently.
 	AuthNotIsolated AuthState = "not_isolated"
+	// AuthNotInstalled means the provider's CLI executable was not found.
+	AuthNotInstalled AuthState = "not_installed"
 )
 
 // Label returns the upper-case display label of an auth state
@@ -55,7 +57,7 @@ func (s AuthState) Label() string {
 // Blocking reports whether the state rules out invoking the account.
 func (s AuthState) Blocking() bool {
 	switch s {
-	case AuthMissing, AuthExpired, AuthUnavailable, AuthNotIsolated:
+	case AuthMissing, AuthExpired, AuthUnavailable, AuthNotIsolated, AuthNotInstalled:
 		return true
 	}
 	return false

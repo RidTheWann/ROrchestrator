@@ -42,11 +42,12 @@ const (
 	// IsolationNative: the CLI's own global login, used unchanged. At most
 	// one account per provider can represent it.
 	IsolationNative = "native"
-	// IsolationUnsupported: registered profile metadata only. The native CLI
-	// offers no supported way to authenticate it independently, so it is
-	// never invoked and its state is NOT ISOLATED.
-	IsolationUnsupported = "unsupported"
 )
+
+// AntigravityProfileID is the only Antigravity profile: the official CLI
+// has one native login and documents no way to keep several accounts
+// signed in, so ROrchestrator never creates more than this one.
+const AntigravityProfileID = "default"
 
 // Status is the most recent verified authentication state of an account.
 // It never contains credentials, account e-mail addresses or identifiers.
@@ -90,15 +91,12 @@ func (a *Account) Label() string {
 // Isolated reports whether the account can be invoked with an
 // authentication context of its own (or the native login it represents).
 func (a *Account) Isolated() bool {
-	return a != nil && a.Isolation != IsolationUnsupported
+	return a != nil && (a.Isolation == IsolationNative || a.Isolation == IsolationConfigDir)
 }
 
 // State returns the cached auth state (UNKNOWN when never checked).
 func (a *Account) State() provider.AuthState {
 	if a == nil || a.LastStatus == nil {
-		if a != nil && a.Isolation == IsolationUnsupported {
-			return provider.AuthNotIsolated
-		}
 		return provider.AuthUnknown
 	}
 	return a.LastStatus.State
