@@ -21,6 +21,8 @@ type dock struct {
 	label  atomic.Value // string: the current activity
 	start  time.Time
 	height func() int
+	// footer, when set, is shown under the hint (the token-savings bar).
+	footer func() string
 
 	mu    sync.Mutex
 	buf   []rune
@@ -111,6 +113,11 @@ func (d *dock) draw(cols int, gap bool) string {
 		hint = "  Enter queues this message for when this task ends · Esc clears it"
 	}
 	lines = append(lines, d.out.Dim(truncateText(hint, cols-1)))
+	if d.footer != nil {
+		if f := d.footer(); f != "" {
+			lines = append(lines, d.out.Dim(truncateText("  "+f, cols-1)))
+		}
+	}
 
 	cursorLine := boxTop + 1 + curRow
 	if h := d.heightRows(); h > 0 && len(lines)+1 > h {

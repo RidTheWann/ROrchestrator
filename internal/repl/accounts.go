@@ -413,6 +413,9 @@ func (r *REPL) statusLine() string {
 		effort = "off"
 	}
 	parts = append(parts, "Effort "+effort, "Routing "+strings.ToUpper(r.routingMode()))
+	if r.cfg.Computer.Browser {
+		parts = append(parts, "Browser on")
+	}
 	if r.cfg.Accounts.Quota.ShowStatusBar {
 		q := "Quota: N/A"
 		if r.engine.Quota != nil {

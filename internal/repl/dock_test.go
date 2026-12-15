@@ -134,3 +134,11 @@ func stripCursorMoves(s string) string {
 	}
 	return s
 }
+
+func TestDockShowsFooter(t *testing.T) {
+	d := newTestDock()
+	d.footer = func() string { return "Tokens saved ≈1.2k" }
+	if out := d.draw(90, false); !strings.Contains(out, "  Tokens saved ≈1.2k") {
+		t.Fatalf("no footer: %q", out)
+	}
+}

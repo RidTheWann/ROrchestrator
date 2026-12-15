@@ -55,6 +55,8 @@ type REPL struct {
 	editor       *Editor
 	renderer     *Renderer
 	providerMode string // auto | claude | antigravity | manual
+	// saved totals the tokens saved in this session (the bar under the box).
+	saved savings
 	statuses     []orchestrator.ProviderStatus
 	// activeSessions maps an execution identity (account.IdentityKey:
 	// provider, or provider/account) -> ROrchestrator session ID.
@@ -179,10 +181,19 @@ func (r *REPL) inputFrame() *Frame {
 			if r.opts.Quiet || !r.cfg.REPL.ShowStatusBar {
 				return []string{"  /help for commands"}
 			}
-			return []string{"  " + r.statusLine() + " · /help"}
+			return []string{"  " + r.statusLine() + " · /help", "  " + r.savingsLine()}
 		},
 		Echo: func(text string, first bool) string { return r.echoPrompt(text, first) },
 	}
+}
+
+// savingsLine is the token-savings bar under the input box.
+func (r *REPL) savingsLine() string {
+	g := barGlyphs{full: "█", empty: "░", approx: "≈"}
+	if r.out.ASCII() {
+		g = barGlyphs{full: "#", empty: "-", approx: "~"}
+	}
+	return r.saved.line(g)
 }
 
 // Run displays the startup screen and enters the interactive prompt loop until
@@ -363,6 +374,9 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 	if r.editor.frame != nil && !r.opts.Quiet {
 		// The input box stays below the output while the task runs.
 		dk = newDock(r.out, r.editor.Height)
+		if r.cfg.REPL.ShowStatusBar {
+			dk.footer = r.savingsLine
+		}
 		rep0.SetActivity(dk.setLabel)
 		r.screen.attach(dk)
 		dk.run(r.editor.inFile, r.screen.redraw, cancel)
@@ -416,6 +430,7 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 		}
 	}
 	if rep != nil {
+		r.saved.add(rep.Estimated, rep.Reported)
 		r.renderer.RunSummary(rep)
 	}
 	if err != nil {
