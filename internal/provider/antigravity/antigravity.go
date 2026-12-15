@@ -133,6 +133,40 @@ func (a *Adapter) AssessCapabilities(caps provider.Capabilities) provider.Capabi
 	}
 }
 
+// DescribeModelSelection implements provider.ModelSelectionDescriber.
+// `agy models` reports the models of the signed-in account and, per model,
+// the effort levels it accepts, so efforts are validated per model.
+func (a *Adapter) DescribeModelSelection(caps provider.Capabilities) provider.ModelSelection {
+	sel := provider.ModelSelection{
+		ModelFlag:      caps.Has("--model"),
+		ModelList:      caps.ModelsCommand,
+		EffortFlag:     caps.Has("--effort"),
+		EffortLevels:   caps.EffortLevels,
+		EffortPerModel: true,
+		Scope:          "invocation",
+	}
+	if !caps.ModelsCommand {
+		sel.Note = "this agy version does not list models (`agy models` not found); only an explicit --model is passed through"
+	}
+	return sel
+}
+
+// ModelListSource implements provider.ModelLister.
+func (a *Adapter) ModelListSource() string { return "agy models" }
+
+// ListModels implements provider.ModelLister by running `agy models`.
+func (a *Adapter) ListModels(ctx context.Context) ([]provider.ModelInfo, error) {
+	ms, err := a.Models(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]provider.ModelInfo, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, m.Info())
+	}
+	return out, nil
+}
+
 // AuthStatus implements provider.Provider using `agy login --status`.
 func (a *Adapter) AuthStatus(ctx context.Context) (provider.AuthStatus, error) {
 	p, err := a.path()

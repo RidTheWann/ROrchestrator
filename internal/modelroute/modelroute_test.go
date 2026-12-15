@@ -315,3 +315,50 @@ func TestParseModelsFixtures(t *testing.T) {
 		}
 	}
 }
+
+func TestCapabilityAwareSelectionAndEvidence(t *testing.T) {
+	cat := &Catalog{Source: "agy models", Models: []Model{
+		{ID: "r-one", Tier: config.TierReasoning, TierSource: "heuristic", Efforts: []string{"low", "medium"}},
+		{ID: "r-two", Tier: config.TierReasoning, TierSource: "heuristic", Efforts: []string{"low", "medium", "high"}},
+		{ID: "r-three", Tier: config.TierReasoning, TierSource: "heuristic"},
+	}}
+	in := Input{Provider: "antigravity", Mode: config.RouteAuto,
+		Class:   Classification{RecommendedModelTier: config.TierReasoning, RecommendedEffort: "high", Complexity: "high"},
+		Caps:    Caps{ModelFlag: true, ModelList: true, EffortFlag: true, EffortPerModel: true, EffortLevels: []string{"low", "medium", "high"}},
+		Catalog: cat, ModelAuto: true, EffortAuto: true, ModelEnabled: true}
+	d, err := Route(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The model reporting support for the recommended effort is preferred
+	// within the tier, and the effort is sent unchanged.
+	if d.Model != "r-two" || d.Effort != "high" {
+		t.Fatalf("capability-aware pick: %+v", d)
+	}
+	ev := strings.Join(d.Evidence, " | ")
+	for _, want := range []string{"r-two is listed by `agy models`", "tier reasoning (heuristic)", "effort high is reported for r-two"} {
+		if !strings.Contains(ev, want) {
+			t.Fatalf("evidence %q missing in %q", want, ev)
+		}
+	}
+	if !strings.Contains(strings.Join(d.Summary(), "\n"), "Evidence   : ") {
+		t.Fatal("evidence not in summary")
+	}
+
+	// When no model reports levels, listing order decides (unknown is never
+	// ranked above a known match, nor treated as unsupported).
+	for i := range cat.Models {
+		cat.Models[i].Efforts = nil
+	}
+	if d, _ = Route(in); d.Model != "r-one" || d.Effort != "" {
+		t.Fatalf("unknown efforts: %+v", d)
+	}
+
+	// Without a model list, the evidence says the CLI default applies.
+	in.Catalog, in.Caps = nil, Caps{ModelFlag: true, EffortFlag: true, EffortLevels: []string{"low", "high"}}
+	in.Provider = "claude"
+	d, _ = Route(in)
+	if d.Model != "" || !strings.Contains(strings.Join(d.Evidence, " "), "no account-scoped model list") || !strings.Contains(strings.Join(d.Evidence, " "), "documented for --effort") {
+		t.Fatalf("no-catalog evidence: %+v", d)
+	}
+}

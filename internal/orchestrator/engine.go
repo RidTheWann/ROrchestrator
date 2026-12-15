@@ -24,8 +24,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/metrics"
 	"github.com/RidTheWann/ROrchestrator/internal/modelroute"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
-	"github.com/RidTheWann/ROrchestrator/internal/provider/antigravity"
-	"github.com/RidTheWann/ROrchestrator/internal/provider/claude"
+	"github.com/RidTheWann/ROrchestrator/internal/provider/builtin"
 	"github.com/RidTheWann/ROrchestrator/internal/quota"
 	"github.com/RidTheWann/ROrchestrator/internal/router"
 	"github.com/RidTheWann/ROrchestrator/internal/store"
@@ -72,6 +71,9 @@ type Engine struct {
 	Quota *quota.Manager
 	// Models caches the model lists the provider CLIs report.
 	Models *modelroute.Store
+	// initErrs holds adapters whose optional initialization failed; they
+	// are reported as unusable.
+	initErrs map[string]error
 }
 
 // CachePolicy converts configuration settings into a local cache.Policy.
@@ -93,6 +95,7 @@ func New(ctx context.Context, root string, cfg *config.Config, out Reporter) *En
 		out = NopReporter{}
 	}
 	e := &Engine{Root: root, Cfg: cfg, Out: out, Providers: DefaultProviders(cfg)}
+	e.initErrs = provider.Initialize(ctx, e.Providers)
 	e.openAccounts()
 	e.Models = modelroute.OpenStore(modelroute.DefaultStorePath())
 	if c, err := cache.Open(root, CachePolicy(cfg)); err == nil {
@@ -106,12 +109,26 @@ func New(ctx context.Context, root string, cfg *config.Config, out Reporter) *En
 	return e
 }
 
-// DefaultProviders instantiates the built-in adapters from configuration.
+// DefaultProviders instantiates the built-in adapters from configuration
+// through the adapter registry.
 func DefaultProviders(cfg *config.Config) map[string]provider.Provider {
-	return map[string]provider.Provider{
-		claude.Name:      claude.New(cfg.ProviderConfig(claude.Name).Path),
-		antigravity.Name: antigravity.New(cfg.ProviderConfig(antigravity.Name).Path),
+	return ProvidersFrom(builtin.Registry(), cfg)
+}
+
+// ProvidersFrom instantiates every adapter of reg with its configured
+// executable path.
+func ProvidersFrom(reg *provider.Registry, cfg *config.Config) map[string]provider.Provider {
+	return reg.Instantiate(func(id string) string { return cfg.ProviderConfig(id).Path })
+}
+
+// Close releases adapter resources (adapters implementing provider.Closer).
+func (e *Engine) Close() error {
+	if e == nil {
+		return nil
 	}
+	err := provider.Shutdown(e.Providers)
+	e.Providers = map[string]provider.Provider{}
+	return err
 }
 
 // ProviderStatus is the detected state of one provider.
@@ -132,6 +149,8 @@ type ProviderStatus struct {
 	Account      string `json:"account,omitempty"`
 	AccountLabel string `json:"account_label,omitempty"`
 	PlanLabel    string `json:"plan_label,omitempty"`
+	// Features lists the optional adapter interfaces the adapter implements.
+	Features provider.Features `json:"adapter_features"`
 }
 
 // Availability returns the provider router's availability view for this status.
@@ -156,10 +175,7 @@ func (s ProviderStatus) Availability() router.Availability {
 // assessCapabilities delegates to the adapter when it implements
 // provider.CapabilityAssessor, keeping CLI-specific logic inside adapters.
 func assessCapabilities(p provider.Provider, caps provider.Capabilities) provider.CapabilityProfile {
-	if a, ok := p.(provider.CapabilityAssessor); ok {
-		return a.AssessCapabilities(caps)
-	}
-	return provider.BasicCapabilityProfile(caps)
+	return provider.AssessOf(p, caps)
 }
 
 // providerQuotaState computes provider-level quota state strictly from cached,
@@ -301,7 +317,14 @@ func (e *Engine) DetectProvidersFor(ctx context.Context, checkAuth bool, opts Ru
 			defer wg.Done()
 			p := e.Providers[n]
 			st := ProviderStatus{Name: n, DisplayName: p.DisplayName(), Enabled: e.Cfg.ProviderConfig(n).Enabled,
-				Auth: provider.AuthStatus{State: provider.AuthUnknown}}
+				Auth: provider.AuthStatus{State: provider.AuthUnknown}, Features: provider.FeaturesOf(p)}
+			if ierr := e.initErrs[n]; ierr != nil {
+				st.Error = "adapter initialization failed: " + ierr.Error()
+				st.BlockingErr = st.Error
+				st.Auth = provider.AuthStatus{State: provider.AuthUnavailable, Detail: st.Error}
+				out[i] = st
+				return
+			}
 			dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			inst, err := p.Detect(dctx)

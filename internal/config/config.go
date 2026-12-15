@@ -50,6 +50,7 @@ type Config struct {
 	REPL         REPL                 `toml:"repl"`
 	Session      Session              `toml:"session"`
 	Execution    Execution            `toml:"execution"`
+	Arena        Arena                `toml:"arena"`
 	Permissions  Permissions          `toml:"permissions"`
 	Review       Review               `toml:"review"`
 	Quality      Quality              `toml:"quality"`
@@ -308,6 +309,27 @@ type Session struct {
 	AutoReuse   bool     `toml:"auto_reuse"`
 	ReuseWindow Duration `toml:"reuse_window"`
 	MaxSessions int      `toml:"max_sessions"`
+	// RetentionDays deletes sessions not updated for this many days
+	// (0 = keep; archived sessions are always kept).
+	RetentionDays int `toml:"retention_days"`
+	// TransferBudgetTokens caps the session context package sent when work
+	// continues in a new native session (cross-provider transfer or a lost
+	// native session).
+	TransferBudgetTokens int `toml:"transfer_budget_tokens"`
+	// InterruptedAfter is how long an execution started on another machine
+	// may run before it is reported as interrupted (0 = execution.timeout
+	// plus five minutes). On this machine a crashed process is detected
+	// immediately.
+	InterruptedAfter Duration `toml:"interrupted_after"`
+}
+
+// InterruptedAfterOr returns the interruption threshold for an execution
+// timeout.
+func (s Session) InterruptedAfterOr(timeout time.Duration) time.Duration {
+	if s.InterruptedAfter.Duration > 0 {
+		return s.InterruptedAfter.Duration
+	}
+	return timeout + 5*time.Minute
 }
 
 // Execution limits.
@@ -316,6 +338,21 @@ type Execution struct {
 	ReviewTimeout Duration `toml:"review_timeout"`
 	KillGrace     Duration `toml:"kill_grace"`
 	Isolation     string   `toml:"isolation"` // none|worktree
+}
+
+// Arena isolation modes ([arena] isolation).
+const (
+	ArenaAuto     = "auto"     // a git worktree in a git repository with a commit, otherwise a copy
+	ArenaWorktree = "worktree" // always a git worktree
+	ArenaCopy     = "copy"     // always a copy of the project directory (no git needed)
+)
+
+// Arena settings for the Dual-Agent Arena (RO compete, /compete).
+type Arena struct {
+	// Isolation chooses how each competitor is isolated: auto | worktree | copy.
+	Isolation string `toml:"isolation"`
+	// CopyMaxMB bounds the files copied into each sandbox in copy mode.
+	CopyMaxMB int `toml:"copy_max_mb"`
 }
 
 // Permissions control what agents may do.
@@ -394,8 +431,9 @@ func Default() *Config {
 		},
 		Cache:     Cache{Enabled: true, MaxSizeMB: 256, MaxEntries: 10000, TTL: Duration{7 * 24 * time.Hour}},
 		REPL:      REPL{PersistHistory: false, MaxHistory: 500, ShowChatHeader: true, ShowStatusBar: true},
-		Session:   Session{AutoReuse: false, ReuseWindow: Duration{2 * time.Hour}, MaxSessions: 200},
+		Session:   Session{AutoReuse: false, ReuseWindow: Duration{2 * time.Hour}, MaxSessions: 200, TransferBudgetTokens: 1200},
 		Execution: Execution{Timeout: Duration{30 * time.Minute}, ReviewTimeout: Duration{10 * time.Minute}, KillGrace: Duration{10 * time.Second}, Isolation: "none"},
+		Arena:     Arena{Isolation: ArenaAuto, CopyMaxMB: 2048},
 		Permissions: Permissions{
 			Policy: PolicyEdit,
 			ClaudeDisallowedTools: []string{
@@ -483,6 +521,10 @@ func (c *Config) Validate() error {
 	oneOf("review.cross_review", c.Review.CrossReview, "off", "auto", "always")
 	oneOf("review.reviewer", c.Review.Reviewer, "auto", "claude", "antigravity")
 	oneOf("execution.isolation", c.Execution.Isolation, "none", "worktree")
+	oneOf("arena.isolation", c.Arena.Isolation, ArenaAuto, ArenaWorktree, ArenaCopy)
+	if c.Arena.CopyMaxMB < 1 || c.Arena.CopyMaxMB > 1<<20 {
+		errs = append(errs, "arena.copy_max_mb must be between 1 and 1048576")
+	}
 	if c.Context.BudgetTokens < 500 || c.Context.BudgetTokens > 400000 {
 		errs = append(errs, "context.budget_tokens must be between 500 and 400000")
 	}
@@ -560,6 +602,15 @@ func (c *Config) Validate() error {
 	}
 	if s := c.Router.ModelSelection.Strategy; s != "" && s != "task_complexity" {
 		errs = append(errs, fmt.Sprintf("router.model_selection.strategy=%q is not supported (task_complexity)", s))
+	}
+	if c.Session.RetentionDays < 0 {
+		errs = append(errs, "session.retention_days must not be negative")
+	}
+	if b := c.Session.TransferBudgetTokens; b < 0 || b > 20000 {
+		errs = append(errs, "session.transfer_budget_tokens must be between 0 and 20000")
+	}
+	if c.Session.InterruptedAfter.Duration < 0 {
+		errs = append(errs, "session.interrupted_after must not be negative")
 	}
 	if c.Router.ModelSelection.DiscoveryTTL.Duration < 0 {
 		errs = append(errs, "router.model_selection.discovery_ttl must not be negative")

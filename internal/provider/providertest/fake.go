@@ -276,6 +276,11 @@ func fakeClaude(args []string) int {
 	stdin, _ := io.ReadAll(os.Stdin)
 	record(args, string(stdin))
 	sid := argAfter(args, "--resume")
+	if sid != "" && os.Getenv("FAKE_RESUME_MISSING") != "" {
+		// The native CLI no longer has the conversation being resumed.
+		fmt.Fprintln(os.Stderr, "No conversation found with session ID: "+sid)
+		return 1
+	}
 	if sid == "" {
 		sid = "11111111-2222-3333-4444-555555555555"
 	}

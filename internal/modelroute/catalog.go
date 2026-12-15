@@ -6,13 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/config"
-	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
+	"github.com/RidTheWann/ROrchestrator/internal/modelcap"
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/antigravity"
 )
 
@@ -23,6 +22,8 @@ type Model struct {
 	// Tier is fast, balanced or reasoning (configured, or inferred from the
 	// official identifier and display name).
 	Tier string `json:"tier"`
+	// TierSource is "pinned" or "heuristic".
+	TierSource string `json:"tier_source,omitempty"`
 	// Efforts reported by the CLI for this model; nil = not reported.
 	Efforts []string `json:"efforts,omitempty"`
 	Default bool     `json:"default,omitempty"`
@@ -59,36 +60,31 @@ func (c *Catalog) Find(id string) *Model {
 	return nil
 }
 
-const (
-	catalogSchema  = "rorch.models"
-	catalogVersion = 1
-)
-
-type catalogDoc struct {
-	Entries map[string]*Catalog `json:"entries"`
-}
-
-// Store caches discovered model lists under the user state directory.
+// Store caches discovered model lists. Since v0.9 it is a view over the
+// Model Capability Registry (package modelcap), which persists capability
+// snapshots under the user state directory; Store keeps the v0.8 API for the
+// model router.
 type Store struct {
-	mu   sync.Mutex
-	path string
-	doc  catalogDoc
-	// Lister runs the discovery command (antigravity.Adapter.Models by
-	// default); tests inject fakes.
+	reg *modelcap.Registry
+	// Lister overrides the Antigravity discovery command used by the legacy
+	// DiscoverAntigravity entry point (tests inject fakes).
 	Lister func(ctx context.Context, agyPath string, env []string) ([]antigravity.Model, error)
 	Now    func() time.Time
 }
 
 // OpenStore loads the cache at path ("" = memory only).
-func OpenStore(path string) *Store {
-	s := &Store{path: path, doc: catalogDoc{Entries: map[string]*Catalog{}}}
-	if path != "" {
-		var d catalogDoc
-		if _, err := fsutil.ReadVersionedJSON(path, catalogSchema, catalogVersion, &d); err == nil && d.Entries != nil {
-			s.doc = d
-		}
+func OpenStore(path string) *Store { return &Store{reg: modelcap.Open(path)} }
+
+// Registry returns the capability registry behind the store.
+func (s *Store) Registry() *modelcap.Registry {
+	s.syncClock()
+	return s.reg
+}
+
+func (s *Store) syncClock() {
+	if s.Now != nil {
+		s.reg.Now = s.Now
 	}
-	return s
 }
 
 // DefaultStorePath returns <state dir>/models.json.
@@ -103,46 +99,54 @@ func DefaultStorePath() string {
 	return filepath.Join(d, "models.json")
 }
 
-func (s *Store) now() time.Time {
-	if s.Now != nil {
-		return s.Now()
+// CatalogFrom converts a capability snapshot to the model router's catalog.
+func CatalogFrom(snap *modelcap.Snapshot) *Catalog {
+	if snap == nil {
+		return nil
 	}
-	return time.Now()
-}
-
-func (s *Store) save() {
-	if s.path == "" {
-		return
+	c := &Catalog{Key: snap.Key, CheckedAt: snap.CheckedAt, Source: snap.Source, Error: snap.Error,
+		Added: snap.Added, Removed: snap.Removed, Stale: snap.Stale}
+	for _, m := range snap.Models {
+		c.Models = append(c.Models, Model{ID: m.ID, Name: m.DisplayName, Tier: m.Tier, TierSource: m.TierSource, Efforts: m.SupportedEfforts, Default: m.Default})
 	}
-	if fi, err := os.Lstat(s.path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return
-	}
-	_ = fsutil.WriteVersionedJSON(s.path, catalogSchema, catalogVersion, s.doc)
+	return c
 }
 
 // Cached returns the cached catalog of key (nil when never discovered),
 // marking it stale when older than ttl.
 func (s *Store) Cached(key string, ttl time.Duration) *Catalog {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := s.doc.Entries[key]
-	if c == nil {
-		return nil
-	}
-	cp := *c
-	cp.Models = append([]Model(nil), c.Models...)
-	cp.Stale = cp.Stale || (ttl > 0 && s.now().Sub(cp.CheckedAt) > ttl)
-	return &cp
+	s.syncClock()
+	return CatalogFrom(s.reg.Snapshot(key, ttl))
 }
 
-// DiscoverAntigravity returns the Antigravity model list of key, running
-// `agy models` when the cache is missing, stale or force is set. tiers are
-// the user's configured tier pins. On failure the previous list is kept and
-// returned with Error set; no model is invented.
-func (s *Store) DiscoverAntigravity(ctx context.Context, key, agyPath string, env []string, ttl time.Duration, force bool, tiers map[string]string) (*Catalog, error) {
-	if c := s.Cached(key, ttl); c != nil && !c.Stale && !force && c.Error == "" {
-		return c, nil
+// TierAssigner returns the tier function used at discovery: the user's tier
+// pins first, then the identifier heuristic (labelled as such).
+func TierAssigner(pins map[string]string) func(id, name string) (string, string) {
+	return func(id, name string) (string, string) {
+		for _, pinned := range pins {
+			if strings.EqualFold(pinned, id) {
+				return TierOf(id, name, pins), modelcap.TierPinned
+			}
+		}
+		return TierOf(id, name, nil), modelcap.TierHeuristic
 	}
+}
+
+// Discover runs an adapter's official model discovery through the
+// capability registry and returns the router's catalog. On failure the
+// previous list is kept and returned with Error set; no model is invented.
+func (s *Store) Discover(ctx context.Context, key string, list modelcap.ListFunc, o modelcap.DiscoverOptions, tiers map[string]string) (*Catalog, error) {
+	s.syncClock()
+	if o.TierOf == nil {
+		o.TierOf = TierAssigner(tiers)
+	}
+	snap, err := s.reg.Discover(ctx, key, list, o)
+	return CatalogFrom(snap), err
+}
+
+// DiscoverAntigravity is the v0.8 entry point, kept for compatibility: it
+// runs `agy models` at agyPath with env.
+func (s *Store) DiscoverAntigravity(ctx context.Context, key, agyPath string, env []string, ttl time.Duration, force bool, tiers map[string]string) (*Catalog, error) {
 	lister := s.Lister
 	if lister == nil {
 		lister = func(ctx context.Context, path string, env []string) ([]antigravity.Model, error) {
@@ -153,45 +157,18 @@ func (s *Store) DiscoverAntigravity(ctx context.Context, key, agyPath string, en
 			return ad.Models(ctx)
 		}
 	}
-	ms, err := lister(ctx, agyPath, env)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	prev := s.doc.Entries[key]
-	if err != nil {
-		if prev == nil {
-			c := &Catalog{Key: key, CheckedAt: s.now().UTC(), Source: "agy models", Error: err.Error()}
-			return c, err
+	list := func(ctx context.Context) ([]provider.ModelInfo, error) {
+		ms, err := lister(ctx, agyPath, env)
+		if err != nil {
+			return nil, err
 		}
-		cp := *prev
-		cp.Error, cp.Stale = err.Error(), true
-		return &cp, err
+		out := make([]provider.ModelInfo, 0, len(ms))
+		for _, m := range ms {
+			out = append(out, m.Info())
+		}
+		return out, nil
 	}
-	c := &Catalog{Key: key, CheckedAt: s.now().UTC(), Source: "agy models"}
-	for _, m := range ms {
-		c.Models = append(c.Models, Model{ID: m.ID, Name: m.Name, Efforts: m.Efforts, Default: m.Default, Tier: TierOf(m.ID, m.Name, tiers)})
-	}
-	if prev != nil {
-		old, cur := map[string]bool{}, map[string]bool{}
-		for _, m := range prev.Models {
-			old[m.ID] = true
-		}
-		for _, m := range c.Models {
-			cur[m.ID] = true
-			if !old[m.ID] {
-				c.Added = append(c.Added, m.ID)
-			}
-		}
-		for id := range old {
-			if !cur[id] {
-				c.Removed = append(c.Removed, id)
-			}
-		}
-		sort.Strings(c.Removed)
-	}
-	s.doc.Entries[key] = c
-	s.save()
-	cp := *c
-	return &cp, nil
+	return s.Discover(ctx, key, list, modelcap.DiscoverOptions{Provider: antigravity.Name, Source: "agy models", TTL: ttl, Force: force}, tiers)
 }
 
 // TierOf returns the tier of a model: the user's pin when the model is

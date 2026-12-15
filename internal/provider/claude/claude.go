@@ -93,7 +93,27 @@ func ParseCapabilities(help string) provider.Capabilities {
 	if flags["--effort"] {
 		c.EffortLevels = provider.ParseEffortLevels(help)
 	}
+	if flags["--model"] {
+		c.DocumentedModels = provider.ParseDocumentedModels(help)
+	}
 	return c
+}
+
+// DescribeModelSelection implements provider.ModelSelectionDescriber.
+// Claude Code has no command that lists the models of the signed-in
+// account: --model takes an alias or a full model name, validated by Claude
+// Code itself. Effort levels documented for --effort apply to every model.
+func (a *Adapter) DescribeModelSelection(caps provider.Capabilities) provider.ModelSelection {
+	return provider.ModelSelection{
+		ModelFlag:        caps.Has("--model"),
+		ModelList:        false,
+		EffortFlag:       caps.Has("--effort"),
+		EffortLevels:     caps.EffortLevels,
+		EffortPerModel:   false,
+		Scope:            "invocation",
+		DocumentedModels: caps.DocumentedModels,
+		Note:             "Claude Code has no command that lists models; --model takes an alias or a full model name, checked by Claude Code itself",
+	}
 }
 
 // AssessCapabilities maps Claude Code's detected CLI flags into a

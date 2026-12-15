@@ -96,6 +96,10 @@ func exeKey(path string) string {
 	return hex.EncodeToString(h[:12])
 }
 
+// capsSchemaVersion is the on-disk capability cache version. Version 2 adds
+// Capabilities.DocumentedModels; older entries are re-detected once.
+const capsSchemaVersion = 2
+
 // CachedDetect returns a cached Installation for path or calls detect.
 func CachedDetect(name, path string, detect func() (Installation, error)) (Installation, error) {
 	key := exeKey(path)
@@ -108,7 +112,7 @@ func CachedDetect(name, path string, detect func() (Installation, error)) (Insta
 		memCache.mu.Unlock()
 		if CacheDir != "" {
 			var inst Installation
-			if _, err := fsutil.ReadVersionedJSON(filepath.Join(CacheDir, "caps-"+name+"-"+key+".json"), "rorch.caps", 1, &inst); err == nil && inst.Path == path {
+			if v, err := fsutil.ReadVersionedJSON(filepath.Join(CacheDir, "caps-"+name+"-"+key+".json"), "rorch.caps", capsSchemaVersion, &inst); err == nil && v == capsSchemaVersion && inst.Path == path {
 				memCache.mu.Lock()
 				memCache.entries[key] = inst
 				memCache.mu.Unlock()
@@ -125,7 +129,7 @@ func CachedDetect(name, path string, detect func() (Installation, error)) (Insta
 		memCache.entries[key] = inst
 		memCache.mu.Unlock()
 		if CacheDir != "" {
-			_ = fsutil.WriteVersionedJSON(filepath.Join(CacheDir, "caps-"+name+"-"+key+".json"), "rorch.caps", 1, inst)
+			_ = fsutil.WriteVersionedJSON(filepath.Join(CacheDir, "caps-"+name+"-"+key+".json"), "rorch.caps", capsSchemaVersion, inst)
 		}
 	}
 	return inst, nil

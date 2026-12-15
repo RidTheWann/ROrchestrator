@@ -106,6 +106,12 @@ leaves the account choice to you.
   never resumed with another account.
 - `RO accounts remove <id>` keeps the profile directory unless you pass
   `--delete-profile`, which also deletes the sign-in stored in it.
+- To continue a conversation's work with another account (or provider), transfer
+  it explicitly: `RO sessions transfer <id> --to claude --account <other>`. This
+  creates a new session for that account and sends a compact context package to a
+  new native conversation. The original conversation, its native session ID and
+  its account's sign-in are never moved or shared. See
+  [context-transfer.md](context-transfer.md).
 
 ## Configuration
 

@@ -29,7 +29,7 @@ func (a *App) cmdContext(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	eng := orchestrator.New(ctx, root, cfg.Config, nil)
+	eng := a.newEngine(ctx, root, cfg.Config, nil)
 	switch sub {
 	case "inspect":
 		fs := a.newFlags("context inspect", "context inspect [--files]")

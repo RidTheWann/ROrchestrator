@@ -64,6 +64,9 @@ type App struct {
 	verbose bool
 	// account is the global --account selection (RO --account ID "task").
 	account string
+	// engines created by this invocation; their adapters are shut down
+	// when Run returns.
+	engines []*orchestrator.Engine
 	// agent is the global --agent selection (RO --agent claude|antigravity "task").
 	agent string
 }
@@ -85,7 +88,7 @@ func commands() []command {
 		{"quota", "Show plan quota and usage bars reported by the native CLIs", (*App).cmdQuota},
 		{"models", "Show models, thinking-effort support and the model router mode", (*App).cmdModels},
 		{"run", "Run a task with automatic routing", (*App).cmdRun},
-		{"compete", "Run Claude Code vs Antigravity in parallel worktrees and score both", (*App).cmdCompete},
+		{"compete", "Run Claude Code vs Antigravity in parallel isolated worktrees or folder copies and score both", (*App).cmdCompete},
 		{"plan", "Draft a read-only implementation plan (with optional --critique)", (*App).cmdPlan},
 		{"review", "Review current project changes (read-only)", (*App).cmdReview},
 		{"checkpoint", "Create, list, or restore named workspace checkpoints", (*App).cmdCheckpoint},
@@ -94,7 +97,8 @@ func commands() []command {
 		{"cache", "Inspect, prune or clear the local artifact cache", (*App).cmdCache},
 		{"context", "Inspect indexed context or explain file selection", (*App).cmdContext},
 		{"config", "Show or change configuration", (*App).cmdConfig},
-		{"session", "List, show or resume sessions", (*App).cmdSession},
+		{"session", "List, show, resume, transfer and manage sessions", (*App).cmdSession},
+		{"sessions", "Alias for session", (*App).cmdSession},
 		{"memory", "Manage project memory (decisions, notes)", (*App).cmdMemory},
 		{"update", "Check for or install ROrchestrator updates", (*App).cmdUpdate},
 		{"completion", "Generate shell completion script (bash|zsh|fish|powershell)", (*App).cmdCompletion},
@@ -118,6 +122,7 @@ func MainRO(args []string) int {
 
 // Run parses global flags and dispatches.
 func (a *App) Run(args []string) int {
+	defer a.closeEngines()
 	// Allow unambiguous global boolean flags (--json, --no-color, -q/--quiet)
 	// anywhere before "--" so commands like `RO doctor --json` work naturally.
 	args = a.hoistGlobalFlags(args)
@@ -513,15 +518,21 @@ Shows plan quota as reported by the native CLIs:
                https://claude.ai/settings/usage
 Values that were not reported are shown as N/A, never as zero.
 `,
-	"models": `Usage: RO models [--provider claude|antigravity] [--refresh|--cached] [--json]
+	"models": `Usage: RO models [--provider ID] [--refresh|--cached] [--capabilities] [--details MODEL] [--json]
 
 Shows what each provider CLI supports for model and thinking-effort selection:
   Antigravity  models listed by ` + "`agy models`" + ` for the signed-in account (cached,
                with the time of the last check; models that disappear are flagged)
   Claude Code  no model list command: --model takes an alias or full name and
-               Claude Code validates it
+               Claude Code validates it; models named in its help (unverified)
+               and models that completed local runs are shown
 Effort levels come from each CLI's documented --effort flag. ROrchestrator never
 invents models; an unrecognized model list output is reported, not guessed.
+
+  --capabilities   capability columns: reasoning, coding, tool calling, streaming,
+                   vision (+ supported, - unsupported, ? unknown)
+  --details MODEL  everything known about one model, and what is unknown
+Capabilities are only what the CLIs report; unknown stays unknown.
 
 Routing: RO run --model ID --effort LEVEL --routing manual|auto|model-auto|effort-auto
 `,
@@ -537,9 +548,20 @@ Exit code 3 when no enabled provider is signed in.
   rorch context explain "<task>"   Which files would be sent for a task, and why
 `,
 	"session": `Usage:
-  rorch session list                     List sessions (newest first)
-  rorch session show <id>                Show a session's turns and metadata
-  rorch session resume <id> "<task>"     Continue a session with a new task
+  RO sessions [list] [--all] [--provider ID]  List sessions (newest first; --all includes archived)
+  RO sessions current                         Show the latest session of this project
+  RO sessions show <id>                       Show a session's metadata, decisions and turns
+  RO sessions resume <id> ["task"]            Continue a session with a new task
+  RO sessions rename <id> <title>             Give a session a title
+  RO sessions note <id> "<decision>"          Record a decision or constraint on the session
+  RO sessions archive [--undo] <id>           Hide a session (kept; never resumed automatically)
+  RO sessions export <id> [--output FILE]     Write the session record as JSON (local only)
+  RO sessions delete <id> --yes               Delete a session record (explicit; irreversible)
+  RO sessions transfer <id> --to <provider> [--account ID] ["task"]
+                                              Continue the work on another provider (or account)
+                                              with a context package; native sessions never move
+  RO sessions recover                         Mark executions that never finished as interrupted
+"session" and "sessions" are the same command.
 `,
 	"config": `Usage:
   rorch config show                      Effective merged configuration
@@ -643,7 +665,24 @@ func (a *App) engine(ctx context.Context, root string, cfg *config.Loaded) *orch
 	if a.jsonOut {
 		rep = orchestrator.NopReporter{}
 	}
-	return orchestrator.New(ctx, root, cfg.Config, rep)
+	return a.newEngine(ctx, root, cfg.Config, rep)
+}
+
+// newEngine creates an engine whose adapters are shut down when Run
+// returns.
+func (a *App) newEngine(ctx context.Context, root string, cfg *config.Config, rep orchestrator.Reporter) *orchestrator.Engine {
+	e := orchestrator.New(ctx, root, cfg, rep)
+	a.engines = append(a.engines, e)
+	return e
+}
+
+func (a *App) closeEngines() {
+	for _, e := range a.engines {
+		if err := e.Close(); err != nil && a.errOut != nil {
+			a.errOut.Warn("adapter shutdown: " + err.Error())
+		}
+	}
+	a.engines = nil
 }
 
 func (a *App) printJSON(v any) error {

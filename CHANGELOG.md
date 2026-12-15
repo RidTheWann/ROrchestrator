@@ -48,6 +48,79 @@ All notable changes to ROrchestrator are listed here. Versions follow
 - **Session provider affinity:** resuming via `--session <id>` resolves session
   ownership before provider routing and locks to the owning provider even when
   task preferences favor another provider; conflicting `--agent` is rejected.
+- **Model capability intelligence (`internal/modelcap/`).** A central registry
+  of what each CLI reports about its models: tri-state capabilities
+  (`supported` / `unsupported` / `unknown`, never inferred from names), context
+  window and output limits only when reported, per-model effort levels,
+  availability (`listed`, `observed`, `documented`, `removed`) and the source of
+  every field. Discovery runs the adapter's official list command, is cached per
+  identity in `models.json` (schema v2, v1 migrated) for
+  `router.model_selection.discovery_ttl`, records added/removed models, and on
+  failure keeps the previous list marked stale with an error kind (`unsupported`,
+  `auth`, `format`, `canceled`, `execution`), so a failed discovery is never
+  mistaken for an unavailable model. Successful local runs are recorded as
+  observations. The registry never routes; the Model Router reads it.
+- **`RO models --capabilities | --details <model>`** and **`/models`
+  (`refresh`, `capabilities`, `<model>`)**. Unknown fields are listed explicitly.
+  Claude Code models quoted in `claude --help` are shown as documented
+  (unverified); models used in successful runs as observed. `--json` keeps the
+  v0.8 keys and adds `model_selection`, `capability_snapshot`, `observed_models`.
+- **Model Router evidence.** `[RO ROUTER]` shows `Evidence :` lines with the facts
+  behind the model and effort choice. Within a tier, a model that reports the
+  recommended effort level is preferred.
+- **Adapter architecture.** Adapters are registered in `internal/provider/builtin`
+  through `provider.Registry` (validated IDs, duplicate rejection). Optional
+  interfaces: `ModelLister`, `ModelSelectionDescriber`, `Initializer`, `Closer`
+  (plus the existing `EnvBinder` and `CapabilityAssessor`). Engines initialize
+  adapters on creation (a failed `Init` makes the adapter unusable) and shut them
+  down when a command or interactive session ends. `provider.RunLifecycle` is the
+  conformance check. `RO providers --adapters` lists each adapter's optional
+  interfaces. The orchestrator, model router, model listing and `RO models` no
+  longer contain provider-specific branches. No code is loaded at run time.
+- **Session intelligence (`internal/session/`, schema v4).**
+  - Checksummed records (corrupt or truncated files are reported, never rewritten),
+    per-session lock files for cross-process updates, atomic writes.
+  - Status `active`, `running`, `interrupted`, `native_missing`, `archived`.
+  - Execution tracking with crash recovery: a dead local process is detected
+    immediately, an execution on another machine after
+    `session.interrupted_after`. A session running in another live process cannot
+    be resumed.
+  - Detection of a lost native session: the next resume continues in a new native
+    session with a context package.
+  - Titles, decisions, pending work, verification results, routing history and
+    provider changes.
+  - Optional age-based retention (`session.retention_days`, off by default).
+    Archived and running sessions are never pruned.
+- **Cross-provider context transfer.** `RO sessions transfer <id> --to <provider>
+  [--account ID]` and `/session transfer <provider> [account]` create a linked
+  session for the target identity, which continues through a deterministic,
+  budgeted (`session.transfer_budget_tokens`, default 1200), deduplicated session
+  context package. Native session IDs, transcripts and credentials are never
+  transferred. Automatic failover records the provider change on the backup
+  session.
+- **`RO sessions`** (alias of `RO session`): `list [--all --provider --limit]`,
+  `current`, `show`, `resume`, `rename`, `note`, `archive [--undo]`,
+  `export [--output --force]` (local JSON), `delete [--yes]`, `transfer`,
+  `recover`. Interactive: `/session info|transfer|rename|note`.
+- **Checkpoints linked to sessions.** A checkpoint records the session it was
+  taken during (provider, account, model, effort, task, run, changed files,
+  verification). `checkpoint list` shows a SESSION column.
+- **Dual-Agent Arena without git worktrees.** `RO compete --isolation copy`
+  (or `--copy`, `/compete --copy`) runs each agent in a private copy of the
+  project folder, so the arena works in projects without git (local games,
+  prototypes) and with uncommitted changes. `arena.isolation = "auto"` (the
+  default) keeps git worktrees in a git repository with a commit and uses
+  copies otherwise.
+  - Copies live in the user state directory, outside the project. VCS,
+    dependency and cache folders and secret files are not copied; links
+    leaving the project are skipped; each copy is limited by
+    `arena.copy_max_mb`.
+  - Changes come from SHA-256 snapshots, and diffs from a built-in unified diff
+    (`internal/workspace`).
+  - Applying refuses files edited since the arena started and backs up the
+    files it replaces, so `/undo` works without git.
+- Docs: `docs/models.md`, `docs/adapters.md`, `docs/sessions.md`,
+  `docs/context-transfer.md`.
 
 ### Changed
 
@@ -59,6 +132,13 @@ All notable changes to ROrchestrator are listed here. Versions follow
   configured non-auto `general.routing_mode`, and `routing_mode = "manual"` is
   honored in the REPL without silently choosing a provider.
 - v0.8 configuration files continue to load unchanged without migration.
+- `modelroute.CapsFor` is replaced by `modelroute.CapsOf` / `CapsFromSelection`,
+  which read the adapter's `ModelSelectionDescriber`.
+- The capability cache is version 2 (adds models documented in `--help`); older
+  entries are detected again once.
+- Session files are written as schema v4. v2/v3 files are read and migrated when
+  next saved. Older ROrchestrator versions skip v4 files and do not delete them.
+- `session.max_sessions` pruning no longer removes archived or running sessions.
 
 ## [0.8.0] — Unreleased
 

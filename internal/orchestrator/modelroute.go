@@ -7,6 +7,7 @@ import (
 
 	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
+	"github.com/RidTheWann/ROrchestrator/internal/modelcap"
 	"github.com/RidTheWann/ROrchestrator/internal/modelroute"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/quota"
@@ -37,11 +38,16 @@ func (e *Engine) pinnedModel(providerName string, a *account.Account) string {
 	return e.Cfg.ProviderConfig(providerName).Model
 }
 
-// ModelCatalog returns the model list of an identity for providers whose
-// CLI can list models (Antigravity: `agy models`). With discover false only
-// the cache is read. It returns nil when the provider cannot list models.
+// ModelCatalog returns the model list of an identity for adapters whose CLI
+// can list the models of the signed-in account (provider.ModelLister). With
+// discover false only the cache is read. It returns nil when the adapter
+// cannot list models or discovery is disabled.
 func (e *Engine) ModelCatalog(ctx context.Context, providerName string, a *account.Account, caps provider.Capabilities, discover, force bool) (*modelroute.Catalog, error) {
-	if providerName != "antigravity" || !caps.ModelsCommand || !e.Cfg.ProviderConfig(providerName).ModelDiscovery || e.Models == nil {
+	p := e.Providers[providerName]
+	if p == nil || e.Models == nil || !e.Cfg.ProviderConfig(providerName).ModelDiscovery || !provider.SelectionOf(p, caps).ModelList {
+		return nil, nil
+	}
+	if _, ok := p.(provider.ModelLister); !ok {
 		return nil, nil
 	}
 	key := account.IdentityKey(providerName, accountID(a))
@@ -49,14 +55,34 @@ func (e *Engine) ModelCatalog(ctx context.Context, providerName string, a *accou
 	if !discover {
 		return e.Models.Cached(key, ttl), nil
 	}
-	var env []string
-	if a != nil && e.Accounts != nil {
-		var err error
-		if env, err = e.Accounts.EnvFor(a); err != nil {
-			return nil, err
-		}
+	// Discovery runs under the identity's own authentication context.
+	bound, err := e.providerFor(providerName, a)
+	if err != nil {
+		return nil, err
 	}
-	return e.Models.DiscoverAntigravity(ctx, key, e.Cfg.ProviderConfig(providerName).Path, env, ttl, force, e.Cfg.Router.Models[providerName])
+	l, ok := bound.(provider.ModelLister)
+	if !ok {
+		return nil, nil
+	}
+	return e.Models.Discover(ctx, key, l.ListModels, modelcap.DiscoverOptions{
+		Provider: providerName, Source: l.ModelListSource(), TTL: ttl, Force: force,
+		CLI: modelcap.CLIFacts{StreamJSON: caps.StreamJSON},
+	}, e.Cfg.Router.Models[providerName])
+}
+
+// Capabilities returns the model capability registry (nil when model
+// caching is unavailable).
+func (e *Engine) Capabilities() *modelcap.Registry {
+	if e.Models == nil {
+		return nil
+	}
+	return e.Models.Registry()
+}
+
+// ModelSelection returns how the installed CLI of providerName accepts
+// model and effort choices, as its adapter declares it.
+func (e *Engine) ModelSelection(providerName string, caps provider.Capabilities) provider.ModelSelection {
+	return provider.SelectionOf(e.Providers[providerName], caps)
 }
 
 // quotaLevelFunc returns the reported quota level of the pool that contains
@@ -112,7 +138,7 @@ func (e *Engine) routeModel(ctx context.Context, opts RunOptions, decision route
 	in := modelroute.Input{
 		Provider: providerName, Mode: mode, Class: class, Override: opts.ModelOverrides[providerName],
 		Pinned: e.pinnedModel(providerName, a), EffortOverride: opts.EffortOverride,
-		DefaultEffort: e.Cfg.Router.ThinkingEffort.Default, Resumed: resumed, Caps: modelroute.CapsFor(providerName, caps),
+		DefaultEffort: e.Cfg.Router.ThinkingEffort.Default, Resumed: resumed, Caps: modelroute.CapsOf(e.Providers[providerName], caps),
 		TierPins: e.Cfg.Router.Models[providerName], QuotaLevel: e.quotaLevelFunc(providerName, a),
 		ModelAuto: modelAuto, EffortAuto: e.Cfg.Router.EffortAuto(mode), ModelEnabled: e.Cfg.Router.ModelSelection.Enabled,
 	}

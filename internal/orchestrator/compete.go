@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/contextpack"
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
@@ -20,18 +21,22 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/security"
 	"github.com/RidTheWann/ROrchestrator/internal/session"
 	"github.com/RidTheWann/ROrchestrator/internal/store"
+	"github.com/RidTheWann/ROrchestrator/internal/workspace"
 )
 
 // CompeteOptions configure a parallel multi-provider Arena run where multiple
-// providers solve the same task concurrently in isolated git worktrees and are
-// scored objectively by the repository's own verification suite.
+// providers solve the same task concurrently in isolated directories (git
+// worktrees, or copies of the project when there is no git repository) and
+// are scored objectively by the project's own verification suite.
 type CompeteOptions struct {
 	Task           string
 	Providers      []string // optional subset; defaults to all usable providers
 	NoVerify       bool
-	KeepWorktrees  bool   // retain worktrees after returning so callers can inspect or apply
+	KeepWorktrees  bool   // retain worktrees/sandboxes after returning so callers can inspect or apply
 	Apply          string // "" | "best" | "claude" | "antigravity"
 	ModelOverrides map[string]string
+	// Isolation is auto | worktree | copy ("" = arena.isolation).
+	Isolation string
 }
 
 // CompeteCandidate holds one competitor's isolated execution and verification results.
@@ -62,10 +67,20 @@ type CompeteReport struct {
 	WinnerReason string             `json:"winner_reason,omitempty"`
 	Applied      string             `json:"applied,omitempty"`
 	Duration     time.Duration      `json:"duration"`
+	// Isolation is how competitors were isolated: worktree or copy.
+	Isolation string `json:"isolation,omitempty"`
+	// CopySkipped lists symbolic links not copied into the sandboxes
+	// because they point outside the project (copy isolation).
+	CopySkipped []string `json:"copy_skipped,omitempty"`
+	// Backup holds the project files replaced by an apply (copy isolation).
+	Backup *ArenaBackup `json:"backup,omitempty"`
 
 	// base is the project's state when the arena started; applying checks
-	// it so a late apply cannot overwrite work done since.
-	base *gitx.Snapshot
+	// it so a late apply cannot overwrite work done since. dirBase is the
+	// same for copy isolation.
+	base        *gitx.Snapshot
+	dirBase     workspace.Tree
+	sandboxRoot string
 }
 
 // ErrArenaStale is returned when files a candidate would change were edited
@@ -81,6 +96,9 @@ func AutoApplicable(c CompeteCandidate) bool {
 // ArenaConflicts lists the files cand would change that were edited in the
 // project after the arena started (or since it was last checked).
 func (e *Engine) ArenaConflicts(ctx context.Context, rep *CompeteReport, cand CompeteCandidate) ([]string, error) {
+	if rep != nil && rep.dirBase != nil {
+		return copyConflicts(e.Root, rep.dirBase, cand)
+	}
 	if rep == nil || rep.base == nil || e.Git == nil {
 		return nil, nil
 	}
@@ -111,6 +129,13 @@ func (e *Engine) ApplyArenaCandidate(ctx context.Context, rep *CompeteReport, ca
 	if len(conflicts) > 0 {
 		return fmt.Errorf("%w: %s edited since; run the arena again", ErrArenaStale, strings.Join(conflicts, ", "))
 	}
+	if rep != nil && rep.Isolation == config.ArenaCopy && rep.sandboxRoot != "" && len(cand.ChangedFiles) > 0 {
+		bk, err := backupBeforeApply(e.Root, rep.sandboxRoot, rep.ArenaID, cand)
+		if err != nil {
+			return fmt.Errorf("back up project files before applying: %w", err)
+		}
+		rep.Backup = bk
+	}
 	return e.ApplyCompeteCandidate(ctx, cand)
 }
 
@@ -126,24 +151,31 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 	if strings.TrimSpace(opts.Task) == "" {
 		return rep, errors.New("task description is empty")
 	}
-	if e.Git == nil {
-		return rep, errors.New("compete mode requires a git repository")
-	}
-	if e.Git.Head(ctx) == "" {
-		return rep, errors.New("compete mode requires at least one commit")
-	}
-	st, err := e.Git.Status(ctx)
+	iso, err := e.arenaIsolation(ctx, opts.Isolation)
 	if err != nil {
 		return rep, err
 	}
-	for _, c := range st {
-		if strings.HasPrefix(c.Path, ".rorch/") || security.IsSecretPath(c.Path) {
-			continue
+	rep.Isolation = iso
+	if iso == config.ArenaWorktree {
+		if e.Git == nil {
+			return rep, errors.New("worktree isolation requires a git repository (use --isolation copy to run the arena on a copy of the project)")
 		}
-		return rep, errors.New("compete mode requires a clean working tree (commit or stash changes first) so both agents start from identical code")
-	}
-	if rep.base, err = e.Git.TakeSnapshot(ctx); err != nil {
-		return rep, err
+		if e.Git.Head(ctx) == "" {
+			return rep, errors.New("worktree isolation requires at least one commit (use --isolation copy to run the arena on a copy of the project)")
+		}
+		st, err := e.Git.Status(ctx)
+		if err != nil {
+			return rep, err
+		}
+		for _, c := range st {
+			if strings.HasPrefix(c.Path, ".rorch/") || security.IsSecretPath(c.Path) {
+				continue
+			}
+			return rep, errors.New("compete mode requires a clean working tree (commit or stash changes first) so both agents start from identical code; or use --isolation copy to run the arena on a copy of the current files")
+		}
+		if rep.base, err = e.Git.TakeSnapshot(ctx); err != nil {
+			return rep, err
+		}
 	}
 
 	e.Out.Stage("Arena", "detecting providers and building shared context")
@@ -192,47 +224,52 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 		}
 	}
 
-	// Create isolated worktrees serially to avoid .git/worktrees lock contention.
-	type slot struct {
-		provider string
-		workDir  string
-		branch   string
-		git      *gitx.Git
-	}
-	slots := make([]slot, 0, len(targets))
-	cleanupSlots := func() {
-		for _, s := range slots {
-			_ = e.Git.ForceRemoveWorktree(context.Background(), s.workDir)
-			_ = e.Git.DeleteBranch(context.Background(), s.branch)
-		}
-	}
-	for _, prov := range targets {
-		dir := filepath.Join(store.Dir(e.Root), "worktrees", rep.ArenaID+"-"+prov)
-		branch := "rorch/" + rep.ArenaID + "-" + prov
-		if err := e.Git.AddWorktree(ctx, dir, branch); err != nil {
-			cleanupSlots()
-			return rep, fmt.Errorf("create arena worktree for %s: %w", prov, err)
-		}
-		g, err := gitx.Open(ctx, dir)
-		if err != nil {
-			_ = e.Git.ForceRemoveWorktree(context.Background(), dir)
-			_ = e.Git.DeleteBranch(context.Background(), branch)
-			cleanupSlots()
+	var slots []arenaSlot
+	if iso == config.ArenaCopy {
+		e.Out.Stage("Arena", "copying the project into a private sandbox per agent (no git needed)")
+		if slots, err = e.copySlots(ctx, rep, targets); err != nil {
 			return rep, err
 		}
-		slots = append(slots, slot{provider: prov, workDir: dir, branch: branch, git: g})
+		if len(rep.CopySkipped) > 0 {
+			e.Out.Warn(fmt.Sprintf("arena: %d symbolic link(s) point outside the project and were not copied: %s",
+				len(rep.CopySkipped), strings.Join(firstN(rep.CopySkipped, 5), ", ")))
+		}
+		e.Out.Stage("Compete", fmt.Sprintf("running %s in parallel isolated copies", strings.Join(targets, " vs ")))
+	} else {
+		// Create isolated worktrees serially to avoid .git/worktrees lock contention.
+		cleanupSlots := func() {
+			for _, s := range slots {
+				_ = e.Git.ForceRemoveWorktree(context.Background(), s.workDir)
+				_ = e.Git.DeleteBranch(context.Background(), s.branch)
+			}
+		}
+		for _, prov := range targets {
+			dir := filepath.Join(store.Dir(e.Root), "worktrees", rep.ArenaID+"-"+prov)
+			branch := "rorch/" + rep.ArenaID + "-" + prov
+			if err := e.Git.AddWorktree(ctx, dir, branch); err != nil {
+				cleanupSlots()
+				return rep, fmt.Errorf("create arena worktree for %s: %w", prov, err)
+			}
+			g, err := gitx.Open(ctx, dir)
+			if err != nil {
+				_ = e.Git.ForceRemoveWorktree(context.Background(), dir)
+				_ = e.Git.DeleteBranch(context.Background(), branch)
+				cleanupSlots()
+				return rep, err
+			}
+			slots = append(slots, arenaSlot{provider: prov, workDir: dir, branch: branch, git: g})
+		}
+		e.Out.Stage("Compete", fmt.Sprintf("running %s in parallel isolated worktrees", strings.Join(targets, " vs ")))
 	}
-
-	e.Out.Stage("Compete", fmt.Sprintf("running %s in parallel isolated worktrees", strings.Join(targets, " vs ")))
 
 	results := make([]CompeteCandidate, len(slots))
 	var outMu sync.Mutex
 	var wg sync.WaitGroup
 	for i, s := range slots {
 		wg.Add(1)
-		go func(i int, s slot) {
+		go func(i int, s arenaSlot) {
 			defer wg.Done()
-			results[i] = e.runCompetitor(ctx, rep.ArenaID, s.provider, s.workDir, s.branch, s.git, opts, sel, summary, conventions, dynMemory, verifyNames, &outMu)
+			results[i] = e.runCompetitor(ctx, rep.ArenaID, s, opts, sel, summary, conventions, dynMemory, verifyNames, &outMu)
 		}(i, s)
 	}
 	wg.Wait()
@@ -286,8 +323,8 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 
 func (e *Engine) runCompetitor(
 	ctx context.Context,
-	arenaID, prov, workDir, branch string,
-	g *gitx.Git,
+	arenaID string,
+	slot arenaSlot,
 	opts CompeteOptions,
 	sel retrieval.Selection,
 	summary string,
@@ -296,6 +333,7 @@ func (e *Engine) runCompetitor(
 	outMu *sync.Mutex,
 ) CompeteCandidate {
 	t0 := time.Now()
+	prov, workDir, branch, g := slot.provider, slot.workDir, slot.branch, slot.git
 	cand := CompeteCandidate{
 		Provider: prov,
 		WorkDir:  workDir,
@@ -322,7 +360,10 @@ func (e *Engine) runCompetitor(
 		LogDir:  e.RunLogDir(arenaID + "-" + prov),
 	}
 
-	snap, _ := g.TakeSnapshot(ctx)
+	var snap *gitx.Snapshot
+	if g != nil {
+		snap, _ = g.TakeSnapshot(ctx)
+	}
 	pack := contextpack.Build(contextpack.Input{
 		Task:           opts.Task,
 		Role:           contextpack.RoleImplement,
@@ -367,24 +408,32 @@ func (e *Engine) runCompetitor(
 		return cand
 	}
 
-	if snap != nil {
-		changed, _ := g.ChangedSince(ctx, snap)
-		cand.ChangedFiles = changed
-		for _, c := range changed {
-			if security.SensitiveChangePath(c) {
-				cand.SensitiveChanges = append(cand.SensitiveChanges, c)
-			}
+	var diff string
+	switch {
+	case g != nil && snap != nil:
+		cand.ChangedFiles, _ = g.ChangedSince(ctx, snap)
+	case g == nil && slot.tree != nil:
+		changed, d, cerr := e.copyChanges(slot)
+		if cerr != nil {
+			cand.Error = "could not compare the sandbox: " + cerr.Error()
+		}
+		cand.ChangedFiles, diff = changed, d
+	}
+	for _, c := range cand.ChangedFiles {
+		if security.SensitiveChangePath(c) {
+			cand.SensitiveChanges = append(cand.SensitiveChanges, c)
 		}
 	}
 
 	if len(cand.ChangedFiles) == 0 {
 		cand.Status = StatusNoChanges
 	} else {
-		if diff, derr := g.Diff(ctx, "", cand.ChangedFiles); derr == nil {
-			cand.Diff = diff
-			if strings.TrimSpace(diff) != "" {
-				cand.DiffLines = len(strings.Split(strings.TrimRight(diff, "\n"), "\n"))
-			}
+		if g != nil {
+			diff, _ = g.Diff(ctx, "", cand.ChangedFiles)
+		}
+		cand.Diff = diff
+		if strings.TrimSpace(diff) != "" {
+			cand.DiffLines = len(strings.Split(strings.TrimRight(diff, "\n"), "\n"))
 		}
 		if !e.Cfg.Quality.Enabled || opts.NoVerify {
 			cand.Status = StatusUnverified
@@ -505,7 +554,7 @@ func (e *Engine) applyArenaChoice(ctx context.Context, rep *CompeteReport, choic
 // and path traversal).
 func (e *Engine) ApplyCompeteCandidate(ctx context.Context, cand CompeteCandidate) error {
 	if cand.WorkDir == "" {
-		return errors.New("candidate worktree is no longer available")
+		return errors.New("candidate worktree or sandbox is no longer available")
 	}
 	if len(cand.ChangedFiles) == 0 {
 		return fmt.Errorf("%s made no file changes to apply", cand.Provider)
@@ -576,10 +625,22 @@ func (e *Engine) ApplyCompeteCandidate(ctx context.Context, cand CompeteCandidat
 	return nil
 }
 
-// CleanupCompete removes all ephemeral worktrees and rorch/* branches created
-// for an Arena run.
+// CleanupCompete removes all ephemeral worktrees, sandboxes and rorch/*
+// branches created for an Arena run. Backups of applied files are kept.
 func (e *Engine) CleanupCompete(ctx context.Context, rep *CompeteReport) {
-	if e.Git == nil || rep == nil {
+	if rep == nil {
+		return
+	}
+	if rep.Isolation == config.ArenaCopy {
+		for i := range rep.Candidates {
+			if rep.Candidates[i].WorkDir != "" {
+				_ = removeSandbox(rep.sandboxRoot, rep.Candidates[i].WorkDir)
+				rep.Candidates[i].WorkDir = ""
+			}
+		}
+		return
+	}
+	if e.Git == nil {
 		return
 	}
 	for i := range rep.Candidates {

@@ -141,6 +141,11 @@ func New(ctx context.Context, opts Options) *REPL {
 func (r *REPL) Run(ctx context.Context) error {
 	restoreVT := r.editor.EnableVT()
 	defer restoreVT()
+	if r.opts.Engine == nil {
+		// The engine was created for this session: shut its adapters down
+		// on exit (after the arena cleanup below).
+		defer func() { _ = r.engine.Close() }()
+	}
 	defer func() {
 		if r.lastArena != nil {
 			r.engine.CleanupCompete(context.Background(), r.lastArena)

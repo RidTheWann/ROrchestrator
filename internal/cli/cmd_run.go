@@ -10,8 +10,6 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
-	"github.com/RidTheWann/ROrchestrator/internal/provider"
-	"github.com/RidTheWann/ROrchestrator/internal/session"
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
 )
 
@@ -334,86 +332,6 @@ func (a *App) cmdReview(ctx context.Context, args []string) error {
 	}
 	a.printUsageBlock(rep)
 	return nil
-}
-
-func (a *App) cmdSession(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		args = []string{"list"}
-	}
-	sub, rest := args[0], args[1:]
-	root, cfg, err := a.load(ctx)
-	if err != nil {
-		return err
-	}
-	st := session.Open(root)
-	switch sub {
-	case "list":
-		fs := a.newFlags("session list", "session list")
-		if _, err := parse(fs, rest); err != nil {
-			return err
-		}
-		all, err := st.List()
-		if err != nil {
-			return err
-		}
-		if a.jsonOut {
-			return a.printJSON(all)
-		}
-		if len(all) == 0 {
-			a.out.Println("No sessions yet.")
-			return nil
-		}
-		rows := [][]string{{a.out.Bold("ID"), a.out.Bold("PROVIDER"), a.out.Bold("TURNS"), a.out.Bold("UPDATED"), a.out.Bold("TASK")}}
-		for _, s := range all {
-			task := ""
-			if len(s.Turns) > 0 {
-				task = provider.Truncate(s.Turns[0].Task, 60)
-			}
-			rows = append(rows, []string{s.ID, s.Provider, fmt.Sprint(len(s.Turns)), s.UpdatedAt.Local().Format("2006-01-02 15:04"), task})
-		}
-		a.out.Rows(rows)
-		return nil
-	case "show":
-		if len(rest) != 1 {
-			return usagef("usage: rorch session show <id>")
-		}
-		s, err := st.Get(rest[0])
-		if err != nil {
-			return err
-		}
-		if a.jsonOut {
-			return a.printJSON(s)
-		}
-		a.out.Rows([][]string{{"ID", s.ID}, {"Provider", s.Provider}, {"Provider session", s.ProviderSessionID},
-			{"Branch", s.Branch}, {"Work dir", s.WorkDir}, {"Created", s.CreatedAt.Local().Format(time.RFC1123)},
-			{"Context chunks sent", fmt.Sprint(len(s.SentChunks))}, {"Files touched", strings.Join(limit(s.State.FilesTouched, 10), ", ")}})
-		for _, t := range s.Turns {
-			a.out.Println(fmt.Sprintf("  %s  %-9s %-7s %s", t.At.Local().Format("01-02 15:04"), t.Role, orchestrator.StatusLabel(t.Status), provider.Truncate(t.Task, 70)))
-		}
-		return nil
-	case "resume":
-		fs := a.newFlags("session resume", `session resume <id> ["follow-up task"]`)
-		noVerify := fs.Bool("no-verify", false, "skip verification")
-		yes := fs.Bool("yes", false, "confirm dangerous settings")
-		pos, err := parse(fs, rest)
-		if err != nil {
-			return err
-		}
-		if len(pos) < 1 {
-			return usagef("usage: rorch session resume <id> [\"follow-up task\"]")
-		}
-		s, err := st.Get(pos[0])
-		if err != nil {
-			return err
-		}
-		task := strings.TrimSpace(strings.Join(pos[1:], " "))
-		if task == "" {
-			task = "Continue the previous task: " + s.State.Task
-		}
-		opts := orchestrator.RunOptions{Task: task, Agent: s.Provider, SessionID: s.ID, NoVerify: *noVerify, ConfirmFull: *yes}
-		return a.execRun(ctx, root, cfg, opts, false)
-	}
-	return usagef("unknown session subcommand %q (list | show | resume)", sub)
 }
 
 func indent(s, prefix string) string {

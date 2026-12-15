@@ -1,10 +1,13 @@
 package fsutil
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestAtomicWriteAndVersionedJSON(t *testing.T) {
@@ -61,4 +64,58 @@ func TestWithinRoot(t *testing.T) {
 	if _, err := SafeJoin(root, "ok/file.go"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestChecksummedJSONDetectsCorruption(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "doc.json")
+	if err := WriteVersionedJSONSum(p, "s", 1, map[string]string{"a": "b"}); err != nil {
+		t.Fatal(err)
+	}
+	var v map[string]string
+	if _, err := ReadVersionedJSON(p, "s", 1, &v); err != nil || v["a"] != "b" {
+		t.Fatalf("read: %v %v", v, err)
+	}
+	b, _ := os.ReadFile(p)
+	if err := os.WriteFile(p, []byte(strings.Replace(string(b), `"b"`, `"c"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadVersionedJSON(p, "s", 1, &v); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("tampered document accepted: %v", err)
+	}
+	// Documents without a checksum (older writers) are still accepted.
+	if err := WriteVersionedJSON(p, "s", 1, map[string]string{"a": "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadVersionedJSON(p, "s", 1, &v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLock(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.lock")
+	ctx := context.Background()
+	unlock, err := Lock(ctx, p, time.Second, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(ctx, p, 30*time.Millisecond, time.Minute); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second lock acquired: %v", err)
+	}
+	unlock()
+	unlock2, err := Lock(ctx, p, time.Second, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock2()
+	// A stale lock left by a crashed process is taken over.
+	if err := os.WriteFile(p, []byte("1 old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(p, old, old)
+	unlock3, err := Lock(ctx, p, 30*time.Millisecond, time.Minute)
+	if err != nil {
+		t.Fatalf("stale lock not taken over: %v", err)
+	}
+	unlock3()
 }

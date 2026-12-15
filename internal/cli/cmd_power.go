@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/checkpoint"
+	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
 	"github.com/RidTheWann/ROrchestrator/internal/rules"
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
@@ -16,7 +17,9 @@ import (
 func (a *App) cmdCompete(ctx context.Context, args []string) error {
 	fs := a.newFlags("compete", `compete [options] "<task>"`)
 	applyChoice := fs.String("apply", "", "Automatically apply winning or named candidate: best|claude|antigravity")
-	noVerify := fs.Bool("no-verify", false, "Skip project verification checks inside arena worktrees")
+	noVerify := fs.Bool("no-verify", false, "Skip project verification checks inside arena worktrees or sandboxes")
+	isolation := fs.String("isolation", "", "How each agent is isolated: auto (worktree in a git repository, otherwise a copy) | worktree | copy (default: arena.isolation)")
+	copyMode := fs.Bool("copy", false, "Run the arena on copies of the project folder instead of git worktrees (no git needed; same as --isolation copy)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -28,6 +31,17 @@ func (a *App) cmdCompete(ctx context.Context, args []string) error {
 	if *applyChoice != "" && *applyChoice != "best" && *applyChoice != "claude" && *applyChoice != "antigravity" {
 		return usagef("invalid --apply %q (use best, claude, or antigravity)", *applyChoice)
 	}
+	if *copyMode {
+		if *isolation != "" && *isolation != config.ArenaCopy {
+			return usagef("--copy cannot be combined with --isolation %s", *isolation)
+		}
+		*isolation = config.ArenaCopy
+	}
+	switch *isolation {
+	case "", config.ArenaAuto, config.ArenaWorktree, config.ArenaCopy:
+	default:
+		return usagef("invalid --isolation %q (use auto, worktree, or copy)", *isolation)
+	}
 
 	root, cfg, err := a.load(ctx)
 	if err != nil {
@@ -35,9 +49,10 @@ func (a *App) cmdCompete(ctx context.Context, args []string) error {
 	}
 	eng := a.engine(ctx, root, cfg)
 	rep, err := eng.Compete(ctx, orchestrator.CompeteOptions{
-		Task:     task,
-		NoVerify: *noVerify,
-		Apply:    *applyChoice,
+		Task:      task,
+		NoVerify:  *noVerify,
+		Apply:     *applyChoice,
+		Isolation: *isolation,
 	})
 	if a.jsonOut {
 		_ = a.printJSON(rep)
@@ -56,6 +71,9 @@ func (a *App) cmdCompete(ctx context.Context, args []string) error {
 
 func (a *App) printCompeteReport(rep *orchestrator.CompeteReport) {
 	a.out.Section(fmt.Sprintf("Dual-Agent Arena Scorecard (%s)", rep.Duration.Round(100*time.Millisecond)))
+	if rep.Isolation != "" {
+		a.out.Println(a.out.Dim("Isolation: " + orchestrator.IsolationLabel(rep.Isolation)))
+	}
 	rows := [][]string{{"PROVIDER", "STATUS", "SCORE", "CHECKS", "FILES", "DIFF", "DURATION"}}
 	for _, c := range rep.Candidates {
 		checks := "—"
@@ -85,6 +103,9 @@ func (a *App) printCompeteReport(rep *orchestrator.CompeteReport) {
 	}
 	if rep.Applied != "" {
 		a.out.Println(a.out.Green(fmt.Sprintf("Applied %s solution into your working tree.", rep.Applied)))
+		if rep.Backup != nil {
+			a.out.Println(a.out.Dim("  Originals of the replaced files were saved in " + rep.Backup.Dir))
+		}
 	} else if rep.Winner != "" {
 		a.out.Println(a.out.Dim("Tip: re-run with `--apply best` (or use `/compete` + `/apply` inside `RO`) to apply a winner directly."))
 	}
@@ -188,7 +209,7 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 	switch sub {
 	case "create", "save":
 		name := strings.TrimSpace(strings.Join(rest, " "))
-		cp, err := st.Create(ctx, eng.Git, name)
+		cp, err := eng.CreateCheckpoint(ctx, name, nil)
 		if err != nil {
 			return err
 		}
@@ -200,6 +221,9 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 			label += " (" + cp.Name + ")"
 		}
 		a.out.Println(a.out.Green("Saved checkpoint ") + label + fmt.Sprintf(" — %d dirty/untracked file(s) captured.", len(cp.Files)))
+		if cp.Session != nil {
+			a.out.Println("  " + a.out.Dim("Linked to "+cp.Session.Describe()))
+		}
 		if len(cp.Skipped) > 0 {
 			a.out.Println("  Not captured (too large, symlink or unreadable; restore leaves them as they are): " + strings.Join(cp.Skipped, ", "))
 		}
@@ -218,7 +242,7 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 			return nil
 		}
 		a.out.Section("Workspace Checkpoints")
-		rows := [][]string{{"ID", "NAME", "FILES", "BRANCH", "CREATED"}}
+		rows := [][]string{{"ID", "NAME", "FILES", "BRANCH", "CREATED", "SESSION"}}
 		for _, cp := range list {
 			name := cp.Name
 			if name == "" {
@@ -230,6 +254,7 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 				fmt.Sprintf("%d", len(cp.Files)),
 				cp.Branch,
 				cp.CreatedAt.Local().Format("2006-01-02 15:04"),
+				checkpointSession(cp.Session),
 			})
 		}
 		a.out.Rows(rows)
@@ -251,6 +276,12 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 			return a.printJSON(map[string]any{"checkpoint": cp.ID, "restored": res.Restored, "removed": res.Removed, "kept": res.Kept})
 		}
 		a.out.Println(a.out.Green(fmt.Sprintf("Restored checkpoint %s", cp.ID)))
+		if cp.Session != nil {
+			a.out.Println("  Taken during " + cp.Session.Describe())
+			if cp.Session.Task != "" {
+				a.out.Println("  Task: " + cp.Session.Task)
+			}
+		}
 		if len(res.Restored) > 0 {
 			a.out.Println("  Restored: " + strings.Join(res.Restored, ", "))
 		}
@@ -265,4 +296,16 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 	default:
 		return usagef("unknown checkpoint subcommand %q (use create, list, or restore)", sub)
 	}
+}
+
+// checkpointSession is the SESSION column of checkpoint lists.
+func checkpointSession(r *checkpoint.SessionRef) string {
+	if r == nil {
+		return "—"
+	}
+	out := r.SessionID + " (" + r.Provider + ")"
+	if r.Interrupted {
+		out += " interrupted"
+	}
+	return out
 }

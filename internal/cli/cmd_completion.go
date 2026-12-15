@@ -38,7 +38,7 @@ _rorch_complete() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
     cword=$COMP_CWORD
 
-    local cmds="interactive init doctor auth providers accounts quota models run compete plan review checkpoint rules stats cache context config session memory update completion version help"
+    local cmds="interactive init doctor auth providers accounts quota models run compete plan review checkpoint rules stats cache context config session sessions memory update completion version help"
     if [[ $cword -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$cmds --help --version --json --no-color --quiet --verbose --project --account" -- "$cur") )
         return 0
@@ -48,14 +48,14 @@ _rorch_complete() {
         auth)       COMPREPLY=( $(compgen -W "status" -- "$cur") ) ;;
         accounts)   if [[ $cword -eq 2 ]]; then COMPREPLY=( $(compgen -W "list add login status use default enable disable rename plan model remove doctor" -- "$cur") ); elif [[ "${COMP_WORDS[2]}" == "add" && $cword -eq 3 ]]; then COMPREPLY=( $(compgen -W "claude antigravity" -- "$cur") ); else COMPREPLY=( $(compgen -W "--json --yes --plan --name --model --native --no-login --delete-profile" -- "$cur") ); fi ;;
         quota)      COMPREPLY=( $(compgen -W "--all --provider --refresh --cached --json" -- "$cur") ) ;;
-        models)     COMPREPLY=( $(compgen -W "--provider --refresh --cached --json" -- "$cur") ) ;;
+        models)     COMPREPLY=( $(compgen -W "--provider --refresh --cached --capabilities --details --json" -- "$cur") ) ;;
         cache)      COMPREPLY=( $(compgen -W "stats inspect prune clear" -- "$cur") ) ;;
         checkpoint) COMPREPLY=( $(compgen -W "create list restore" -- "$cur") ) ;;
-        compete)    COMPREPLY=( $(compgen -W "--apply --no-verify --json" -- "$cur") ) ;;
+        compete)    COMPREPLY=( $(compgen -W "--apply --no-verify --isolation --copy --json" -- "$cur") ) ;;
         plan)       COMPREPLY=( $(compgen -W "--agent --critique --json" -- "$cur") ) ;;
         context)    COMPREPLY=( $(compgen -W "inspect explain" -- "$cur") ) ;;
         config)     COMPREPLY=( $(compgen -W "show path get set trust" -- "$cur") ) ;;
-        session)    COMPREPLY=( $(compgen -W "list show resume" -- "$cur") ) ;;
+        session|sessions) COMPREPLY=( $(compgen -W "list current show resume rename note archive export delete transfer recover" -- "$cur") ) ;;
         memory)     COMPREPLY=( $(compgen -W "list add remove" -- "$cur") ) ;;
         completion) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "$cur") ) ;;
         stats)      COMPREPLY=( $(compgen -W "--cache --savings --accounts --account --provider --quota --since --json" -- "$cur") ) ;;
@@ -88,7 +88,8 @@ _rorch() {
     'cache:Inspect, prune or clear the local artifact cache'
     'context:Inspect indexed context or explain file selection'
     'config:Show or change configuration'
-    'session:List, show or resume sessions'
+    'session:List, show, resume, transfer and manage sessions'
+    'sessions:Alias for session'
     'memory:Manage project memory (decisions, notes)'
     'update:Check for or install ROrchestrator updates'
     'completion:Generate shell completion scripts'
@@ -104,12 +105,12 @@ _rorch() {
   case "$words[2]" in
     auth)       _values 'subcommand' status ;;
     accounts)   if (( CURRENT == 3 )); then _values 'subcommand' list add login status use default enable disable rename plan model remove doctor; elif [[ "$words[3]" == add ]] && (( CURRENT == 4 )); then _values 'provider' claude antigravity; fi ;;
-    models)     _arguments '--provider[Provider]:provider:(claude antigravity)' '--refresh[Discover now]' '--cached[Cached list only]' '--json[JSON output]' ;;
+    models)     _arguments '--provider[Provider]:provider:(claude antigravity)' '--refresh[Discover now]' '--cached[Cached list only]' '--capabilities[Capability states]' '--details[One model]:model:' '--json[JSON output]' ;;
     quota)      _arguments '--all[Include disabled accounts]' '--provider[Provider]:provider:(claude antigravity)' '--refresh[Query CLIs now]' '--cached[Cached values only]' '--json[JSON output]' ;;
     cache)      _values 'subcommand' stats inspect prune clear ;;
     context)    _values 'subcommand' inspect explain ;;
     config)     _values 'subcommand' show path get set trust ;;
-    session)    _values 'subcommand' list show resume ;;
+    session|sessions) _values 'subcommand' list current show resume rename note archive export delete transfer recover ;;
     memory)     _values 'subcommand' list add remove ;;
     completion) _values 'shell' bash zsh fish powershell ;;
     stats)      _arguments '--cache[Show cache intelligence]' '--savings[Show usage breakdown]' '--accounts[Per-account usage]' '--account[One account]:id:' '--provider[One provider]:provider:(claude antigravity)' '--quota[Show cached quota]' '--since[Time window]:duration:' '--json[JSON output]' ;;
@@ -125,7 +126,7 @@ compdef _rorch RO rorch
 const fishCompletionScript = `# ROrchestrator fish completion for RO and rorch
 # Add to ~/.config/fish/completions/RO.fish: RO completion fish > ~/.config/fish/completions/RO.fish
 
-set -l _rorch_cmds interactive init doctor auth providers accounts quota models run review stats cache context config session memory update completion version help
+set -l _rorch_cmds interactive init doctor auth providers accounts quota models run review stats cache context config session sessions memory update completion version help
 
 for bin in RO rorch
     complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a interactive -d "Launch interactive terminal mode"
@@ -155,7 +156,7 @@ for bin in RO rorch
     complete -c $bin -n "__fish_seen_subcommand_from cache" -a "stats inspect prune clear"
     complete -c $bin -n "__fish_seen_subcommand_from context" -a "inspect explain"
     complete -c $bin -n "__fish_seen_subcommand_from config" -a "show path get set trust"
-    complete -c $bin -n "__fish_seen_subcommand_from session" -a "list show resume"
+    complete -c $bin -n "__fish_seen_subcommand_from session sessions" -a "list current show resume rename note archive export delete transfer recover"
     complete -c $bin -n "__fish_seen_subcommand_from memory" -a "list add remove"
     complete -c $bin -n "__fish_seen_subcommand_from completion" -a "bash zsh fish powershell"
     complete -c $bin -n "__fish_seen_subcommand_from stats" -l cache -l savings -l accounts -l account -l provider -l quota -l since -l json
@@ -171,7 +172,7 @@ $scriptBlock = {
     $tokens = $commandAst.CommandElements
     $cmds = @(
         'interactive', 'init', 'doctor', 'auth', 'providers', 'accounts', 'quota', 'run', 'review',
-        'stats', 'cache', 'context', 'config', 'session', 'memory',
+        'stats', 'cache', 'context', 'config', 'session', 'sessions', 'memory',
         'update', 'completion', 'version', 'help'
     )
     if ($tokens.Count -le 2 -and ($tokens.Count -eq 1 -or $wordToComplete -ne '')) {

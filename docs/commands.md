@@ -34,12 +34,80 @@ See [quota.md](quota.md).
 
 ## Models — `RO models`
 
-`RO models [--provider claude|antigravity] [--refresh|--cached] [--json]`
+`RO models [--provider ID] [--refresh|--cached] [--capabilities] [--details MODEL] [--json]`
 
 For each provider, shows whether `--model` and `--effort` are supported, the
 documented effort levels, and the configured model. For Antigravity it also
 shows the model list from `agy models`, with tier, reported effort levels,
-last-checked time, and added or removed models.
+last-checked time, and added or removed models. For Claude Code, which has no
+model list command, it shows the model names quoted in `claude --help`
+(unverified) and models that completed local runs.
+
+| Option | Description |
+|---|---|
+| `--provider ID` | Only one provider (unknown IDs are rejected) |
+| `--refresh` (or `RO models refresh`) | Run the model list command now |
+| `--cached` | Show the cache only |
+| `--capabilities` | Capability columns R/C/T/S/V (reasoning, coding, tool calling, streaming, vision): `+` supported, `-` unsupported, `?` unknown |
+| `--details MODEL` | Every known field of one model, its sources, and the list of unknown fields |
+| `--json` | v0.8 keys plus `model_selection`, `capability_snapshot`, `observed_models`, `identity` |
+
+See [models.md](models.md).
+
+## Sessions — `RO sessions`
+
+`RO session` and `RO sessions` are the same command.
+
+| Command | Description |
+|---|---|
+| `RO sessions [list] [--all] [--provider ID] [--limit N]` | Sessions, newest first, with status and title. `--all` includes archived ones. Corrupt or unreadable files are reported |
+| `RO sessions current` | The latest session of this project |
+| `RO sessions show <id>` | Metadata, routing, last execution, decisions, pending work, provider changes, turns |
+| `RO sessions resume <id> ["task"]` | Continue on the session's own provider and account |
+| `RO sessions rename <id> <title>` | Set a title |
+| `RO sessions note <id> "<text>"` | Record a decision or constraint (sent with transfers) |
+| `RO sessions archive [--undo] <id>` | Hide a session; kept on disk and never resumed automatically |
+| `RO sessions export <id> [--output FILE] [--force]` | Write the session as JSON to a local file (never overwrites without `--force`) |
+| `RO sessions delete <id> [--yes]` | Delete a session; asks in a terminal, needs `--yes` otherwise |
+| `RO sessions transfer <id> --to <provider> [--account ID] [--reason TEXT] ["task"]` | Continue the work on another provider or account through a context package |
+| `RO sessions recover` | Mark executions that never finished as interrupted |
+
+See [sessions.md](sessions.md) and [context-transfer.md](context-transfer.md).
+
+## Dual-Agent Arena — `RO compete`
+
+`RO compete [--apply best|claude|antigravity] [--no-verify] [--isolation auto|worktree|copy] [--copy] "<task>"`
+
+Both providers solve the same task in parallel, each in its own isolated
+directory, and are scored by the project's own checks.
+
+| Isolation | When | How |
+|---|---|---|
+| `worktree` | Git repository with at least one commit and a clean working tree | One git worktree and `rorch/*` branch per agent |
+| `copy` | No git needed (local games, prototypes, any folder); also works with uncommitted changes | A private copy of the project folder per agent, in the user state directory (outside the project, so git commands an agent runs cannot reach your repository) |
+| `auto` *(default, `arena.isolation`)* | | `worktree` in a git repository with a commit, otherwise `copy` |
+
+Copy mode details:
+
+- Changes are found by comparing SHA-256 content snapshots, and diffs are
+  produced without git.
+- `.git`, `.rorch`, dependency and cache folders (`node_modules`, `.venv`,
+  `__pycache__`, ...) and secret files (`.env`, keys) are not copied.
+- Symbolic links are copied as links. Links pointing outside the project are
+  skipped and reported.
+- Each copy is limited to `arena.copy_max_mb` (default 2048 MiB).
+- Applying a candidate refuses files you edited after the arena started.
+  Before applying, the project files it replaces are saved to
+  `<state dir>/arena/<arena-id>-backup`, so `/undo` works without git.
+- Sandboxes are removed after the arena (or after `/apply`). Leftovers older
+  than seven days are removed by the next arena.
+
+Interactive: `/compete [--copy|--worktree] <task>`, then `/apply best|claude|antigravity`, `/undo`.
+
+## Providers and adapters
+
+`RO providers --adapters` lists the registered adapters and the optional adapter
+interfaces each implements. See [adapters.md](adapters.md).
 
 ## Run options
 
@@ -75,6 +143,10 @@ no subscription percentage or cost is derived from them.
 | `/model auto` · `/model manual` · `/model list` · `/model <name>` · `/model default` | Model routing and overrides |
 | `/effort` · `/effort auto` · `/effort <level>` | Thinking effort |
 | `/routing [manual\|auto\|model-auto\|effort-auto]` | Routing mode for this interactive session |
+| `/models` · `/models refresh` · `/models capabilities` · `/models <model>` | Models, capabilities and details (same data as `RO models`) |
+| `/session info` | Session ID, identity, status, routing, last execution, transfer origin |
+| `/session transfer <provider> [account]` | Transfer the current session's context to another provider or account |
+| `/session rename <title>` · `/session note <text>` | Title the current session or record a decision |
 
 Keys:
 
