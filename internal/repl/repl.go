@@ -56,8 +56,8 @@ type REPL struct {
 	renderer     *Renderer
 	providerMode string // auto | claude | antigravity | manual
 	// saved totals the tokens saved in this session (the bar under the box).
-	saved savings
-	statuses     []orchestrator.ProviderStatus
+	saved    savings
+	statuses []orchestrator.ProviderStatus
 	// activeSessions maps an execution identity (account.IdentityKey:
 	// provider, or provider/account) -> ROrchestrator session ID.
 	activeSessions map[string]string

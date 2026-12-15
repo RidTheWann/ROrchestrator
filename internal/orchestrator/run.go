@@ -85,20 +85,23 @@ type RunOptions struct {
 
 // Invocation records one provider call.
 type Invocation struct {
-	Provider        string               `json:"provider"`
-	AccountID       string               `json:"account_id,omitempty"`
-	Role            string               `json:"role"`
-	Model           string               `json:"model,omitempty"`
-	Effort          string               `json:"effort,omitempty"`
-	SessionID       string               `json:"session_id,omitempty"`
-	Resumed         bool                 `json:"resumed"`
-	Status          string               `json:"status"`
-	Error           string               `json:"error,omitempty"`
-	FailureCategory FailureCategory      `json:"failure_category,omitempty"`
-	Result          *provider.Result     `json:"result,omitempty"`
-	Local           metrics.LocalMetrics `json:"local,omitempty"`
-	Estimates       metrics.Estimates    `json:"estimates"`
-	Pack            contextpack.Metrics  `json:"pack"`
+	Provider        string           `json:"provider"`
+	AccountID       string           `json:"account_id,omitempty"`
+	Role            string           `json:"role"`
+	Model           string           `json:"model,omitempty"`
+	Effort          string           `json:"effort,omitempty"`
+	SessionID       string           `json:"session_id,omitempty"`
+	Resumed         bool             `json:"resumed"`
+	Status          string           `json:"status"`
+	Error           string           `json:"error,omitempty"`
+	FailureCategory FailureCategory  `json:"failure_category,omitempty"`
+	Result          *provider.Result `json:"result,omitempty"`
+	// RanTests is set when the agent ran a command that looks like a test
+	// run (see claimWarning).
+	RanTests  bool                 `json:"ran_tests,omitempty"`
+	Local     metrics.LocalMetrics `json:"local,omitempty"`
+	Estimates metrics.Estimates    `json:"estimates"`
+	Pack      contextpack.Metrics  `json:"pack"`
 	// Duration is the wall time of the provider call.
 	Duration time.Duration `json:"duration"`
 	// err keeps the provider's sentinel error (ErrAuth, ErrUnavailable, ...)
@@ -227,6 +230,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 			rep.Timings.Prepare = time.Since(tPrepare)
 		}
 		rep.Timings.finish(rep.Duration, rep.Invocations)
+		if w := claimWarning(rep); w != "" {
+			rep.Warnings = append(rep.Warnings, w)
+		}
 		if e.Cache != nil {
 			rep.LocalCache = e.Cache.SessionStats()
 			_ = e.Cache.FlushStats()
@@ -1005,6 +1011,9 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 				if qerr := e.Quota.RecordRateLimit(a.provider, accountID(a.acct), *ev.RateLimit); qerr != nil {
 					e.Out.Warn("could not record quota: " + qerr.Error())
 				}
+			}
+			if ev.Type == provider.EventToolUse && looksLikeTestRun(ev.Tool, ev.Detail) {
+				inv.RanTests = true
 			}
 			e.Out.AgentEvent(a.provider, ev)
 		})
