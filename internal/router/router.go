@@ -53,7 +53,7 @@ type Availability struct {
 
 // Usable reports whether the provider can be invoked.
 func (a Availability) Usable() bool {
-	return a.Enabled && a.Installed && a.Auth != provider.AuthMissing
+	return a.Enabled && a.Installed && !a.Auth.Blocking()
 }
 
 // Input to routing.

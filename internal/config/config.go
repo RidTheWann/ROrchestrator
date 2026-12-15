@@ -56,7 +56,51 @@ type Config struct {
 	Analytics    Analytics            `toml:"analytics"`
 	Storage      Storage              `toml:"storage"`
 	Security     Security             `toml:"security"`
+	Accounts     Accounts             `toml:"accounts"`
 	Providers    map[string]*Provider `toml:"providers"`
+}
+
+// Accounts configure multi-account behaviour. The account registry itself
+// (which accounts exist, their isolation and defaults) lives separately in
+// <user config>/accounts/registry.json. This section is honoured only from
+// the user config: a project config can never change it, trusted or not.
+type Accounts struct {
+	Enabled bool `toml:"enabled"`
+	// DefaultClaude / DefaultAntigravity override the registry default.
+	DefaultClaude      string `toml:"default_claude"`
+	DefaultAntigravity string `toml:"default_antigravity"`
+	// AutoSelection lets a NEW conversation skip a preferred account that
+	// is disabled, verified as signed out, or verified as out of quota. It
+	// never switches the account of an existing conversation.
+	AutoSelection bool           `toml:"auto_selection"`
+	Quota         AccountQuota   `toml:"quota"`
+	Session       AccountSession `toml:"session"`
+}
+
+// AccountQuota controls quota monitoring.
+type AccountQuota struct {
+	Enabled         bool     `toml:"enabled"`
+	RefreshInterval Duration `toml:"refresh_interval"`
+	ShowStatusBar   bool     `toml:"show_status_bar"`
+}
+
+// AccountSession controls account affinity of conversations.
+type AccountSession struct {
+	// PreserveAccountAffinity keeps a conversation on the account that
+	// started it. It cannot be turned off: resuming a native session with a
+	// different account is never allowed. The key is kept for clarity.
+	PreserveAccountAffinity bool `toml:"preserve_account_affinity"`
+}
+
+// DefaultAccount returns the configured default account for a provider.
+func (a Accounts) DefaultAccount(providerName string) string {
+	switch providerName {
+	case "claude":
+		return a.DefaultClaude
+	case "antigravity":
+		return a.DefaultAntigravity
+	}
+	return ""
 }
 
 // General settings.
@@ -104,6 +148,11 @@ type Cache struct {
 type REPL struct {
 	PersistHistory bool `toml:"persist_history"`
 	MaxHistory     int  `toml:"max_history"`
+	// ShowChatHeader draws the header panel at startup.
+	ShowChatHeader bool `toml:"show_chat_header"`
+	// ShowStatusBar draws the provider/account/quota status line above the
+	// prompt.
+	ShowStatusBar bool `toml:"show_status_bar"`
 }
 
 // Session settings.
@@ -191,7 +240,7 @@ func Default() *Config {
 			SessionDedup: true, OutputFiltering: true, ContextCache: true,
 		},
 		Cache:     Cache{Enabled: true, MaxSizeMB: 256, MaxEntries: 10000, TTL: Duration{7 * 24 * time.Hour}},
-		REPL:      REPL{PersistHistory: false, MaxHistory: 500},
+		REPL:      REPL{PersistHistory: false, MaxHistory: 500, ShowChatHeader: true, ShowStatusBar: true},
 		Session:   Session{AutoReuse: false, ReuseWindow: Duration{2 * time.Hour}, MaxSessions: 200},
 		Execution: Execution{Timeout: Duration{30 * time.Minute}, ReviewTimeout: Duration{10 * time.Minute}, KillGrace: Duration{10 * time.Second}, Isolation: "none"},
 		Permissions: Permissions{
@@ -206,6 +255,9 @@ func Default() *Config {
 		Analytics: Analytics{Enabled: true},
 		Storage:   Storage{RetentionDays: 30, KeepFullLogs: true},
 		Security:  Security{AllowShellCommands: false, DetectInjection: true},
+		Accounts: Accounts{Enabled: true,
+			Quota:   AccountQuota{Enabled: true, RefreshInterval: Duration{5 * time.Minute}, ShowStatusBar: true},
+			Session: AccountSession{PreserveAccountAffinity: true}},
 		Providers: map[string]*Provider{
 			"claude":      {Enabled: true},
 			"antigravity": {Enabled: true},
@@ -262,6 +314,17 @@ func (c *Config) Validate() error {
 	if c.Quality.CommandTimeout.Duration <= 0 {
 		errs = append(errs, "quality.command_timeout must be positive")
 	}
+	if c.Accounts.Quota.RefreshInterval.Duration < 0 {
+		errs = append(errs, "accounts.quota.refresh_interval must not be negative")
+	}
+	if !c.Accounts.Session.PreserveAccountAffinity {
+		errs = append(errs, "accounts.session.preserve_account_affinity cannot be false: a conversation is never resumed with another account")
+	}
+	for _, d := range []struct{ key, v string }{{"accounts.default_claude", c.Accounts.DefaultClaude}, {"accounts.default_antigravity", c.Accounts.DefaultAntigravity}} {
+		if d.v != "" && !validAccountID(d.v) {
+			errs = append(errs, fmt.Sprintf("%s=%q is not a valid account id", d.key, d.v))
+		}
+	}
 	if c.Storage.RetentionDays < 0 {
 		errs = append(errs, "storage.retention_days must not be negative")
 	}
@@ -289,6 +352,19 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("invalid configuration:\n  - %s", strings.Join(errs, "\n  - "))
 	}
 	return nil
+}
+
+func validAccountID(id string) bool {
+	if len(id) == 0 || len(id) > 48 {
+		return false
+	}
+	for i, r := range id {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (i > 0 && (r == '.' || r == '_' || r == '-'))
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // forbiddenExtraArg blocks flags that would silently bypass permission

@@ -7,6 +7,13 @@
 //	FAKE_SCENARIO  success (default) | error_result | auth_fail | garbage | slow | logged_out | edit | fail_then_fix
 //	FAKE_RECORD    file that receives argv and stdin (JSON lines) for assertions
 //	FAKE_WRITE     relative path the fake "edits" in scenario edit/fail_then_fix
+//	FAKE_RATE_LIMIT  when set, claude emits a rate_limit_event (utilization 0.42)
+//	FAKE_AGY_USAGE   JSON printed by `agy usage --json` (default: a fixture)
+//	FAKE_AGY_VERSION version printed by `agy --version` (default 1.5.9)
+//
+// With CLAUDE_CONFIG_DIR set, the fake claude behaves like a real profile:
+// `auth login` marks the directory signed in, and `auth status` reports
+// configDirectory and authMethod "claude.ai" only for signed-in profiles.
 package providertest
 
 import (
@@ -52,6 +59,11 @@ const AgyHelp = `Usage: agy [flags]
 Commands: login, logout, models, conversations, update, help
 `
 
+// AgyUsageFixture is a representative `agy usage --json` document used in
+// tests. Its shape exercises the parser's recognized field names; it is test
+// data, never shown to users as real quota.
+const AgyUsageFixture = `{"quotas":[{"modelGroup":"Gemini Pro","models":["gemini-3-pro","gemini-3-pro-high"],"remainingFraction":0.25,"resetTime":"2030-01-01T05:00:00Z"},{"modelGroup":"Gemini Flash","models":["gemini-3-flash"],"remainingFraction":0.9,"resetTime":"2030-01-01T05:00:00Z"}]}`
+
 // Run executes the fake CLI if the current process was invoked as one. It
 // returns false when the process is a normal test binary invocation.
 func Run() bool {
@@ -91,6 +103,10 @@ type Record struct {
 	Args  []string `json:"args"`
 	Stdin string   `json:"stdin"`
 	Dir   string   `json:"dir"`
+	// ConfigDir is the CLAUDE_CONFIG_DIR the process received.
+	ConfigDir string `json:"config_dir,omitempty"`
+	// CredentialEnv lists credential variable names present (never values).
+	CredentialEnv []string `json:"credential_env,omitempty"`
 }
 
 // ReadRecords loads recorded invocations.
@@ -123,7 +139,13 @@ func record(args []string, stdin string) {
 		return
 	}
 	wd, _ := os.Getwd()
-	b, _ := json.Marshal(Record{Args: args, Stdin: stdin, Dir: wd})
+	rec := Record{Args: args, Stdin: stdin, Dir: wd, ConfigDir: os.Getenv("CLAUDE_CONFIG_DIR")}
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_PROFILE"} {
+		if _, ok := os.LookupEnv(k); ok {
+			rec.CredentialEnv = append(rec.CredentialEnv, k)
+		}
+	}
+	b, _ := json.Marshal(rec)
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
@@ -193,6 +215,21 @@ func fakeClaude(args []string) int {
 	case has(args, "--help"):
 		fmt.Print(ClaudeHelp)
 		return 0
+	case len(args) >= 2 && args[0] == "auth" && args[1] == "login":
+		record(args, "")
+		if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+			os.WriteFile(filepath.Join(d, ".fake-login"), []byte("ok"), 0o600)
+		}
+		fmt.Println("Login successful.")
+		return 0
+	case len(args) >= 2 && args[0] == "auth" && args[1] == "status" && os.Getenv("CLAUDE_CONFIG_DIR") != "":
+		d := os.Getenv("CLAUDE_CONFIG_DIR")
+		if _, err := os.Stat(filepath.Join(d, ".fake-login")); err != nil || scenario == "logged_out" {
+			emit(map[string]any{"loggedIn": false, "authMethod": "none", "configDirectory": d})
+			return 1
+		}
+		emit(map[string]any{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty", "configDirectory": d, "loginExpiresAt": nil, "email": "secret@example.com"})
+		return 0
 	case len(args) >= 2 && args[0] == "auth" && args[1] == "status":
 		if scenario == "logged_out" {
 			emit(map[string]any{"loggedIn": false, "authMethod": "none"})
@@ -220,6 +257,10 @@ func fakeClaude(args []string) int {
 	}
 	emit(map[string]any{"type": "system", "subtype": "init", "session_id": sid, "model": "claude-test"})
 	emit(map[string]any{"type": "stream_event", "session_id": sid, "event": map[string]any{"type": "message_start"}})
+	if os.Getenv("FAKE_RATE_LIMIT") != "" {
+		emit(map[string]any{"type": "rate_limit_event", "session_id": sid, "uuid": "u1", "rate_limit_info": map[string]any{
+			"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.42, "resetsAt": 1893456000}})
+	}
 	emit(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
 		"content": []any{
 			map[string]any{"type": "text", "text": "Working on it."},
@@ -259,7 +300,26 @@ func fakeAgy(args []string) int {
 	scenario := os.Getenv("FAKE_SCENARIO")
 	switch {
 	case has(args, "--version"):
-		fmt.Println("agy 1.5.9")
+		v := os.Getenv("FAKE_AGY_VERSION")
+		if v == "" {
+			v = "1.5.9"
+		}
+		fmt.Println("agy " + v)
+		return 0
+	case len(args) >= 1 && args[0] == "usage":
+		record(args, "")
+		if scenario == "usage_api_key" {
+			fmt.Fprintln(os.Stderr, "Error: usage is not available when authenticated with a Gemini API key")
+			return 1
+		}
+		if u := os.Getenv("FAKE_AGY_USAGE"); u != "" {
+			fmt.Println(u)
+			return 0
+		}
+		fmt.Println(AgyUsageFixture)
+		return 0
+	case len(args) >= 1 && args[0] == "logout":
+		record(args, "")
 		return 0
 	case has(args, "--help"):
 		fmt.Print(AgyHelp)

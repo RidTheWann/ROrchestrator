@@ -47,6 +47,20 @@ func New(path string) *Adapter { return &Adapter{ConfiguredPath: path} }
 // Name implements provider.Provider.
 func (a *Adapter) Name() string { return Name }
 
+// WithEnv implements provider.EnvBinder.
+func (a *Adapter) WithEnv(env []string) provider.Provider {
+	cp := *a
+	cp.Env = append([]string(nil), env...)
+	return &cp
+}
+
+// Path returns the resolved executable path.
+func (a *Adapter) Path() (string, error) { return a.path() }
+
+// LoginArgs is the official interactive sign-in command. It signs in the
+// CLI's single shared login; Antigravity documents no per-profile login.
+func LoginArgs() []string { return []string{"login"} }
+
 // DisplayName implements provider.Provider.
 func (a *Adapter) DisplayName() string { return "Antigravity" }
 

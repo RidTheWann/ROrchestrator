@@ -29,7 +29,10 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/store"
 )
 
-const recordVersion = 2
+// recordVersion 3 adds AccountID. Older records keep an empty AccountID,
+// which means the provider's native login (the only identity before
+// accounts existed); they are read without loss.
+const recordVersion = 3
 
 // LocalMetrics are locally measured, non-estimated operational counters.
 // They are strictly distinct from provider-reported token metrics.
@@ -89,6 +92,7 @@ type Record struct {
 	RunID           string         `json:"run_id"`
 	SessionID       string         `json:"session_id,omitempty"`
 	Provider        string         `json:"provider"`
+	AccountID       string         `json:"account_id,omitempty"`
 	Role            string         `json:"role"`
 	Status          string         `json:"status"` // ok | error | canceled
 	Resumed         bool           `json:"resumed,omitempty"`
@@ -256,6 +260,67 @@ func Aggregate(recs []Record, since time.Time) Summary {
 	}
 	sort.Slice(s.Providers, func(i, j int) bool { return s.Providers[i].Provider < s.Providers[j].Provider })
 	return s
+}
+
+// AccountSummary aggregates the records of one provider account. Account ""
+// is the native login used without (or before) a registered account.
+type AccountSummary struct {
+	Provider      string         `json:"provider"`
+	AccountID     string         `json:"account_id"`
+	Invocations   int            `json:"invocations"`
+	Successes     int            `json:"successes"`
+	Errors        int            `json:"errors"`
+	SessionReuses int            `json:"session_reuses"`
+	ReportedCalls int            `json:"reported_calls"`
+	Reported      provider.Usage `json:"reported"`
+	Local         LocalMetrics   `json:"local"`
+	LastUsed      time.Time      `json:"last_used"`
+}
+
+// AggregateAccounts summarises records per provider account, optionally
+// filtered by provider and/or account and limited to records after since.
+// Token counts are provider-reported only; no subscription usage is derived.
+func AggregateAccounts(recs []Record, since time.Time, providerFilter, accountFilter string) []AccountSummary {
+	by := map[string]*AccountSummary{}
+	for _, r := range recs {
+		if (!since.IsZero() && r.Time.Before(since)) || (providerFilter != "" && r.Provider != providerFilter) || (accountFilter != "" && r.AccountID != accountFilter) {
+			continue
+		}
+		key := r.Provider + "\x00" + r.AccountID
+		as := by[key]
+		if as == nil {
+			as = &AccountSummary{Provider: r.Provider, AccountID: r.AccountID}
+			by[key] = as
+		}
+		as.Invocations++
+		if r.Status == "ok" {
+			as.Successes++
+		} else {
+			as.Errors++
+		}
+		if r.Resumed {
+			as.SessionReuses++
+		}
+		if r.Reported.Reported {
+			as.ReportedCalls++
+			as.Reported.Add(r.Reported)
+		}
+		as.Local.Add(r.Local)
+		if r.Time.After(as.LastUsed) {
+			as.LastUsed = r.Time
+		}
+	}
+	out := make([]AccountSummary, 0, len(by))
+	for _, as := range by {
+		out = append(out, *as)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Provider != out[j].Provider {
+			return out[i].Provider < out[j].Provider
+		}
+		return out[i].AccountID < out[j].AccountID
+	})
+	return out
 }
 
 // ProviderCacheSummary reports provider-managed prompt cache metrics for one

@@ -308,6 +308,8 @@ func (e *Engine) runCompetitor(
 		Out:       NopReporter{},
 		Branch:    branch,
 		Remote:    e.Remote,
+		Accounts:  e.Accounts,
+		Quota:     e.Quota,
 	}
 	subRep := &RunReport{
 		RunID:   arenaID + "-" + prov,
