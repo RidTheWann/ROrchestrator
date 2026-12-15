@@ -9,6 +9,9 @@ import (
 
 func setProcessGroup(cmd *exec.Cmd) {}
 
+// termSignal is always "" on Windows, which has no POSIX signals.
+func termSignal(cmd *exec.Cmd) string { return "" }
+
 // terminateGroup kills the process. Windows has no POSIX process groups; child
 // processes may survive (documented limitation).
 func terminateGroup(cmd *exec.Cmd, grace time.Duration) error {

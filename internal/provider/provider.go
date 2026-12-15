@@ -415,6 +415,9 @@ var (
 	ErrUnavailable  = errors.New("provider service unavailable")
 	ErrUnsupported  = errors.New("feature not supported by installed provider CLI")
 	ErrExecution    = errors.New("provider execution failed")
+	// ErrCrashed is returned when the provider CLI program itself crashed
+	// (a runtime panic or a fatal signal) before producing a result.
+	ErrCrashed = errors.New("provider CLI crashed")
 	// ErrNotIsolated is returned when an account cannot be used because the
 	// native CLI has no supported way to authenticate it independently.
 	ErrNotIsolated = errors.New("account has no independent authentication context")

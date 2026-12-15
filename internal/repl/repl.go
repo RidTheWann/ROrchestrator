@@ -3,6 +3,7 @@ package repl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -232,11 +233,37 @@ func (r *REPL) Run(ctx context.Context) error {
 			continue
 		}
 
+		// A lone command word without its slash ("exit", "Doctor") is a
+		// slip, not a task: say which command it names instead of spending
+		// the provider's quota on one word. Nothing is run.
+		if name := bareSlashCommand(trimmed); name != "" {
+			r.out.Println(r.out.Dim(fmt.Sprintf("Did you mean %s? Commands start with \"/\". To send %q to the agent, add more words.", name, trimmed)))
+			continue
+		}
+
 		r.executeTask(ctx, trimmed)
 	}
 }
 
+// bareSlashCommand returns the slash command that input names when input is
+// a single word equal, in any letter case, to a command without its "/".
+func bareSlashCommand(input string) string {
+	if input == "" || strings.ContainsAny(input, " \t\r\n/") {
+		return ""
+	}
+	want := "/" + strings.ToLower(input)
+	for _, c := range slashCommands {
+		if c.cmd == want {
+			return c.cmd
+		}
+	}
+	return ""
+}
+
+// refreshProviders asks every provider CLI again (an explicit status
+// check never reuses a remembered sign-in); tasks then reuse the result.
 func (r *REPL) refreshProviders(ctx context.Context) {
+	r.engine.ForgetAuth()
 	r.statuses = r.engine.DetectProviders(ctx, true)
 }
 

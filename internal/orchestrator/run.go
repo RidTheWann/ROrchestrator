@@ -99,6 +99,8 @@ type Invocation struct {
 	Local           metrics.LocalMetrics `json:"local,omitempty"`
 	Estimates       metrics.Estimates    `json:"estimates"`
 	Pack            contextpack.Metrics  `json:"pack"`
+	// Duration is the wall time of the provider call.
+	Duration time.Duration `json:"duration"`
 	// err keeps the provider's sentinel error (ErrAuth, ErrUnavailable, ...)
 	// so callers can map it to an exit code; Error is its redacted text.
 	err error
@@ -110,7 +112,7 @@ func (inv Invocation) Err() error {
 	if inv.Status == "ok" {
 		return nil
 	}
-	sentinels := []error{provider.ErrAuth, provider.ErrUnavailable, provider.ErrNotInstalled, provider.ErrUnsupported, provider.ErrExecution}
+	sentinels := []error{provider.ErrCrashed, provider.ErrAuth, provider.ErrUnavailable, provider.ErrNotInstalled, provider.ErrUnsupported, provider.ErrExecution}
 	for _, s := range sentinels {
 		if inv.err != nil && errors.Is(inv.err, s) {
 			return fmt.Errorf("%w: %s", s, strings.TrimPrefix(inv.Error, s.Error()+": "))
@@ -154,6 +156,43 @@ type RunReport struct {
 	LogDir           string               `json:"log_dir,omitempty"`
 	IndexStats       index.Stats          `json:"index_stats"`
 	Duration         time.Duration        `json:"duration"`
+	Timings          Timings              `json:"timings"`
+}
+
+// Timings splits a run's wall time into phases, so slow steps are visible.
+// Index and provider detection run at the same time: ProvidersWait is only
+// the time still spent waiting for detection after the index was ready.
+type Timings struct {
+	Index         time.Duration `json:"index"`
+	ProvidersWait time.Duration `json:"providers_wait"`
+	// Prepare covers context retrieval, routing and the prompt.
+	Prepare time.Duration `json:"prepare"`
+	// Agent is the total time of all provider calls (the task, failover,
+	// fix attempts and review).
+	Agent time.Duration `json:"agent"`
+	// Other is the rest: verification commands, change inspection and
+	// saving state.
+	Other time.Duration `json:"other"`
+}
+
+// finish fills Agent and Other from the invocations and the total.
+func (t *Timings) finish(total time.Duration, invs []Invocation) {
+	t.Agent = 0
+	for _, inv := range invs {
+		t.Agent += inv.Duration
+	}
+	t.Other = total - t.Index - t.ProvidersWait - t.Prepare - t.Agent
+	if t.Other < 0 {
+		t.Other = 0
+	}
+}
+
+// String renders every phase rounded to 0.1s, for example
+// "index 100ms · providers 0s · prepare 100ms · agent 6.2s · other 300ms".
+func (t Timings) String() string {
+	r := func(d time.Duration) string { return d.Round(100 * time.Millisecond).String() }
+	return fmt.Sprintf("index %s · providers %s · prepare %s · agent %s · other %s",
+		r(t.Index), r(t.ProvidersWait), r(t.Prepare), r(t.Agent), r(t.Other))
 }
 
 func (r *RunReport) warn(e *Engine, msg string) {
@@ -179,8 +218,15 @@ func baseConstraints(role string) []string {
 func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	start := time.Now()
 	rep := &RunReport{RunID: store.NewID("run"), Task: opts.Task, WorkDir: e.Root}
+	var tPrepare time.Time
 	defer func() {
 		rep.Duration = time.Since(start)
+		if !tPrepare.IsZero() && rep.Timings.Prepare == 0 {
+			// Returned before the agent ran (dry run, or an error while
+			// preparing): the rest of the run was preparation.
+			rep.Timings.Prepare = time.Since(tPrepare)
+		}
+		rep.Timings.finish(rep.Duration, rep.Invocations)
 		if e.Cache != nil {
 			rep.LocalCache = e.Cache.SessionStats()
 			_ = e.Cache.FlushStats()
@@ -197,17 +243,6 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	}
 	e.recoverSessions()
 
-	e.Out.Stage("Index", "updating project index")
-	idx, st, err := e.LoadIndex(ctx)
-	if err != nil {
-		return rep, err
-	}
-	rep.IndexStats = st
-	e.Out.Info(fmt.Sprintf("%d files indexed (%d new, %d updated, %d removed, %d reused, %d excluded)", st.Total, st.Added, st.Updated, st.Removed, st.Reused, st.Excluded))
-	if st.Reused > 0 || st.CacheHits > 0 {
-		e.Out.Stage("Cache", fmt.Sprintf("reusing valid local artifacts (%d reused, %d cache hits)", st.Reused, st.CacheHits))
-	}
-
 	if opts.Account != "" {
 		if e.Accounts == nil {
 			return rep, fmt.Errorf("--account %s: accounts are disabled or unavailable", opts.Account)
@@ -222,8 +257,34 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		opts.Agent = a.Provider
 	}
 
+	// Provider detection starts provider CLIs and waits for them, while the
+	// index reads the project: neither depends on the other, so they run
+	// at the same time.
+	detectCtx, cancelDetect := context.WithCancel(ctx)
+	defer cancelDetect()
+	detected := make(chan []ProviderStatus, 1)
+	go func(opts RunOptions) { detected <- e.DetectProvidersFor(detectCtx, true, opts) }(opts)
+
+	e.Out.Stage("Index", "updating project index")
+	tIndex := time.Now()
+	idx, st, err := e.LoadIndex(ctx)
+	rep.Timings.Index = time.Since(tIndex)
+	if err != nil {
+		cancelDetect() // the result is no longer needed
+		<-detected
+		return rep, err
+	}
+	rep.IndexStats = st
+	e.Out.Info(fmt.Sprintf("%d files indexed (%d new, %d updated, %d removed, %d reused, %d excluded)", st.Total, st.Added, st.Updated, st.Removed, st.Reused, st.Excluded))
+	if st.Reused > 0 || st.CacheHits > 0 {
+		e.Out.Stage("Cache", fmt.Sprintf("reusing valid local artifacts (%d reused, %d cache hits)", st.Reused, st.CacheHits))
+	}
+
 	e.Out.Stage("Providers", "detecting native CLIs")
-	statuses := e.DetectProvidersFor(ctx, true, opts)
+	tDetect := time.Now()
+	statuses := <-detected
+	rep.Timings.ProvidersWait = time.Since(tDetect)
+	tPrepare = time.Now()
 	if err := ctx.Err(); err != nil {
 		rep.Status = StatusCanceled
 		rep.FailureCategory = FailureCanceled
@@ -418,6 +479,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		rep.warn(e, "not a git repository: changes cannot be tracked or verified precisely")
 	}
 
+	rep.Timings.Prepare = time.Since(tPrepare)
 	e.Out.Stage("Execute", fmt.Sprintf("%s (%s)", decision.Primary, decision.Role))
 	attempted := map[string]bool{decision.Primary: true}
 	inv := e.invoke(ctx, rep, invokeArgs{provider: decision.Primary, role: decision.Role, taskType: decision.Type, permission: decision.Permission,
@@ -530,6 +592,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 				if hint := e.rateLimitHint(decision.Primary, acct); hint != "" {
 					rep.warn(e, hint)
 				}
+			}
+			if inv.FailureCategory == FailureCrash {
+				rep.warn(e, crashHint(decision.Primary, avail, crashedProviders(rep.Invocations)...))
 			}
 			return rep, fmt.Errorf("%s: %w", decision.Primary, inv.Err())
 		}
@@ -939,6 +1004,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		})
 	}
 	inv.Result = res
+	inv.Duration = time.Since(start)
 	inv.Estimates = estimates(a.sel, a.pack.Metrics, a.filtered)
 
 	prefixMatched := a.sess != nil && a.sess.PrefixHash != "" && a.pack.PrefixHash != "" && a.sess.PrefixHash == a.pack.PrefixHash
@@ -978,6 +1044,10 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	inv.Status = status
 	if status != "ok" {
 		inv.FailureCategory, _ = ClassifyFailure(inv, ctx.Err())
+		if inv.FailureCategory == FailureAuth {
+			// A remembered sign-in is no longer trusted.
+			e.auth.forget(a.provider, a.acct)
+		}
 	}
 	if a.sess != nil {
 		session.FinishExecution(a.sess, status)

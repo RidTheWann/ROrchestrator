@@ -44,7 +44,12 @@ func (s *storage) write(e *Entry) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := fsutil.WriteVersionedJSON(p, entrySchemaName, entrySchemaVersion, e); err != nil {
+	// Entries are derived data that can always be recomputed, and every read
+	// verifies their integrity, so they are written atomically but without
+	// forcing them to stable storage: a torn entry after a power loss is
+	// detected, removed and recomputed. This avoids one fsync per indexed
+	// file, which dominates indexing time on slow flash storage.
+	if err := fsutil.WriteVersionedJSONNoSync(p, entrySchemaName, entrySchemaVersion, e); err != nil {
 		return 0, err
 	}
 	st, err := os.Stat(p)
@@ -84,6 +89,78 @@ func (s *storage) read(key string) (*Entry, int64, time.Time, bool, error) {
 func (s *storage) touch(key string, now time.Time) {
 	p, err := s.entryPath(key)
 	if err != nil {
+		return
+	}
+	_ = os.Chtimes(p, now, now)
+}
+
+// sizeOf returns the on-disk size of an entry and whether it exists.
+func (s *storage) sizeOf(key string) (int64, bool) {
+	p, err := s.entryPath(key)
+	if err != nil {
+		return 0, false
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		return 0, false
+	}
+	return st.Size(), true
+}
+
+// removeQuiet is remove for callers that only need the tracked usage update.
+func (s *storage) removeQuiet(key string) (bool, int64) {
+	ok, size, _ := s.remove(key)
+	return ok, size
+}
+
+// usage counts entry files and their sizes from directory metadata only,
+// without reading any entry.
+func (s *storage) usage() usage {
+	u := usage{known: true}
+	shards, err := os.ReadDir(s.objects)
+	if err != nil {
+		return u
+	}
+	for _, shard := range shards {
+		if !shard.IsDir() {
+			continue
+		}
+		files, err := os.ReadDir(filepath.Join(s.objects, shard.Name()))
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			name := f.Name()
+			if f.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			info, err := f.Info()
+			if err != nil {
+				continue
+			}
+			u.entries++
+			u.bytes += info.Size()
+		}
+	}
+	return u
+}
+
+// sweepDue reports whether the periodic sweep has not run within interval.
+func (s *storage) sweepDue(now time.Time, interval time.Duration) bool {
+	st, err := os.Stat(filepath.Join(s.root, sweepMarker))
+	if err != nil {
+		return true
+	}
+	return now.Sub(st.ModTime()) >= interval
+}
+
+// markSwept records the time of a completed sweep.
+func (s *storage) markSwept(now time.Time) {
+	p := filepath.Join(s.root, sweepMarker)
+	if err := os.MkdirAll(s.root, 0o700); err != nil {
+		return
+	}
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
 		return
 	}
 	_ = os.Chtimes(p, now, now)

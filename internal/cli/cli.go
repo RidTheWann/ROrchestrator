@@ -205,6 +205,14 @@ func (a *App) Run(args []string) int {
 	}
 	if cmd == nil {
 		if a.ROMode && !strings.HasPrefix(rest[0], "-") {
+			// A lone word that is a command in other letter case (`RO Doctor`)
+			// is a mistyped command, not a coding task: running it as a task
+			// would spend the provider's quota on one word.
+			if name := commandFold(rest); name != "" {
+				_, _ = fmt.Fprintf(a.Stderr, "error: commands are lower case: did you mean `%s %s`?\n", a.binaryName(), name)
+				_, _ = fmt.Fprintf(a.Stderr, "(to run %q as a coding task, add more words or use `%s run %q`)\n", rest[0], a.binaryName(), rest[0])
+				return ExitUsage
+			}
 			// In `RO` mode, a non-subcommand positional argument is executed as
 			// a one-shot natural-language coding task.
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -303,7 +311,7 @@ func (a *App) exitCode(ctx context.Context, err error) int {
 		code = ExitVerificationFailed
 	case errors.Is(err, orchestrator.ErrNeedsConfirmation):
 		code = ExitNeedsConfirmation
-	case errors.Is(err, provider.ErrExecution), errors.Is(err, provider.ErrUnavailable), errors.Is(err, provider.ErrUnsupported):
+	case errors.Is(err, provider.ErrExecution), errors.Is(err, provider.ErrCrashed), errors.Is(err, provider.ErrUnavailable), errors.Is(err, provider.ErrUnsupported):
 		code = ExitProviderFailed
 	}
 	if code == ExitInterrupted {
@@ -713,4 +721,30 @@ func confirmInteractive(a *App, prompt string) bool {
 	var resp string
 	_, _ = fmt.Fscanln(a.Stdin, &resp)
 	return strings.TrimSpace(strings.ToLower(resp)) == "yes"
+}
+
+// commandFold returns the command that args[0] names in another letter case,
+// when it is a single word followed by nothing but flags; otherwise "".
+func commandFold(args []string) string {
+	if len(args) == 0 || strings.ContainsAny(args[0], " \t\r\n") {
+		return ""
+	}
+	for _, a := range args[1:] {
+		if !strings.HasPrefix(a, "-") {
+			return ""
+		}
+	}
+	name := strings.ToLower(args[0])
+	if name == args[0] {
+		return ""
+	}
+	if name == "repl" || name == "help" {
+		return name
+	}
+	for _, c := range commands() {
+		if c.name == name {
+			return c.name
+		}
+	}
+	return ""
 }

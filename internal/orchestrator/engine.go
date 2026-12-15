@@ -74,6 +74,8 @@ type Engine struct {
 	// initErrs holds adapters whose optional initialization failed; they
 	// are reported as unusable.
 	initErrs map[string]error
+	// auth remembers confirmed sign-ins for the engine's lifetime.
+	auth authMemo
 }
 
 // CachePolicy converts configuration settings into a local cache.Policy.
@@ -350,7 +352,12 @@ func (e *Engine) DetectProvidersFor(ctx context.Context, checkAuth bool, opts Ru
 				return
 			}
 			if checkAuth && st.Enabled {
-				st.Auth = e.checkAccountAuth(dctx, p, acc)
+				if memo, ok := e.auth.get(n, acc, time.Now()); ok {
+					st.Auth = memo
+				} else {
+					st.Auth = e.checkAccountAuth(dctx, p, acc)
+					e.auth.put(n, acc, st.Auth, time.Now())
+				}
 			}
 			st.QuotaLevel, st.QuotaDetail = e.providerQuotaState(n, acc)
 			out[i] = st

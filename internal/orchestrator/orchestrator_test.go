@@ -222,6 +222,9 @@ func TestDryRunDoesNotInvoke(t *testing.T) {
 	if _, err := os.Stat(e.rec); !os.IsNotExist(err) {
 		t.Fatal("dry run invoked the provider")
 	}
+	if rep.Timings.Prepare <= 0 || rep.Timings.Agent != 0 {
+		t.Fatalf("dry run timings: %+v (prepare must be measured, agent must be 0)", rep.Timings)
+	}
 }
 
 func TestContinueSessionDedup(t *testing.T) {

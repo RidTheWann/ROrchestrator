@@ -18,8 +18,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
@@ -244,6 +246,9 @@ func (idx *Index) Update(ctx context.Context, opts Options) (Stats, error) {
 	var changedPaths []string
 	useCache := opts.Cache != nil && opts.Cache.Enabled()
 
+	// Pass 1 (sequential, metadata only): apply path rules and the stat
+	// fast path, and collect the files whose content must be read.
+	var work []fileWork
 	for _, rel := range files {
 		if err := ctx.Err(); err != nil {
 			return st, err
@@ -274,100 +279,62 @@ func (idx *Index) Update(ctx context.Context, opts Options) (Stats, error) {
 			st.BytesReused += info.Size()
 			continue
 		}
-		data, err := os.ReadFile(abs)
-		if err != nil {
+		work = append(work, fileWork{rel: rel, abs: abs, info: info, sm: sm, prev: prev})
+	}
+
+	// Pass 2 (parallel): read, classify, hash and analyze each file. Every
+	// result depends only on its own file, so the outcome is identical to a
+	// sequential pass; the cache is safe for concurrent use.
+	results := make([]fileResult, len(work))
+	analyzeFiles(ctx, work, results, func(w fileWork) fileResult {
+		return analyzeFile(w, start, opts.Cache, useCache)
+	})
+	if err := ctx.Err(); err != nil {
+		return st, err
+	}
+
+	// Pass 3 (sequential, in listing order): merge the results.
+	for i, w := range work {
+		r := results[i]
+		if !r.read {
 			continue
 		}
 		st.FilesRead++
-		if isBinary(data) {
-			excluded["binary"]++
+		if r.excluded != "" {
+			excluded[r.excluded]++
 			continue
 		}
-		if security.ContainsSecret(firstKB(data, 64)) && looksLikeSecretFile(data) {
-			excluded["secret content"]++
-			continue
-		}
-		h := hash(data)
-		seen[rel] = true
-		if prev != nil && prev.Hash == h && prev.ParserVersion == ParserVersion {
-			prev.Size = info.Size()
-			prev.ModTime = info.ModTime().UnixNano()
-			prev.CTime = sm.CTime
-			prev.Inode = sm.Inode
+		seen[w.rel] = true
+		if r.unchanged {
+			prev := w.prev
+			prev.Size = w.info.Size()
+			prev.ModTime = w.info.ModTime().UnixNano()
+			prev.CTime = w.sm.CTime
+			prev.Inode = w.sm.Inode
 			prev.IndexedAt = start.UnixNano()
 			st.Reused++
-			st.BytesReused += int64(len(data))
+			st.BytesReused += r.size
 			continue
 		}
-
-		// Try content-addressed local artifact cache before parsing.
-		lang := Language(rel)
-		var e *FileEntry
-		cacheHit := false
-		if useCache {
-			spec := fileAnalysisKeySpec(rel, lang, h)
-			if key, kerr := cache.ComputeKey(spec); kerr == nil {
-				var cached cachedFileAnalysis
-				if hit, _, gerr := opts.Cache.Get(key, cache.ArtifactFileAnalysis, &cached); gerr == nil && hit {
-					e = &FileEntry{
-						Path:          rel,
-						Size:          info.Size(),
-						ModTime:       info.ModTime().UnixNano(),
-						CTime:         sm.CTime,
-						Inode:         sm.Inode,
-						IndexedAt:     start.UnixNano(),
-						ParserVersion: ParserVersion,
-						Hash:          h,
-						Lang:          cached.Lang,
-						Lines:         cached.Lines,
-						Tokens:        cached.Tokens,
-						IsTest:        cached.IsTest,
-						Generated:     cached.Generated,
-						Package:       cached.Package,
-						IsMain:        cached.IsMain,
-						Imports:       cached.Imports,
-						Symbols:       cached.Symbols,
-						Terms:         cached.Terms,
-					}
-					cacheHit = true
-					st.CacheHits++
-					st.BytesReused += int64(len(data))
-				} else {
-					st.CacheMisses++
-				}
+		if r.cacheChecked {
+			if r.cacheHit {
+				st.CacheHits++
+				st.BytesReused += r.size
+			} else {
+				st.CacheMisses++
 			}
 		}
-
-		if !cacheHit {
-			e = buildEntry(rel, data, info, sm, start)
-			e.Hash = h
+		if !r.cacheHit {
 			st.FilesParsed++
-			st.BytesRecomputed += int64(len(data))
-			if useCache {
-				opts.Cache.RecordRecomputed(int64(len(data)))
-				spec := fileAnalysisKeySpec(rel, lang, h)
-				_, _ = opts.Cache.Put(spec, cachedFileAnalysis{
-					Lang:      e.Lang,
-					Lines:     e.Lines,
-					Tokens:    e.Tokens,
-					IsTest:    e.IsTest,
-					Generated: e.Generated,
-					Package:   e.Package,
-					IsMain:    e.IsMain,
-					Imports:   e.Imports,
-					Symbols:   e.Symbols,
-					Terms:     e.Terms,
-				}, cache.PutOptions{})
-			}
+			st.BytesRecomputed += r.size
 		}
-
-		if prev == nil {
+		if w.prev == nil {
 			st.Added++
 		} else {
 			st.Updated++
-			changedPaths = append(changedPaths, rel)
+			changedPaths = append(changedPaths, w.rel)
 		}
-		idx.Files[rel] = e
+		idx.Files[w.rel] = r.entry
 	}
 	for p := range idx.Files {
 		if !seen[p] {
@@ -443,6 +410,145 @@ func (idx *Index) Update(ctx context.Context, opts Options) (Stats, error) {
 	idx.UpdatedAt = time.Now().UTC()
 	st.Duration = time.Since(start)
 	return st, nil
+}
+
+// fileWork is a file whose content must be read during an index update.
+type fileWork struct {
+	rel, abs string
+	info     os.FileInfo
+	sm       fileStatMeta
+	prev     *FileEntry
+}
+
+// fileResult is the outcome of analyzing one fileWork.
+type fileResult struct {
+	read         bool   // the file was read
+	excluded     string // exclusion reason, if excluded by content
+	unchanged    bool   // same content and parser version as prev
+	size         int64  // bytes read
+	cacheChecked bool
+	cacheHit     bool
+	entry        *FileEntry
+}
+
+// maxIndexWorkers bounds the parallel analysis of files.
+const maxIndexWorkers = 8
+
+// analyzeFiles runs fn for every work item on up to maxIndexWorkers
+// goroutines, storing each result at its item's index.
+func analyzeFiles(ctx context.Context, work []fileWork, results []fileResult, fn func(fileWork) fileResult) {
+	workers := runtime.NumCPU()
+	if workers > maxIndexWorkers {
+		workers = maxIndexWorkers
+	}
+	if workers > len(work) {
+		workers = len(work)
+	}
+	if workers <= 1 {
+		for i, w := range work {
+			if ctx.Err() != nil {
+				return
+			}
+			results[i] = fn(w)
+		}
+		return
+	}
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for n := 0; n < workers; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				results[i] = fn(work[i])
+			}
+		}()
+	}
+	for i := range work {
+		if ctx.Err() != nil {
+			break
+		}
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+}
+
+// analyzeFile reads and analyzes one file. It only touches the shared cache
+// (which is safe for concurrent use) and never the index itself.
+func analyzeFile(w fileWork, start time.Time, c *cache.Cache, useCache bool) fileResult {
+	data, err := os.ReadFile(w.abs)
+	if err != nil {
+		return fileResult{}
+	}
+	r := fileResult{read: true, size: int64(len(data))}
+	if isBinary(data) {
+		r.excluded = "binary"
+		return r
+	}
+	if security.ContainsSecret(firstKB(data, 64)) && looksLikeSecretFile(data) {
+		r.excluded = "secret content"
+		return r
+	}
+	h := hash(data)
+	if w.prev != nil && w.prev.Hash == h && w.prev.ParserVersion == ParserVersion {
+		r.unchanged = true
+		return r
+	}
+
+	// Try the content-addressed local artifact cache before parsing.
+	lang := Language(w.rel)
+	if useCache {
+		spec := fileAnalysisKeySpec(w.rel, lang, h)
+		if key, kerr := cache.ComputeKey(spec); kerr == nil {
+			r.cacheChecked = true
+			var cached cachedFileAnalysis
+			if hit, _, gerr := c.Get(key, cache.ArtifactFileAnalysis, &cached); gerr == nil && hit {
+				r.cacheHit = true
+				r.entry = &FileEntry{
+					Path:          w.rel,
+					Size:          w.info.Size(),
+					ModTime:       w.info.ModTime().UnixNano(),
+					CTime:         w.sm.CTime,
+					Inode:         w.sm.Inode,
+					IndexedAt:     start.UnixNano(),
+					ParserVersion: ParserVersion,
+					Hash:          h,
+					Lang:          cached.Lang,
+					Lines:         cached.Lines,
+					Tokens:        cached.Tokens,
+					IsTest:        cached.IsTest,
+					Generated:     cached.Generated,
+					Package:       cached.Package,
+					IsMain:        cached.IsMain,
+					Imports:       cached.Imports,
+					Symbols:       cached.Symbols,
+					Terms:         cached.Terms,
+				}
+				return r
+			}
+		}
+	}
+
+	e := buildEntry(w.rel, data, w.info, w.sm, start)
+	e.Hash = h
+	r.entry = e
+	if useCache {
+		c.RecordRecomputed(int64(len(data)))
+		_, _ = c.Put(fileAnalysisKeySpec(w.rel, lang, h), cachedFileAnalysis{
+			Lang:      e.Lang,
+			Lines:     e.Lines,
+			Tokens:    e.Tokens,
+			IsTest:    e.IsTest,
+			Generated: e.Generated,
+			Package:   e.Package,
+			IsMain:    e.IsMain,
+			Imports:   e.Imports,
+			Symbols:   e.Symbols,
+			Terms:     e.Terms,
+		}, cache.PutOptions{})
+	}
+	return r
 }
 
 func fileAnalysisKeySpec(rel, lang, contentHash string) cache.KeySpec {

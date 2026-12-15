@@ -8,6 +8,8 @@
 //	FAKE_RECORD    file that receives argv and stdin (JSON lines) for assertions
 //	FAKE_WRITE     relative path the fake "edits" in scenario edit/fail_then_fix
 //	FAKE_RATE_LIMIT  when set, claude emits a rate_limit_event (utilization 0.42)
+//	FAKE_CLAUDE_CRASH when set, a claude task run prints a Bun runtime crash
+//	                 report to stderr and exits 134 without a result
 //	FAKE_AGY_USAGE   JSON printed by `agy usage --json` (default: a fixture)
 //	FAKE_AGY_VERSION version printed by `agy --version` (default 1.5.9)
 //	FAKE_AGY_MODELS  output of `agy models` (default: AgyModelsFixture)
@@ -48,6 +50,17 @@ Options:
   --verbose                Override verbose mode setting from config
 Commands:
   auth                     Manage authentication
+`
+
+// BunCrashReport is the shape of the stderr a Bun-based CLI prints when its
+// runtime panics (as reported by a real Claude Code crash).
+const BunCrashReport = `malloc: pointer is not the start of an allocated block: 0x76ec4d4b39
+============================================================
+Bun v1.5.0 (c7e9f9674) Linux arm64
+panic: malloc: pointer is not the start of an allocated block
+oh no: Bun has crashed. This indicates a bug in Bun, not your code.
+
+ https://bun.report/1.5.0/La1c7e9f96kgggkwBugogCmgs30I
 `
 
 // AgyHelp mirrors the documented `agy` flags.
@@ -275,6 +288,10 @@ func fakeClaude(args []string) int {
 	}
 	stdin, _ := io.ReadAll(os.Stdin)
 	record(args, string(stdin))
+	if os.Getenv("FAKE_CLAUDE_CRASH") != "" {
+		fmt.Fprint(os.Stderr, BunCrashReport)
+		return 134
+	}
 	sid := argAfter(args, "--resume")
 	if sid != "" && os.Getenv("FAKE_RESUME_MISSING") != "" {
 		// The native CLI no longer has the conversation being resumed.

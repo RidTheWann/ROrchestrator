@@ -67,10 +67,10 @@ func (a *Adapter) Detect(ctx context.Context) (provider.Installation, error) {
 	}
 	return provider.CachedDetect(Name, p, func() (provider.Installation, error) {
 		inst := provider.Installation{Path: p}
-		if r, err := provider.RunQuick(ctx, p, 15*time.Second, "--version"); err == nil && r.ExitCode == 0 {
-			inst.Version = provider.ParseVersion(string(r.Stdout))
+		v, verr, r, err := provider.VersionAndHelp(ctx, p, 15*time.Second)
+		if verr == nil && v.ExitCode == 0 {
+			inst.Version = provider.ParseVersion(string(v.Stdout))
 		}
-		r, err := provider.RunQuick(ctx, p, 15*time.Second, "--help")
 		if err != nil {
 			return inst, fmt.Errorf("claude --help: %w", err)
 		}
@@ -616,6 +616,8 @@ func (p *Parser) Finish(res procexec.Result, runErr error) provider.Event {
 	switch {
 	case runErr != nil:
 		err = errors.Join(provider.ErrExecution, runErr)
+	case provider.CrashDetail(res, stderr) != "":
+		err = fmt.Errorf("%w: %s", provider.ErrCrashed, provider.CrashDetail(res, stderr))
 	default:
 		cat := provider.ClassifyStderr(stderr)
 		msg := provider.Truncate(lastLine(stderr), 300)

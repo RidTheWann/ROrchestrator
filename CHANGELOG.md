@@ -3,6 +3,75 @@
 All notable changes to ROrchestrator are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); dates are release dates (UTC).
 
+## [1.0.0] — 2026-12-15
+
+First stable release. Configuration files, session records, caches and
+`--json` output from 0.9.x keep working unchanged; `--json` only gains fields.
+
+### Added
+
+- **Provider CLI crash diagnosis.** When a provider CLI crashes (a Bun or
+  Node.js runtime crash report, a Go panic with its goroutine dump, or
+  termination by `SIGABRT`, `SIGSEGV`, `SIGILL`, `SIGBUS`, `SIGFPE` or
+  `SIGTRAP`), the task fails with `provider CLI crashed` and the first line of
+  the crash, for example `the Bun runtime inside the CLI crashed: panic:
+  malloc: ...`, instead of a generic execution error. Termination by
+  `SIGKILL` is reported as `the CLI was killed by SIGKILL (often the system
+  running out of memory)` in the same category. Timeouts and Ctrl+C are never
+  reported as crashes. A Node.js or Go crash report without a crash signal
+  could come from a program the CLI ran, so it counts only when stderr shows
+  no sign-in, rate-limit or availability error; those keep their category
+  (an authentication failure still never fails over).
+  - New failure category `provider_crash`. In `auto` mode with
+    `general.auto_failover = true` it fails over like a temporary error: only
+    when the workspace is provably unchanged and the session is not resumed.
+  - With a pinned provider, the warning says the CLI itself crashed, how to
+    reproduce it, and which other provider can be used meanwhile.
+  - Exit code `5` (provider execution failed), as before.
+- **Time breakdown.** Run reports have `timings` (`index`, `providers_wait`,
+  `prepare`, `agent`, `other`) and each invocation a `duration`, shown as
+  `Time spent` in `RO run` and `Time:` in interactive mode, so time spent in
+  ROrchestrator is told apart from time spent in the provider CLI.
+- **Mistyped commands are not sent as tasks.** `RO Doctor` (a command name in
+  another letter case, alone or followed only by flags) stops with
+  `did you mean RO doctor?` and exit code `2` instead of running the word as a
+  coding task. In interactive mode a lone command word without its `/`
+  (`exit`, `doctor`, `undo`, ...) prints which command it names and runs
+  nothing. Sentences are tasks as before; there is no fuzzy matching.
+
+### Changed
+
+- **Much faster cold start on large projects.** Measured with fake provider
+  CLIs: a cold index of 3,000 real source files went from 8.6s to 1.2s and
+  5,000 small files from 35s to 3.4s; warm runs are not slower.
+  - The local cache tracks its entry count and size in memory and prunes only
+    when over `max_entries` / `max_size_mb` (or a single entry is over a
+    quarter of the size limit), plus a full sweep for expired entries at most
+    once a day (marker file `last-sweep` in the cache directory). Before, every
+    64 writes re-read and verified every entry.
+  - A write that puts the cache over a limit evicts least-recently-used
+    entries down to 90% of that limit (before: to exactly the limit), so a
+    full cache is not rescanned on every write. The limits themselves are
+    unchanged. Each process counts its own writes, so processes running at
+    the same time can exceed the limits briefly until one of them prunes.
+  - Cache entries are written atomically (temporary file and rename) without
+    an `fsync` each, because they can always be rebuilt and every read checks
+    them. Session, checkpoint and configuration files are still synced.
+  - Changed files are read, checked and analyzed by up to 8 workers; results
+    are merged in listing order, so the index and its statistics are the same
+    as before.
+  - Secret detection and redaction skip patterns whose required literal text
+    (for example `sk-ant-`, `ghp_`, `-----BEGIN `) is absent. Results are
+    identical, which tests and a fuzz test check against the unfiltered
+    patterns.
+  - Provider detection runs at the same time as indexing, and each CLI's
+    `--version` and `--help` are read at the same time.
+  - In interactive mode, a sign-in the CLI confirmed is reused by tasks for up
+    to 10 minutes instead of running the CLI's auth status command before
+    every task. Only a confirmed sign-in is remembered; an authentication
+    failure forgets it at once; `/status`, `/provider` (without arguments),
+    `/account` and `/doctor` always ask the CLI again. Nothing is written to disk.
+
 ## [0.9.5] — 2026-12-15
 
 ### Added
