@@ -79,7 +79,8 @@ func (e *Engine) partnerPlan(ctx context.Context, rep *RunReport, d router.Decis
 	e.Out.Stage("Collaborate", d.Partner+" drafts a plan for "+d.Primary)
 	task := "Another agent (" + d.Primary + ") will implement the task below. Write a short implementation plan for it: " +
 		"the files to change, the steps in order, and the risks and edge cases to handle. " +
-		"Do not modify files and do not write the full code.\nTask: " + rep.Task
+		"Do not modify files and do not write the full code. You run read-only: shell commands are denied, " +
+		"so do not run any; read and search files with your file tools and the context given here.\nTask: " + rep.Task
 	pack := contextpack.Build(contextpack.Input{Task: task, Role: contextpack.RoleAnswer, Constraints: baseConstraints(contextpack.RoleAnswer),
 		Selection: sel, ProjectSummary: e.projectSummary(idx), Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression})
 	var snap *gitx.Snapshot
@@ -97,6 +98,9 @@ func (e *Engine) partnerPlan(ctx context.Context, rep *RunReport, d router.Decis
 	if inv.Status != "ok" || inv.Result == nil || strings.TrimSpace(inv.Result.Text) == "" {
 		if ctx.Err() == nil {
 			why := inv.Error
+			if inv.Result != nil && len(inv.Result.PermissionDenials) > 0 {
+				why = "read-only mode denied " + inv.Result.PermissionDenials[0]
+			}
 			if why == "" {
 				why = "no plan returned"
 			}

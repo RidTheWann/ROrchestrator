@@ -290,6 +290,9 @@ type Parser struct {
 	usage     provider.Usage
 	toolSeen  map[int]bool
 	badLines  int
+	// denied holds the tool calls agy refused because they needed an
+	// approval a headless run cannot give ("permission check failed ...").
+	denied []string
 }
 
 type envelope struct {
@@ -454,6 +457,9 @@ func (p *Parser) step(s *stepUpdate) []provider.Event {
 			evs = append(evs, provider.Event{Type: provider.EventToolUse, Tool: name, Detail: detail})
 		}
 		if s.ToolInfo != nil && s.ToolInfo.Error != nil {
+			if msg := strings.TrimSpace(s.ToolInfo.Error.Message); isPermissionMessage(msg) {
+				p.denied = append(p.denied, provider.Truncate(security.Redact(name+": "+msg), 600))
+			}
 			evs = append(evs, provider.Event{Type: provider.EventToolResult, Tool: name, IsError: true,
 				Detail: provider.Truncate(security.Redact(s.ToolInfo.Error.Message), 200)})
 		}
@@ -465,7 +471,7 @@ func (p *Parser) step(s *stepUpdate) []provider.Event {
 // Finish implements provider.StreamParser.
 func (p *Parser) Finish(res procexec.Result, runErr error) provider.Event {
 	stderr := security.Redact(strings.TrimSpace(string(res.Stderr)))
-	denials := permissionNotices(stderr)
+	denials := append(append([]string(nil), p.denied...), permissionNotices(stderr)...)
 	if p.result != nil {
 		p.result.ExitCode = res.ExitCode
 		if p.result.StderrTail == "" {
@@ -509,13 +515,22 @@ func (p *Parser) Finish(res procexec.Result, runErr error) provider.Event {
 func permissionNotices(stderr string) []string {
 	var out []string
 	for _, l := range strings.Split(stderr, "\n") {
-		ll := strings.ToLower(l)
-		if strings.Contains(ll, "permission") && (strings.Contains(ll, "denied") || strings.Contains(ll, "not granted") || strings.Contains(ll, "requires approval")) {
+		if isPermissionMessage(l) {
 			// Long enough to keep agy's own advice (an example allow rule).
 			out = append(out, provider.Truncate(strings.TrimSpace(l), 600))
 		}
 	}
 	return out
+}
+
+// isPermissionMessage reports whether an agy message says an action was
+// refused for want of approval, e.g. "permission denied" or, for a shell
+// command outside the terminal sandbox, "permission check failed for
+// unsandboxed ...".
+func isPermissionMessage(msg string) bool {
+	ll := strings.ToLower(msg)
+	return strings.Contains(ll, "permission") && (strings.Contains(ll, "denied") || strings.Contains(ll, "not granted") ||
+		strings.Contains(ll, "requires approval") || strings.Contains(ll, "check failed"))
 }
 
 func summarizeParams(raw json.RawMessage) string {
