@@ -351,6 +351,30 @@ func (e *Engine) allowPersonalTools(providerName string, a *account.Account, wor
 	}
 }
 
+// useBrowser turns on Claude in Chrome for the run when [computer] browser
+// is on and the provider can do it; otherwise it says why once.
+func (e *Engine) useBrowser(ctx context.Context, p provider.Provider, providerName string, req *provider.TaskRequest) {
+	if e.Cfg == nil || !e.Cfg.Computer.Browser || req.Permission == provider.PermReadOnly {
+		return
+	}
+	if providerName != "claude" {
+		e.inheritWarn("browser:"+providerName, providerName+" cannot control the browser from a headless run; computer use works with Claude Code (use /provider claude)")
+		return
+	}
+	inst, err := p.Detect(ctx)
+	if err != nil {
+		return
+	}
+	if !inst.Capabilities.Has("--chrome") {
+		e.inheritWarn("browser:no-chrome", "this Claude Code version has no --chrome flag, so the browser is not used (update it with `claude update`)")
+		return
+	}
+	req.Browser = true
+	if e.mcpNotes.first("browser") {
+		e.Out.Info("Claude in Chrome is on: Claude Code can open pages, click, type and read them in your Chrome (needs the Claude in Chrome extension)")
+	}
+}
+
 func (e *Engine) inheritWarn(key, msg string) {
 	if e.mcpNotes.first("warn:" + key) {
 		e.Out.Warn(msg)

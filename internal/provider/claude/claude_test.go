@@ -242,3 +242,24 @@ func TestBuildArgsInheritedMCPAndPlugins(t *testing.T) {
 		t.Fatalf("plugin-dir without the flag: %v", err)
 	}
 }
+
+func TestBuildArgsBrowser(t *testing.T) {
+	caps := ParseCapabilities(providertest.ClaudeHelp)
+	args, err := BuildArgs(provider.TaskRequest{Browser: true, Permission: provider.PermEdit, AllowedTools: []string{"Skill"}}, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, " --chrome ") || !strings.Contains(joined, "--allowedTools Skill,"+BrowserToolRule) {
+		t.Fatalf("args %q", joined)
+	}
+	// Read-only runs never get the browser.
+	args, err = BuildArgs(provider.TaskRequest{Browser: true, Permission: provider.PermReadOnly}, caps)
+	if err != nil || strings.Contains(strings.Join(args, " "), "chrome") {
+		t.Fatalf("read-only: %v %v", args, err)
+	}
+	old := ParseCapabilities(strings.ReplaceAll(providertest.ClaudeHelp, "--chrome", "--other"))
+	if _, err := BuildArgs(provider.TaskRequest{Browser: true}, old); !errors.Is(err, provider.ErrUnsupported) {
+		t.Fatalf("browser without --chrome: %v", err)
+	}
+}

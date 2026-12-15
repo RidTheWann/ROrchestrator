@@ -31,6 +31,7 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	isolate := fs.Bool("isolate", false, "run in a new git worktree on a separate branch")
 	yes := fs.Bool("yes", false, "confirm potentially dangerous settings (required for --permission full in non-interactive use)")
 	showPrompt := fs.Bool("show-prompt", false, "with --dry-run, print the full prompt")
+	browser := fs.Bool("browser", false, "let Claude Code use your Chrome for this run (Claude in Chrome; see [computer] browser)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -60,6 +61,9 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	root, cfg, err := a.load(ctx)
 	if err != nil {
 		return err
+	}
+	if *browser {
+		cfg.Computer.Browser = true
 	}
 	opts := orchestrator.RunOptions{Task: task, Agent: *agent, Mode: *mode, DryRun: *dry, NoVerify: *noVerify,
 		NoReview: *noReview, Continue: *cont, SessionID: *sess, NewSession: *newSess, Permission: *perm,

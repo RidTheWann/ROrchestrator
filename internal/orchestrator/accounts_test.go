@@ -381,3 +381,21 @@ func TestNativeAccountInheritsNothing(t *testing.T) {
 		t.Fatalf("native login already has the personal config, args %q", args)
 	}
 }
+
+func TestBrowserTurnsOnClaudeInChrome(t *testing.T) {
+	e := setup(t, "edit")
+	e.cfg.Computer.Browser = true
+	out := &recordingReporter{}
+	eng := e.engine(t)
+	eng.Out = out
+	if _, err := eng.Run(context.Background(), RunOptions{Task: "Add a helper to the calc package"}); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(taskRecord(t, e.rec).Args, " ")
+	if !strings.Contains(args, "--chrome") || !strings.Contains(args, "mcp__claude-in-chrome") {
+		t.Fatalf("args %q", args)
+	}
+	if !strings.Contains(strings.Join(out.infos, "\n"), "Claude in Chrome is on") {
+		t.Fatalf("no notice: %v", out.infos)
+	}
+}

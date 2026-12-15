@@ -976,6 +976,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		AllowedTools: e.Cfg.Permissions.ClaudeAllowedTools, DisallowedTools: e.Cfg.Permissions.ClaudeDisallowedTools,
 	}
 	e.allowPersonalTools(a.provider, a.acct, a.workDir, &req)
+	e.useBrowser(ctx, p, a.provider, &req)
 	e.inheritPersonal(ctx, p, a.provider, a.acct, a.workDir, &req)
 	if a.resumed {
 		req.SessionID = a.sess.ProviderSessionID

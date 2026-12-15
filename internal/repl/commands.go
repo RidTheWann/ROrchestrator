@@ -53,6 +53,7 @@ var slashCommands = []struct {
 	{"/models", "Show models and capabilities (/models refresh|capabilities|<model>)"},
 	{"/effort", "Show or set thinking effort (/effort auto|low|medium|high|xhigh|max)"},
 	{"/routing", "Show or set model routing (/routing manual|auto|model-auto|effort-auto)"},
+	{"/computer", "Let Claude Code use your Chrome: open pages, click, type, read (/computer on|off)"},
 	{"/stats", "Show usage statistics (/stats cache for Cache Intelligence)"},
 	{"/doctor", "Run environment, provider CLI, and configuration diagnostics"},
 	{"/config", "Show effective merged configuration"},
@@ -80,6 +81,7 @@ func SlashCommandCompletions(prefix string) []string {
 		"/model", "/model default", "/model auto", "/model manual", "/model list",
 		"/models", "/models refresh", "/models capabilities ",
 		"/effort", "/effort auto", "/effort low", "/effort medium", "/effort high", "/effort xhigh", "/effort max",
+		"/computer", "/computer on", "/computer off",
 		"/routing", "/routing manual", "/routing auto", "/routing model-auto", "/routing effort-auto",
 		"/account", "/account list", "/account use ", "/account status", "/account default ",
 		"/accounts", "/quota", "/quota refresh", "/usage", "/history", "/history clear", "/update",
@@ -158,6 +160,8 @@ func (r *REPL) handleSlashCommand(ctx context.Context, raw string) (exit bool) {
 		r.cmdEffort(args)
 	case "/routing":
 		r.cmdRouting(args)
+	case "/computer", "/browser":
+		r.cmdComputer(args)
 	case "/account":
 		r.cmdAccount(ctx, args)
 	case "/accounts":

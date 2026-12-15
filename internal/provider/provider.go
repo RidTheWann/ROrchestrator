@@ -292,7 +292,11 @@ type TaskRequest struct {
 	// (Claude Code --mcp-config and --plugin-dir). Ignored by others.
 	MCPConfig  string
 	PluginDirs []string
-	ExtraArgs  []string
+	// Browser turns on Claude in Chrome (Claude Code --chrome): the agent
+	// can open pages, click, type and read them in the user's Chrome.
+	// Ignored by others and by read-only runs.
+	Browser   bool
+	ExtraArgs []string
 }
 
 // EventType classifies normalized agent events.

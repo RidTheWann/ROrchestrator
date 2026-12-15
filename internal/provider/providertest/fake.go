@@ -41,6 +41,7 @@ import (
 const ClaudeHelp = `Usage: claude [options] [command] [prompt]
 Options:
   --allowedTools, --allowed-tools <tools...>  Comma or space-separated list of tool names to allow
+  --chrome                 Turn on Claude in Chrome
   --disallowedTools, --disallowed-tools <tools...>
   --mcp-config <configs...>  Load MCP servers from JSON files or strings (space-separated)
   --input-format <format>  Input format (only works with --print): "text" (default), or "stream-json"

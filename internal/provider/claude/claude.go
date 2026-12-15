@@ -300,6 +300,9 @@ func (a *Adapter) ProfileAuthStatus(ctx context.Context, expectDir string) (Prof
 // LoginArgs is the official interactive sign-in command.
 func LoginArgs() []string { return []string{"auth", "login"} }
 
+// BrowserToolRule pre-approves the Claude in Chrome tools.
+const BrowserToolRule = "mcp__claude-in-chrome"
+
 // BuildArgs constructs the argv for a task. Only flags present in caps are
 // used; the prompt itself is sent on stdin so it never appears in process
 // listings and is not limited by argument-length limits.
@@ -365,6 +368,16 @@ func BuildArgs(req provider.TaskRequest, caps provider.Capabilities) ([]string, 
 	default: // edit
 		if caps.HasMode("acceptEdits") {
 			mode = "acceptEdits"
+		}
+	}
+	if req.Browser && req.Permission != provider.PermReadOnly {
+		if !caps.Has("--chrome") {
+			return nil, fmt.Errorf("%w: claude --chrome not detected (update Claude Code with `claude update`)", provider.ErrUnsupported)
+		}
+		args = append(args, "--chrome")
+		if req.Permission != provider.PermFull {
+			// The browser tools cannot be approved in a headless run.
+			allowed = append(allowed, BrowserToolRule)
 		}
 	}
 	if mode != "" {
