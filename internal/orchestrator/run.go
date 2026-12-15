@@ -962,12 +962,13 @@ func approvalHint(providerName, permission string) string {
 	switch providerName {
 	case "antigravity":
 		if permission != provider.PermAuto {
-			auto = "`/mode auto` (Shift+Tab) lets agy approve safe commands itself, where agy's terminal sandbox is available " +
-				"(agy 1.4.4+ on Windows, personal accounts; elsewhere agy keeps asking); "
+			auto = "`/mode auto` (Shift+Tab) lets agy approve safe commands itself where agy's terminal sandbox is available " +
+				"(personal accounts; on Windows agy 1.4.4+ and Windows 11 24H2 with the August 2026 update; without it agy falls back to asking); "
 		}
 		return "agy cannot ask for approval in a headless run, so it denies commands in `" + modeName(permission) + "` mode: " + auto +
 			"`/mode bypass` runs agy like Antigravity's Turbo preset (--dangerously-skip-permissions: every command without asking, only your agy deny rules apply); " +
-			"or allow specific commands for good under permissions.allow in agy's settings.json (~/.gemini/antigravity-cli/settings.json)"
+			"or allow specific commands for good under permissions.allow in ~/.gemini/antigravity-cli/settings.json " +
+			"(on Windows a rule must match the whole command line: command(regex:Get-ChildItem( .*)?))"
 	case "claude":
 		if permission != provider.PermAuto {
 			auto = "`/mode auto` (Shift+Tab) lets Claude Code approve safe actions itself; "
