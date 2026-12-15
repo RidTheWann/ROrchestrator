@@ -128,7 +128,7 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 | `/help` | Show interactive commands and keyboard shortcuts |
 | `/status` | Show project, provider availability/auth, cache status, and active sessions |
 | `/compete <task>` *(alias `/arena`)* | Run Claude Code vs Antigravity in parallel worktrees and score both objectively |
-| `/apply [best\|claude\|antigravity]` | Apply an Arena competitor's verified changes into your working tree |
+| `/apply [best\|claude\|antigravity]` | Apply an Arena competitor's changes into your working tree. `best` applies the winner only if its checks passed (name the candidate to apply it anyway); files you edited after the arena started are never overwritten |
 | `/plan [--critique] <task>` | Draft a read-only plan (with optional second-provider critique) |
 | `/execute` *(alias `/approve`)* | Execute the approved `/plan` from the current session |
 | `/diff [path...]` | Show colorized uncommitted git changes (secret hunks stripped) |
@@ -562,7 +562,9 @@ model = ""
 - **Zero credential access & zero telemetry**: No API keys, OAuth tokens, or private CLI credential stores are ever inspected, copied, or transmitted.
 - **Secret exclusion & redaction**: `.env*` (except `.example`/`.sample`/`.template`), private keys/certs, `id_rsa*`, `.npmrc`, `.netrc`, `.ssh`, `.aws`, and Terraform state/vars are never indexed or sent. Inline secrets (API keys, tokens, JWTs, auth headers, private key blocks) are redacted from prompts, cache entries, and logs.
 - **Prompt-injection defense**: Repository content is fenced inside `<untrusted-data>` blocks with a random per-prompt nonce, and common injection phrases are flagged.
-- **No shell execution & safe verification**: All subprocesses execute via explicit `argv` arrays with timeouts and process-group termination. Destructive or remote-mutating commands (`rm`, `sudo`, `curl`, `wget`, `git push`, `git reset`, `npm publish`) are blocked by policy.
+- **No shell execution & safe verification**: All subprocesses execute via explicit `argv` arrays with timeouts and process-group termination; background processes a check leaves behind are stopped when it exits. Destructive or remote-mutating commands (`rm`, `sudo`, `curl`, `wget`, `git push`, `git reset`, `npm publish`) are blocked by policy, including when hidden behind wrappers such as `env`, `xargs`, `nohup` or `timeout`, `find -exec`, or `git -c`.
+- **Git runs without repository-configured programs**: ROrchestrator's own git calls disable `core.fsmonitor`, hooks, and diff `textconv` drivers, so a repository's config cannot make them execute commands.
+- **Verification runs project code**: Auto-detected checks run your project's own build, lint, and test tooling, which the agent may just have edited (a test, a `package.json` script, a Gradle build file). Edits to sensitive paths are flagged, but for untrusted tasks prefer `--isolate` and review the changes before running them elsewhere.
 - **No destructive git operations**: ROrchestrator never commits, pushes, resets, or deletes branches. Sensitive file edits (`.github/workflows`, `.git/`, `.claude/`, `.gemini/`, `.rorch/config.toml`) are flagged in every run report.
 
 See [SECURITY.md](SECURITY.md) for vulnerability reporting.
@@ -652,7 +654,7 @@ Notes:
 
 ## Contributing & License
 
-Contributions, bug reports, and provider compatibility feedback are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions, bug reports, and provider compatibility feedback are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 Copyright 2026 the ROrchestrator authors. Licensed under the [Apache License, Version 2.0](LICENSE) (see [NOTICE](NOTICE) and [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)).
 
