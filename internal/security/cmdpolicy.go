@@ -35,10 +35,38 @@ var destructiveSubcommands = map[string][]string{
 	"kubectl": {"delete", "apply", "create", "replace", "patch", "scale", "drain"},
 }
 
+// wrapperCommands run another command given in their arguments, so the
+// policy must look through them (`env rm -rf /`, `xargs rm`).
+var wrapperCommands = map[string]bool{
+	"env": true, "xargs": true, "nohup": true, "nice": true, "timeout": true, "time": true,
+	"stdbuf": true, "ionice": true, "command": true, "exec": true, "busybox": true,
+	"setsid": true, "chrt": true, "taskset": true, "unbuffer": true, "watch": true,
+}
+
+// findActions are find(1) primaries that delete files or run commands.
+var findActions = map[string]bool{
+	"-delete": true, "-exec": true, "-execdir": true, "-ok": true, "-okdir": true,
+}
+
 // CommandPolicy decides whether an argv may be executed automatically.
 type CommandPolicy struct {
 	// AllowShell permits shell interpreters as argv[0]. Off by default.
 	AllowShell bool
+}
+
+// normalizeExe reduces a command to a comparable name: the last path segment
+// (either separator, so Windows paths work everywhere), lower case, without
+// a Windows executable suffix. "C:\Tools\CURL.EXE" becomes "curl".
+func normalizeExe(s string) string {
+	s = strings.ReplaceAll(s, `\`, "/")
+	if i := strings.LastIndex(s, "/"); i >= 0 {
+		s = s[i+1:]
+	}
+	s = strings.ToLower(s)
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".com"} {
+		s = strings.TrimSuffix(s, ext)
+	}
+	return s
 }
 
 // Check returns an error explaining why argv must not run automatically.
@@ -46,44 +74,74 @@ func (p CommandPolicy) Check(argv []string) error {
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return fmt.Errorf("empty command")
 	}
-	exe := strings.ToLower(filepath.Base(argv[0]))
+	for _, a := range argv {
+		if strings.Contains(a, "\x00") {
+			return fmt.Errorf("command argument contains NUL byte")
+		}
+	}
+	return p.check(argv)
+}
+
+func (p CommandPolicy) check(argv []string) error {
+	exe := normalizeExe(argv[0])
 	if shellInterpreters[exe] && !p.AllowShell {
 		return fmt.Errorf("command %q uses a shell interpreter; set security.allow_shell_commands=true in your user config to permit it", argv[0])
 	}
 	if destructiveCommands[exe] {
 		return fmt.Errorf("command %q is potentially destructive and is never run automatically", argv[0])
 	}
-	if subs, ok := destructiveSubcommands[exe]; ok && len(argv) > 1 {
-		for _, s := range subs {
-			if firstNonFlag(argv[1:]) == s {
-				return fmt.Errorf("command %q %q changes shared state and is never run automatically", argv[0], s)
+	args := argv[1:]
+	switch {
+	case wrapperCommands[exe]:
+		// Conservatively check every argument that could be the wrapped
+		// command, rather than parsing each wrapper's own options.
+		for i, a := range args {
+			n := normalizeExe(a)
+			if (shellInterpreters[n] && !p.AllowShell) || destructiveCommands[n] {
+				return fmt.Errorf("command %q runs %q, which is never run automatically", argv[0], a)
+			}
+			if _, ok := destructiveSubcommands[n]; ok {
+				if err := p.check(args[i:]); err != nil {
+					return err
+				}
+			}
+		}
+	case exe == "find":
+		for _, a := range args {
+			if findActions[a] {
+				return fmt.Errorf("command %q with %s can delete files or run commands and is never run automatically", argv[0], a)
+			}
+		}
+	case exe == "git":
+		// -c / --config-env can define aliases or settings that run commands.
+		for _, a := range args {
+			if a == "--" {
+				break
+			}
+			if a == "-c" || strings.HasPrefix(a, "--config-env") || strings.HasPrefix(a, "--exec-path") {
+				return fmt.Errorf("command %q with %s can run arbitrary commands and is never run automatically", argv[0], a)
 			}
 		}
 	}
-	for _, a := range argv {
-		if strings.Contains(a, "\x00") {
-			return fmt.Errorf("command argument contains NUL byte")
+	if subs, ok := destructiveSubcommands[exe]; ok {
+		// Look at every non-flag argument before "--", not only the first:
+		// an option's value (`npm --tag beta publish`) would otherwise be
+		// mistaken for the subcommand.
+		for _, a := range args {
+			if a == "--" {
+				break
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			for _, sub := range subs {
+				if strings.EqualFold(a, sub) {
+					return fmt.Errorf("command %q %q changes shared state and is never run automatically", argv[0], sub)
+				}
+			}
 		}
 	}
 	return nil
-}
-
-// flagsWithValue lists global options that consume the next argument, so the
-// subcommand is not mistaken for their value (e.g. `git -C dir reset`).
-var flagsWithValue = map[string]bool{"-C": true, "-c": true, "--git-dir": true, "--work-tree": true, "--namespace": true, "--prefix": true, "-H": true}
-
-func firstNonFlag(args []string) string {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if flagsWithValue[a] {
-			i++
-			continue
-		}
-		if !strings.HasPrefix(a, "-") {
-			return strings.ToLower(a)
-		}
-	}
-	return ""
 }
 
 // SensitiveChangePath reports whether a modified path deserves a warning in
