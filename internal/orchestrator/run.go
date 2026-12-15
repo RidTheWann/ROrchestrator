@@ -990,6 +990,9 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	if a.sess != nil {
 		sessStore.BeginExecution(a.sess, rep.RunID, a.role)
 	}
+	if ir, ok := e.Out.(InvocationReporter); ok {
+		ir.Invocation(InvocationInfo{Provider: a.provider, Account: accountID(a.acct), Model: model, Effort: effort, Role: a.role})
+	}
 	ch, err := p.Execute(ctx, req)
 	if err == nil {
 		res, err = provider.Collect(ch, func(ev provider.Event) {

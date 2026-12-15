@@ -39,3 +39,24 @@ func TestNum(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderMark(t *testing.T) {
+	var b bytes.Buffer
+	c := New(&b, "always")
+	c.SetASCII(false)
+	if m := c.ProviderMark("claude"); !strings.Contains(m, "38;5;208") || !strings.Contains(m, "●") {
+		t.Errorf("claude mark %q", m)
+	}
+	if m := c.ProviderMark("antigravity"); !strings.Contains(m, "38;5;75") || !strings.Contains(m, "◆") {
+		t.Errorf("agy mark %q", m)
+	}
+	plain := New(&b, "never")
+	plain.SetASCII(false)
+	if m := plain.ProviderMark("claude"); m != "●" {
+		t.Errorf("plain claude mark %q", m)
+	}
+	plain.SetASCII(true)
+	if m, a := plain.ProviderMark("claude"), plain.ProviderMark("antigravity"); m != "*" || a != "#" {
+		t.Errorf("ascii marks %q %q", m, a)
+	}
+}

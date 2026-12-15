@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/RidTheWann/ROrchestrator/internal/config"
@@ -325,5 +326,31 @@ func TestMemorySummaryIsFactual(t *testing.T) {
 	txt := m.Items[0].Text
 	if !strings.Contains(txt, "calc/helper.go") || !strings.Contains(txt, "verified by ROrchestrator") || !strings.Contains(txt, "go test") {
 		t.Fatalf("summary not factual: %q", txt)
+	}
+}
+
+// invocationRecorder records InvocationReporter calls.
+type invocationRecorder struct {
+	NopReporter
+	mu    sync.Mutex
+	infos []InvocationInfo
+}
+
+func (r *invocationRecorder) Invocation(i InvocationInfo) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.infos = append(r.infos, i)
+}
+
+func TestReporterLearnsEachInvocation(t *testing.T) {
+	e := setup(t, "edit")
+	eng := e.engine(t)
+	rec := &invocationRecorder{}
+	eng.Out = rec
+	if _, err := eng.Run(context.Background(), RunOptions{Task: "Add a helper to the calc package"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.infos) == 0 || rec.infos[0].Provider != "claude" || rec.infos[0].Role != "implement" {
+		t.Fatalf("invocations %+v", rec.infos)
 	}
 }

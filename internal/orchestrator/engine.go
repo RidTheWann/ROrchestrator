@@ -39,6 +39,23 @@ type Reporter interface {
 	AgentEvent(providerName string, ev provider.Event)
 }
 
+// InvocationInfo identifies one provider invocation: who answers, with
+// which account, model and thinking effort, and in which role.
+type InvocationInfo struct {
+	Provider string
+	Account  string // "" for the provider's native login
+	Model    string // "" when the CLI default is used
+	Effort   string
+	Role     string
+}
+
+// InvocationReporter is optionally implemented by a Reporter that wants to
+// know, right before each provider invocation starts, who runs it (for
+// example to print a response header).
+type InvocationReporter interface {
+	Invocation(InvocationInfo)
+}
+
 // NopReporter discards everything.
 type NopReporter struct{}
 
