@@ -42,7 +42,13 @@ type Editor struct {
 	editorCmd string
 	// frame, when set, draws the interactive input inside a box.
 	frame *Frame
+	// draft is put in the input when the next line is read (text typed
+	// while a task ran).
+	draft string
 }
+
+// SetDraft puts text in the input the next time a line is read.
+func (e *Editor) SetDraft(text string) { e.draft = text }
 
 // SetFrame draws the interactive input inside f (nil restores the plain
 // prompt line). It has no effect on piped input.
@@ -158,6 +164,16 @@ func (e *Editor) Width() int {
 		}
 	}
 	return 80
+}
+
+// Height returns the terminal row count, or 0 when unknown.
+func (e *Editor) Height() int {
+	if e.outFile != nil && term.IsTerminal(int(e.outFile.Fd())) {
+		if _, h, err := term.GetSize(int(e.outFile.Fd())); err == nil && h > 0 {
+			return h
+		}
+	}
+	return 0
 }
 
 // ReadPrompt reads a complete single-line or multiline user prompt.
@@ -322,6 +338,12 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 	prevCursorRow := 0
 	inPaste := false
 	var pastedLines []string
+	if e.draft != "" {
+		lines := strings.Split(e.draft, "\n")
+		pastedLines, buf = lines[:len(lines)-1], []rune(lines[len(lines)-1])
+		cursor = len(buf)
+		e.draft = ""
+	}
 	var redraw func()
 	// Ctrl+R reverse history search state.
 	searching := false
@@ -439,7 +461,7 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 	// replaced by the echoed text.
 	submitLine := func(text string) {
 		if fv != nil {
-			_, _ = io.WriteString(e.out, fv.echo(origPrompt, text, first))
+			_, _ = io.WriteString(e.out, fv.echo(origPrompt, text, first, e.Width()))
 			return
 		}
 		finishLine()

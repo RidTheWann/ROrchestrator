@@ -207,6 +207,12 @@ type TaskReporter struct {
 	quiet   bool
 	// live is set while the activity indicator owns the bottom line.
 	live bool
+	// onStage, when set, receives the current activity ("Gathering
+	// context") for an indicator drawn elsewhere (the dock).
+	onStage func(string)
+	// printed is set once anything was printed: a new response header is
+	// then set apart by a blank line.
+	printed bool
 
 	// Per provider (Arena runs two at once): Markdown state, partial line
 	// of streamed text, whether its response header is printed for the
@@ -232,6 +238,20 @@ func NewTaskReporter(out *ui.Printer, quiet, verbose bool) *TaskReporter {
 	return &TaskReporter{out: out, quiet: quiet, verbose: verbose,
 		md: map[string]*mdRenderer{}, pending: map[string]*strings.Builder{}, header: map[string]bool{},
 		seen: map[string]bool{}, info: map[string]orchestrator.InvocationInfo{}}
+}
+
+// SetActivity sends the current activity to f instead of drawing an
+// indicator: preparation stages then collapse into it.
+func (t *TaskReporter) SetActivity(f func(string)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.onStage, t.live = f, f != nil
+}
+
+// println prints a line of the response.
+func (t *TaskReporter) println(s string) {
+	t.printed = true
+	t.out.Println(s)
 }
 
 // SetLive tells the reporter whether a live activity indicator is shown
@@ -325,7 +345,7 @@ func (t *TaskReporter) pendingLen() int {
 func (t *TaskReporter) flushLocked() {
 	for name, b := range t.pending {
 		if b.Len() > 0 {
-			t.out.Println(t.prefix(name) + t.mdFor(name).Line(b.String()))
+			t.println(t.prefix(name) + t.mdFor(name).Line(b.String()))
 			b.Reset()
 		}
 	}
@@ -356,6 +376,9 @@ func (t *TaskReporter) headerLocked(name string) {
 		return
 	}
 	t.header[name], t.seen[name] = true, true
+	if t.printed {
+		t.println("")
+	}
 	parts := []string{t.out.Bold(t.out.ProviderColor(name, displayProvider(name)))}
 	in := t.info[name]
 	for _, v := range []string{in.Account, in.Model, in.Effort} {
@@ -363,7 +386,7 @@ func (t *TaskReporter) headerLocked(name string) {
 			parts = append(parts, v)
 		}
 	}
-	t.out.Println(t.out.ProviderMark(name) + " " + strings.Join(parts, t.out.Dim(" · ")))
+	t.println(t.out.ProviderMark(name) + " " + strings.Join(parts, t.out.Dim(" · ")))
 }
 
 func displayProvider(name string) string {
@@ -418,6 +441,9 @@ func (t *TaskReporter) Stage(name, detail string) {
 		label = name
 	}
 	t.stage = label
+	if t.onStage != nil {
+		t.onStage(label)
+	}
 	if prep && t.live && !t.verbose {
 		return
 	}
@@ -430,7 +456,7 @@ func (t *TaskReporter) Stage(name, detail string) {
 	case prep:
 		line = t.out.Dim(t.out.G().Stage + " " + name + " · " + detail)
 	}
-	t.out.Println(line)
+	t.println(line)
 }
 
 // Info implements orchestrator.Reporter.
@@ -444,7 +470,7 @@ func (t *TaskReporter) Info(msg string) {
 		strings.HasPrefix(msg, "skipped") || strings.HasPrefix(msg, "router: ") {
 		t.clearLocked()
 		t.flushLocked()
-		t.out.Println("  " + t.out.Dim(msg))
+		t.println("  " + t.out.Dim(msg))
 	}
 }
 
@@ -454,6 +480,7 @@ func (t *TaskReporter) Warn(msg string) {
 	defer t.mu.Unlock()
 	t.clearLocked()
 	t.flushLocked()
+	t.printed = true
 	t.out.Warn(msg)
 }
 
@@ -475,7 +502,7 @@ func (t *TaskReporter) AgentEvent(providerName string, ev provider.Event) {
 		if ev.Detail != "" {
 			call += t.out.Dim("(" + ev.Detail + ")")
 		}
-		t.out.Println(t.prefix(providerName) + t.out.ProviderColor(providerName, g.Tool) + " " + call)
+		t.println(t.prefix(providerName) + t.out.ProviderColor(providerName, g.Tool) + " " + call)
 		return
 	case provider.EventToolResult:
 		if !ev.IsError {
@@ -487,7 +514,7 @@ func (t *TaskReporter) AgentEvent(providerName string, ev provider.Event) {
 		if msg == "" {
 			msg = "failed"
 		}
-		t.out.Println(t.prefix(providerName) + "  " + t.out.Dim(g.ToolResult+" ") + t.out.Red(truncateText(msg, 200)))
+		t.println(t.prefix(providerName) + "  " + t.out.Dim(g.ToolResult+" ") + t.out.Red(truncateText(msg, 200)))
 		return
 	default:
 		if ev.Type == provider.EventWarning || t.verbose {
@@ -511,7 +538,7 @@ func (t *TaskReporter) AgentEvent(providerName string, ev provider.Event) {
 		if i < 0 {
 			break
 		}
-		t.out.Println(t.prefix(providerName) + t.mdFor(providerName).Line(strings.TrimRight(buf[:i], "\r")))
+		t.println(t.prefix(providerName) + t.mdFor(providerName).Line(strings.TrimRight(buf[:i], "\r")))
 		b.Reset()
 		b.WriteString(buf[i+1:])
 	}

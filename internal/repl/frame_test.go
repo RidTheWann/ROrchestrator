@@ -101,7 +101,7 @@ func TestFrameRenderAndEcho(t *testing.T) {
 		t.Fatalf("redraw does not return to the top border: %q", again)
 	}
 
-	echo := v.echo("> ", "hi!", true)
+	echo := v.echo("> ", "hi!", true, 30)
 	if echo != "\x1b[1A\r\x1b[J> hi!\r\n" {
 		t.Fatalf("echo = %q", echo)
 	}
@@ -132,7 +132,7 @@ func TestFrameASCII(t *testing.T) {
 	if !strings.Contains(out, "+----") || !strings.Contains(out, "| > x") {
 		t.Fatalf("ascii render = %q", out)
 	}
-	if echo := v.echo("> ", "x", true); !strings.HasSuffix(echo, "> x\r\n") {
+	if echo := v.echo("> ", "x", true, 20); !strings.HasSuffix(echo, "> x\r\n") {
 		t.Fatalf("default echo = %q", echo)
 	}
 }
