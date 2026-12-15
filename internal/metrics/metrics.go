@@ -29,10 +29,9 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/store"
 )
 
-// recordVersion 3 adds AccountID. Older records keep an empty AccountID,
-// which means the provider's native login (the only identity before
-// accounts existed); they are read without loss.
-const recordVersion = 3
+// recordVersion 4 adds optional TaskType and ErrorCategory fields for local
+// historical reliability signals. Older v1-v3 records are read without loss.
+const recordVersion = 4
 
 // LocalMetrics are locally measured, non-estimated operational counters.
 // They are strictly distinct from provider-reported token metrics.
@@ -96,7 +95,9 @@ type Record struct {
 	Model           string         `json:"model,omitempty"`
 	Effort          string         `json:"effort,omitempty"`
 	Role            string         `json:"role"`
+	TaskType        string         `json:"task_type,omitempty"`
 	Status          string         `json:"status"` // ok | error | canceled
+	ErrorCategory   string         `json:"error_category,omitempty"`
 	Resumed         bool           `json:"resumed,omitempty"`
 	DurationMS      int64          `json:"duration_ms"`
 	Reported        provider.Usage `json:"reported"`
@@ -394,4 +395,189 @@ func AggregateCache(recs []Record, localSnap cache.Snapshot, since time.Time) Ca
 			EstimatedStablePrefixTokens: e.StablePrefixTokens,
 		},
 	}
+}
+
+// ---- local verification outcomes & historical provider performance ---------
+
+const outcomeVersion = 1
+
+// Outcome records the local verification result of a completed implementation
+// run. Kept in .rorch/outcomes.jsonl separate from metrics.jsonl so per-call
+// invocation metrics remain strictly one line per provider call.
+type Outcome struct {
+	V           int       `json:"v"`
+	Time        time.Time `json:"time"`
+	RunID       string    `json:"run_id"`
+	Provider    string    `json:"provider"`
+	TaskType    string    `json:"task_type,omitempty"`
+	Passed      bool      `json:"passed"`
+	ChecksRan   int       `json:"checks_ran"`
+	ChecksFail  int       `json:"checks_fail"`
+	FixAttempts int       `json:"fix_attempts,omitempty"`
+	DurationMS  int64     `json:"duration_ms,omitempty"`
+}
+
+// OutcomePath returns the local verification outcomes file of a project.
+func OutcomePath(root string) string { return filepath.Join(store.Dir(root), "outcomes.jsonl") }
+
+// AppendOutcome appends a verification outcome locally (0600).
+func AppendOutcome(root string, o Outcome) error {
+	mu.Lock()
+	defer mu.Unlock()
+	o.V = outcomeVersion
+	if o.Time.IsZero() {
+		o.Time = time.Now().UTC()
+	}
+	b, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(store.Dir(root), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(OutcomePath(root), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(b, '\n'))
+	return err
+}
+
+// LoadOutcomes reads local verification outcomes, skipping malformed lines.
+func LoadOutcomes(root string) ([]Outcome, error) {
+	f, err := os.Open(OutcomePath(root))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+	var out []Outcome
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 32<<10), 2<<20)
+	for sc.Scan() {
+		var o Outcome
+		if json.Unmarshal(sc.Bytes(), &o) != nil || o.V < 1 || o.V > outcomeVersion {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out, sc.Err()
+}
+
+// ProviderPerf aggregates strictly local, observed historical reliability and
+// verification signals for one provider. Never fabricated and never sent
+// anywhere.
+type ProviderPerf struct {
+	Provider            string `json:"provider"`
+	Observations        int    `json:"observations"` // non-canceled invocations
+	Successes           int    `json:"successes"`
+	Errors              int    `json:"errors"`
+	VerifiedRuns        int    `json:"verified_runs,omitempty"`
+	VerificationPasses  int    `json:"verification_passes,omitempty"`
+	VerificationFails   int    `json:"verification_fails,omitempty"`
+	AvgDurationMS       int64  `json:"avg_duration_ms,omitempty"`
+	RecentFailureStreak int    `json:"recent_failure_streak,omitempty"`
+	LastErrorCategory   string `json:"last_error_category,omitempty"`
+	TaskObservations    int    `json:"task_observations,omitempty"`
+	TaskSuccesses       int    `json:"task_successes,omitempty"`
+}
+
+// AggregateProviderPerformance computes per-provider reliability statistics
+// from local invocation records and verification outcomes after since.
+// User-canceled invocations are excluded from observations. RecentFailureStreak
+// counts consecutive errors at the end of a provider's recent window (within
+// 24h of now) so stale historical outages do not persist indefinitely.
+func AggregateProviderPerformance(recs []Record, outcomes []Outcome, since, now time.Time, taskType string) map[string]ProviderPerf {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	type acc struct {
+		perf        ProviderPerf
+		okDurSum    int64
+		okDurCount  int64
+		nonCanceled []Record
+	}
+	by := map[string]*acc{}
+	get := func(prov string) *acc {
+		a := by[prov]
+		if a == nil {
+			a = &acc{perf: ProviderPerf{Provider: prov}}
+			by[prov] = a
+		}
+		return a
+	}
+	for _, r := range recs {
+		if r.Provider == "" || r.Status == "canceled" {
+			continue
+		}
+		if !since.IsZero() && r.Time.Before(since) {
+			continue
+		}
+		a := get(r.Provider)
+		a.perf.Observations++
+		if r.Status == "ok" {
+			a.perf.Successes++
+			if r.DurationMS > 0 {
+				a.okDurSum += r.DurationMS
+				a.okDurCount++
+			}
+		} else {
+			a.perf.Errors++
+		}
+		if taskType != "" && r.TaskType == taskType {
+			a.perf.TaskObservations++
+			if r.Status == "ok" {
+				a.perf.TaskSuccesses++
+			}
+		}
+		a.nonCanceled = append(a.nonCanceled, r)
+	}
+	for _, o := range outcomes {
+		if o.Provider == "" || o.ChecksRan <= 0 {
+			continue
+		}
+		if !since.IsZero() && o.Time.Before(since) {
+			continue
+		}
+		a := get(o.Provider)
+		a.perf.VerifiedRuns++
+		if o.Passed {
+			a.perf.VerificationPasses++
+		} else {
+			a.perf.VerificationFails++
+		}
+	}
+	recentCutoff := now.Add(-24 * time.Hour)
+	out := make(map[string]ProviderPerf, len(by))
+	for prov, a := range by {
+		if a.okDurCount > 0 {
+			a.perf.AvgDurationMS = a.okDurSum / a.okDurCount
+		}
+		// Compute trailing consecutive failure streak within the recent 24h window.
+		sort.SliceStable(a.nonCanceled, func(i, j int) bool {
+			return a.nonCanceled[i].Time.Before(a.nonCanceled[j].Time)
+		})
+		streak := 0
+		lastErrCat := ""
+		for i := len(a.nonCanceled) - 1; i >= 0; i-- {
+			r := a.nonCanceled[i]
+			if !r.Time.IsZero() && r.Time.Before(recentCutoff) {
+				break
+			}
+			if r.Status == "ok" {
+				break
+			}
+			streak++
+			if lastErrCat == "" && r.ErrorCategory != "" {
+				lastErrCat = r.ErrorCategory
+			}
+		}
+		a.perf.RecentFailureStreak = streak
+		a.perf.LastErrorCategory = lastErrCat
+		out[prov] = a.perf
+	}
+	return out
 }

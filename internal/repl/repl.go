@@ -36,6 +36,8 @@ type Options struct {
 	HistoryFile     string // optional; empty keeps history strictly in memory
 	DoctorFunc      func(ctx context.Context) error
 	UpdateCheckFunc func(ctx context.Context) error
+	// InitialProvider optionally pins the starting provider mode (e.g. `RO --agent claude`).
+	InitialProvider string
 	// Engine overrides the default orchestrator.New (used by tests).
 	Engine *orchestrator.Engine
 }
@@ -51,7 +53,7 @@ type REPL struct {
 	history      *History
 	editor       *Editor
 	renderer     *Renderer
-	providerMode string // auto | claude | antigravity
+	providerMode string // auto | claude | antigravity | manual
 	statuses     []orchestrator.ProviderStatus
 	// activeSessions maps an execution identity (account.IdentityKey:
 	// provider, or provider/account) -> ROrchestrator session ID.
@@ -109,6 +111,11 @@ func New(ctx context.Context, opts Options) *REPL {
 		mode = "claude"
 	case config.ModeAntigravity:
 		mode = "antigravity"
+	case config.ModeManual:
+		mode = "manual"
+	}
+	if opts.InitialProvider == "claude" || opts.InitialProvider == "antigravity" {
+		mode = opts.InitialProvider
 	}
 
 	r := &REPL{
@@ -268,8 +275,17 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 		EffortOverride:   r.effortOverride,
 		Routing:          r.routing,
 	}
-	if r.providerMode == "claude" || r.providerMode == "antigravity" {
+	switch r.providerMode {
+	case "claude", "antigravity":
 		runOpts.Agent = r.providerMode
+	case "manual":
+		runOpts.Mode = config.ModeManual
+	case "auto":
+		if r.cfg.General.RoutingMode == config.ModeCrossReview {
+			runOpts.Mode = config.ModeCrossReview
+		} else {
+			runOpts.Mode = config.ModeAuto
+		}
 	}
 
 	rep, err := r.engine.Run(taskCtx, runOpts)

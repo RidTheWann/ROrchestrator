@@ -267,8 +267,12 @@ func formatProviderDetail(st orchestrator.ProviderStatus) string {
 func (r *REPL) cmdProvider(ctx context.Context, args []string) {
 	if len(args) == 0 {
 		r.refreshProviders(ctx)
-		r.out.Section("Providers (active: " + strings.ToUpper(r.providerMode) + ")")
-		rows := [][]string{{r.out.Bold("PROVIDER"), r.out.Bold("STATUS"), r.out.Bold("AUTH"), r.out.Bold("MODEL")}}
+		strat := r.cfg.Router.ProviderSelection.Strategy
+		if strat == "" {
+			strat = config.ProviderStrategyIntelligent
+		}
+		r.out.Section(fmt.Sprintf("Providers (active: %s, strategy: %s)", strings.ToUpper(r.providerMode), strat))
+		rows := [][]string{{r.out.Bold("PROVIDER"), r.out.Bold("STATUS"), r.out.Bold("AUTH"), r.out.Bold("QUOTA"), r.out.Bold("MODEL")}}
 		for _, s := range r.statuses {
 			status := "not installed"
 			if !s.Enabled {
@@ -276,11 +280,15 @@ func (r *REPL) cmdProvider(ctx context.Context, args []string) {
 			} else if s.Installed {
 				status = "installed (v" + s.Installation.Version + ")"
 			}
+			quotaLbl := s.QuotaLevel
+			if quotaLbl == "" {
+				quotaLbl = "UNKNOWN"
+			}
 			model := r.effectiveModel(s.Name)
 			if model == "" {
 				model = "(CLI default)"
 			}
-			rows = append(rows, []string{s.Name + " (" + s.DisplayName + ")", status, string(s.Auth.State), model})
+			rows = append(rows, []string{s.Name + " (" + s.DisplayName + ")", status, string(s.Auth.State), quotaLbl, model})
 		}
 		r.out.Rows(rows)
 		r.out.Println(r.out.Dim("  Switch with: /provider auto | /provider claude | /provider antigravity"))
@@ -301,6 +309,8 @@ func (r *REPL) cmdProvider(ctx context.Context, args []string) {
 					r.out.Warn(s.DisplayName + " CLI is not installed on PATH.")
 				} else if s.Auth.State == provider.AuthMissing {
 					r.out.Warn(s.DisplayName + " CLI is not signed in. Sign in with the native CLI first.")
+				} else if s.Auth.State == provider.AuthUnknown {
+					r.out.Warn(s.DisplayName + " authentication status is unknown (not verified).")
 				}
 			}
 		}

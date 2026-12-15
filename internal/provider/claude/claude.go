@@ -96,6 +96,25 @@ func ParseCapabilities(help string) provider.Capabilities {
 	return c
 }
 
+// AssessCapabilities maps Claude Code's detected CLI flags into a
+// provider-neutral CapabilityProfile.
+func (a *Adapter) AssessCapabilities(caps provider.Capabilities) provider.CapabilityProfile {
+	detected := len(caps.Flags) > 0 || caps.StreamJSON
+	headless := caps.StreamJSON && (caps.Has("-p") || caps.Has("--print"))
+	return provider.CapabilityProfile{
+		Detected:       detected,
+		Headless:       headless,
+		StreamJSON:     caps.StreamJSON,
+		ReadOnly:       headless,
+		Edit:           headless,
+		FullAccess:     headless && caps.HasMode("bypassPermissions"),
+		Resume:         caps.Resume,
+		ModelSelection: caps.Has("--model"),
+		Effort:         caps.Has("--effort"),
+		ModelDiscovery: caps.ModelsCommand,
+	}
+}
+
 var quotedRe = regexp.MustCompile(`"([A-Za-z]+)"`)
 
 // parseChoices extracts the quoted values of the "(choices: ...)" list that

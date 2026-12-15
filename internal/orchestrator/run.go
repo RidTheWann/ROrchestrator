@@ -85,19 +85,20 @@ type RunOptions struct {
 
 // Invocation records one provider call.
 type Invocation struct {
-	Provider  string               `json:"provider"`
-	AccountID string               `json:"account_id,omitempty"`
-	Role      string               `json:"role"`
-	Model     string               `json:"model,omitempty"`
-	Effort    string               `json:"effort,omitempty"`
-	SessionID string               `json:"session_id,omitempty"`
-	Resumed   bool                 `json:"resumed"`
-	Status    string               `json:"status"`
-	Error     string               `json:"error,omitempty"`
-	Result    *provider.Result     `json:"result,omitempty"`
-	Local     metrics.LocalMetrics `json:"local,omitempty"`
-	Estimates metrics.Estimates    `json:"estimates"`
-	Pack      contextpack.Metrics  `json:"pack"`
+	Provider        string               `json:"provider"`
+	AccountID       string               `json:"account_id,omitempty"`
+	Role            string               `json:"role"`
+	Model           string               `json:"model,omitempty"`
+	Effort          string               `json:"effort,omitempty"`
+	SessionID       string               `json:"session_id,omitempty"`
+	Resumed         bool                 `json:"resumed"`
+	Status          string               `json:"status"`
+	Error           string               `json:"error,omitempty"`
+	FailureCategory FailureCategory      `json:"failure_category,omitempty"`
+	Result          *provider.Result     `json:"result,omitempty"`
+	Local           metrics.LocalMetrics `json:"local,omitempty"`
+	Estimates       metrics.Estimates    `json:"estimates"`
+	Pack            contextpack.Metrics  `json:"pack"`
 	// err keeps the provider's sentinel error (ErrAuth, ErrUnavailable, ...)
 	// so callers can map it to an exit code; Error is its redacted text.
 	err error
@@ -125,6 +126,8 @@ type RunReport struct {
 	Task             string               `json:"task"`
 	Decision         router.Decision      `json:"decision"`
 	FailoverFrom     string               `json:"failover_from,omitempty"`
+	FailoverReason   string               `json:"failover_reason,omitempty"`
+	FailureCategory  FailureCategory      `json:"failure_category,omitempty"`
 	Account          string               `json:"account,omitempty"`
 	AccountReason    string               `json:"account_reason,omitempty"`
 	Route            *modelroute.Decision `json:"route,omitempty"`
@@ -217,17 +220,55 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 
 	e.Out.Stage("Providers", "detecting native CLIs")
 	statuses := e.DetectProvidersFor(ctx, true, opts)
-	var avail []router.Availability
-	for _, s := range statuses {
-		avail = append(avail, s.Availability())
+	if err := ctx.Err(); err != nil {
+		rep.Status = StatusCanceled
+		rep.FailureCategory = FailureCanceled
+		return rep, err
+	}
+
+	// If an explicit --session is requested, resolve its owning provider before
+	// provider routing so session affinity is enforced deterministically.
+	sessionProvider := ""
+	if opts.SessionID != "" {
+		s, serr := session.Open(e.Root).Get(opts.SessionID)
+		if serr != nil {
+			return rep, serr
+		}
+		sessionProvider = s.Provider
 	}
 
 	e.Out.Stage("Context", "retrieving relevant context")
 	q := e.query(opts.Task, e.Cfg.Context.BudgetTokens, e.Cfg.Context.MaxFiles, nil)
 	sel := e.retrieve(idx, q)
 
-	decision, err := router.Route(router.Input{Task: opts.Task, Mode: opts.Mode, Agent: opts.Agent,
-		CandidateFiles: sel.CandidateFiles, Providers: avail, Config: e.Cfg})
+	preClass := router.Classify(opts.Task, sel.CandidateFiles)
+	avail := e.routerAvailability(statuses, preClass.Type)
+	reqs := router.TaskRequirements{
+		Permission:    opts.Permission,
+		RequireResume: opts.SessionID != "",
+	}
+	if opts.EffortOverride != "" && opts.Agent == "" {
+		// In automatic provider mode with an explicit --effort, prefer/require a
+		// provider whose CLI documents --effort whenever at least one usable
+		// provider supports it.
+		for _, a := range avail {
+			if a.Usable() && a.Capabilities != nil && a.Capabilities.Effort {
+				reqs.RequireEffortFlag = true
+				break
+			}
+		}
+	}
+
+	decision, err := router.Route(router.Input{
+		Task:            opts.Task,
+		Mode:            opts.Mode,
+		Agent:           opts.Agent,
+		SessionProvider: sessionProvider,
+		CandidateFiles:  sel.CandidateFiles,
+		Providers:       avail,
+		Config:          e.Cfg,
+		Requirements:    reqs,
+	})
 	rep.Decision = decision
 	if err != nil {
 		return rep, err
@@ -247,7 +288,14 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		sel = e.retrieve(idx, q)
 	}
 	rep.Selection = sel
-	e.Out.Stage("Route", fmt.Sprintf("selected %s (%s, %s)", decision.Primary, decision.Role, decision.Permission))
+	if decision.ProviderReport != nil {
+		e.Out.Stage("Provider Router", decision.ProviderReport.OneLine())
+		for _, l := range decision.ProviderReport.Summary() {
+			e.Out.Info("provider-router: " + l)
+		}
+	} else {
+		e.Out.Stage("Route", fmt.Sprintf("selected %s (%s, %s)", decision.Primary, decision.Role, decision.Permission))
+	}
 	e.Out.Info(fmt.Sprintf("route: %s / %s complexity / %s risk → %s (%s, %s)", decision.Type, decision.Complexity, decision.Risk, decision.Primary, decision.Role, decision.Permission))
 	for _, f := range sel.InjectionFindings {
 		rep.warn(e, fmt.Sprintf("possible prompt injection in %s:%d (%q); content is fenced as untrusted data", f.Source, f.Line, f.Match))
@@ -365,7 +413,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	}
 
 	e.Out.Stage("Execute", fmt.Sprintf("%s (%s)", decision.Primary, decision.Role))
-	inv := e.invoke(ctx, rep, invokeArgs{provider: decision.Primary, role: decision.Role, permission: decision.Permission,
+	attempted := map[string]bool{decision.Primary: true}
+	inv := e.invoke(ctx, rep, invokeArgs{provider: decision.Primary, role: decision.Role, taskType: decision.Type, permission: decision.Permission,
 		model: opts.ModelOverrides[decision.Primary], pack: pack, sel: sel, sess: sess, resumed: resumed,
 		workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 1, acct: acct, acctSet: true, route: route})
 	rep.ProviderSession = sess.ProviderSessionID
@@ -377,19 +426,33 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	}
 	if inv.Status != "ok" {
 		if ctx.Err() == nil {
-			if backup := e.pickFailoverProvider(inv, opts, avail, decision.Primary); backup != "" {
-				dirty := false
-				if g != nil && snap != nil {
-					if changed, cerr := g.ChangedSince(ctx, snap); cerr == nil && len(changed) > 0 {
-						dirty = true
+			backup, failCat, failWhy := e.selectFailover(inv, opts, decision, avail, decision.Primary, resumed, attempted)
+			if backup != "" {
+				safeToFailover := true
+				if decision.Role == contextpack.RoleImplement {
+					if g == nil || snap == nil {
+						safeToFailover = false
+						rep.warn(e, fmt.Sprintf("skipping automatic failover to %s: cannot verify workspace is unmodified without a git snapshot", backup))
+					} else if changed, cerr := g.ChangedSince(ctx, snap); cerr != nil {
+						safeToFailover = false
+						rep.warn(e, fmt.Sprintf("skipping automatic failover to %s: could not verify workspace cleanliness (%s)", backup, cerr))
+					} else if len(changed) > 0 {
+						safeToFailover = false
 						rep.warn(e, fmt.Sprintf("skipping automatic failover to %s because %s already modified %d file(s)", backup, decision.Primary, len(changed)))
 					}
+				} else if g != nil && snap != nil {
+					if changed, cerr := g.ChangedSince(ctx, snap); cerr == nil && len(changed) > 0 {
+						safeToFailover = false
+						rep.warn(e, fmt.Sprintf("skipping automatic failover to %s because %s unexpectedly modified %d file(s)", backup, decision.Primary, len(changed)))
+					}
 				}
-				if !dirty {
+				if safeToFailover {
 					primaryName := decision.Primary
-					e.Out.Stage("Failover", fmt.Sprintf("%s unavailable — switching to %s", primaryName, backup))
-					rep.warn(e, fmt.Sprintf("%s failed (%s); automatically failing over to %s", primaryName, inv.Error, backup))
+					attempted[backup] = true
+					e.Out.Stage("Failover", fmt.Sprintf("%s failed (%s) — switching to %s", primaryName, failCat, backup))
+					rep.warn(e, fmt.Sprintf("%s failed [%s] (%s); automatically failing over to %s", primaryName, failCat, inv.Error, backup))
 					rep.FailoverFrom = primaryName
+					rep.FailoverReason = failWhy
 					decision.Primary = backup
 					if decision.Review && decision.Reviewer == backup {
 						// The planned reviewer is now the author. The failed
@@ -427,7 +490,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 							Resumed: resumed && e.Cfg.Optimization.SessionDedup,
 						})
 						e.Out.Stage("Execute", fmt.Sprintf("%s (%s, failover)", backup, decision.Role))
-						inv = e.invoke(ctx, rep, invokeArgs{provider: backup, role: decision.Role, permission: decision.Permission,
+						inv = e.invoke(ctx, rep, invokeArgs{provider: backup, role: decision.Role, taskType: decision.Type, permission: decision.Permission,
 							model: opts.ModelOverrides[backup], pack: backupPack, sel: sel, sess: sess, resumed: resumed,
 							workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 2, acct: acct, acctSet: true, route: backupRoute})
 						rep.ProviderSession = sess.ProviderSessionID
@@ -439,14 +502,18 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 						}
 					}
 				}
+			} else if failWhy != "" && isFailoverEligibleCategory(failCat) && e.Cfg.General.AutoFailover {
+				e.Out.Info("failover skipped: " + failWhy)
 			}
 		}
 		if inv.Status != "ok" {
 			rep.Status = StatusProviderError
+			rep.FailureCategory = inv.FailureCategory
 			if ctx.Err() != nil {
 				rep.Status = StatusCanceled
+				rep.FailureCategory = FailureCanceled
 			}
-			if isRetryableAvailabilityError(inv) {
+			if inv.FailureCategory == FailureRateLimitOrQuota || inv.FailureCategory == FailureTemporary {
 				if hint := e.rateLimitHint(decision.Primary, acct); hint != "" {
 					rep.warn(e, hint)
 				}
@@ -488,6 +555,18 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		rep.Status, rep.VerifyNote = StatusUnverified, noteVerifyDisabled
 	} else {
 		e.verifyAndFix(ctx, rep, idx, sess, decision, workDir, g, snap)
+		if e.Cfg.Analytics.Enabled && rep.Verification != nil && rep.Verification.Ran > 0 {
+			_ = metrics.AppendOutcome(e.Root, metrics.Outcome{
+				RunID:       rep.RunID,
+				Provider:    decision.Primary,
+				TaskType:    decision.Type,
+				Passed:      rep.Verification.Passed(),
+				ChecksRan:   rep.Verification.Ran,
+				ChecksFail:  rep.Verification.Failed,
+				FixAttempts: rep.FixAttempts,
+				DurationMS:  time.Since(start).Milliseconds(),
+			})
+		}
 	}
 
 	// Optional independent review of the final changes.
@@ -496,6 +575,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	}
 	e.remember(opts.Task, rep)
 	if rep.Status == StatusVerificationFailed {
+		rep.FailureCategory = FailureVerification
 		return rep, ErrVerificationFailed
 	}
 	return rep, nil
@@ -731,6 +811,7 @@ func (e *Engine) isolate(ctx context.Context, runID string) (string, string, *gi
 type invokeArgs struct {
 	provider   string
 	role       string
+	taskType   string
 	permission string
 	model      string
 	pack       contextpack.Output
@@ -764,6 +845,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		}
 		if err != nil {
 			inv.Status, inv.Error, inv.err = "error", security.Redact(err.Error()), err
+			inv.FailureCategory, _ = ClassifyFailure(inv, ctx.Err())
 			rep.Invocations = append(rep.Invocations, inv)
 			return inv
 		}
@@ -775,12 +857,14 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	if a.sess != nil && a.resumed && !account.SessionBelongs(a.sess.AccountID, a.acct) {
 		err := session.CheckAccount(a.sess, matcher(a.acct), accountLabel(a.acct, a.provider))
 		inv.Status, inv.Error, inv.err = "error", err.Error(), err
+		inv.FailureCategory, _ = ClassifyFailure(inv, ctx.Err())
 		rep.Invocations = append(rep.Invocations, inv)
 		return inv
 	}
 	p, err := e.providerFor(a.provider, a.acct)
 	if err != nil {
 		inv.Status, inv.Error, inv.err = "error", security.Redact(err.Error()), err
+		inv.FailureCategory, _ = ClassifyFailure(inv, ctx.Err())
 		rep.Invocations = append(rep.Invocations, inv)
 		return inv
 	}
@@ -863,6 +947,9 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		inv.err = err
 	}
 	inv.Status = status
+	if status != "ok" {
+		inv.FailureCategory, _ = ClassifyFailure(inv, ctx.Err())
+	}
 	if res != nil {
 		inv.SessionID = res.SessionID
 		rep.Reported.Add(res.Usage)
@@ -905,9 +992,13 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		_, _ = st.Prune(e.Cfg.Session.MaxSessions)
 	}
 	if e.Cfg.Analytics.Enabled {
-		r := metrics.Record{RunID: rep.RunID, SessionID: a.sess.ID, Provider: a.provider, AccountID: accountID(a.acct), Model: observedModel, Effort: effort, Role: a.role, Status: status,
-			Resumed: a.resumed, DurationMS: time.Since(start).Milliseconds(), Local: local, Estimated: inv.Estimates,
-			FilesSelected: countMode(a.sel, false), FilesReferenced: a.pack.Metrics.FilesReferenced, ChunksDeduped: a.pack.Metrics.ChunksDeduped}
+		r := metrics.Record{
+			RunID: rep.RunID, SessionID: a.sess.ID, Provider: a.provider, AccountID: accountID(a.acct),
+			Model: observedModel, Effort: effort, Role: a.role, TaskType: a.taskType, Status: status,
+			ErrorCategory: string(inv.FailureCategory), Resumed: a.resumed, DurationMS: time.Since(start).Milliseconds(),
+			Local: local, Estimated: inv.Estimates, FilesSelected: countMode(a.sel, false),
+			FilesReferenced: a.pack.Metrics.FilesReferenced, ChunksDeduped: a.pack.Metrics.ChunksDeduped,
+		}
 		if res != nil {
 			r.Reported = res.Usage
 		}
@@ -978,48 +1069,4 @@ func knownFiles(idx *index.Index) map[string]bool {
 		m[p] = true
 	}
 	return m
-}
-
-// pickFailoverProvider selects an alternate usable provider when the primary
-// fails due to temporary unavailability, rate limits, or quota exhaustion.
-// Never overrides an explicitly pinned provider (--agent or non-auto mode).
-func (e *Engine) pickFailoverProvider(inv Invocation, opts RunOptions, avail []router.Availability, primary string) string {
-	if !e.Cfg.General.AutoFailover || opts.Agent != "" {
-		return ""
-	}
-	mode := opts.Mode
-	if mode == "" {
-		mode = e.Cfg.General.RoutingMode
-	}
-	switch mode {
-	case "", "auto", "cross-review", "cross-agent":
-	default:
-		return ""
-	}
-	if !isRetryableAvailabilityError(inv) {
-		return ""
-	}
-	for _, a := range avail {
-		if a.Name != primary && a.Usable() {
-			return a.Name
-		}
-	}
-	return ""
-}
-
-func isRetryableAvailabilityError(inv Invocation) bool {
-	if inv.err != nil && errors.Is(inv.err, provider.ErrUnavailable) {
-		return true
-	}
-	low := strings.ToLower(inv.Error)
-	for _, kw := range []string{
-		"rate limit", "rate_limit", "too many requests", "429",
-		"overloaded", "529", "service unavailable", "503",
-		"quota exceeded", "capacity", "temporarily unavailable",
-	} {
-		if strings.Contains(low, kw) {
-			return true
-		}
-	}
-	return false
 }

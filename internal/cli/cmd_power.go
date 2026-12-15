@@ -92,7 +92,7 @@ func (a *App) printCompeteReport(rep *orchestrator.CompeteReport) {
 
 func (a *App) cmdPlan(ctx context.Context, args []string) error {
 	fs := a.newFlags("plan", `plan [--agent claude|antigravity] [--critique] "<task>"`)
-	agent := fs.String("agent", "", "Provider to draft the plan (claude|antigravity)")
+	agent := fs.String("agent", a.agent, "Provider to draft the plan (claude|antigravity)")
 	critique := fs.Bool("critique", false, "Ask the other signed-in provider to critique the plan read-only")
 	pos, err := parse(fs, args)
 	if err != nil {

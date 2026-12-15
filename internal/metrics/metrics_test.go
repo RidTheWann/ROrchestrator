@@ -94,3 +94,51 @@ func TestV1MigrationAndAggregateCache(t *testing.T) {
 		t.Fatalf("estimates/local: est=%+v local=%+v", cr.Estimated, cr.LocalMeasured)
 	}
 }
+
+func TestOutcomeAndProviderPerformance(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now().UTC()
+	// Record 5 non-canceled runs for claude (3 ok, 2 trailing errors) + 1 canceled (excluded).
+	for i, st := range []struct {
+		status string
+		errCat string
+		ago    time.Duration
+	}{
+		{"ok", "", 5 * time.Hour},
+		{"ok", "", 4 * time.Hour},
+		{"ok", "", 3 * time.Hour},
+		{"canceled", "canceled", 2 * time.Hour},
+		{"error", "temporary_error", 1 * time.Hour},
+		{"error", "rate_limit_or_quota", 10 * time.Minute},
+	} {
+		if err := Append(root, Record{
+			Time: now.Add(-st.ago), RunID: "r" + string(rune('1'+i)), Provider: "claude",
+			Role: "implement", TaskType: "bugfix", Status: st.status, ErrorCategory: st.errCat, DurationMS: 1000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := AppendOutcome(root, Outcome{Time: now.Add(-4 * time.Hour), RunID: "r1", Provider: "claude", TaskType: "bugfix", Passed: true, ChecksRan: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendOutcome(root, Outcome{Time: now.Add(-3 * time.Hour), RunID: "r2", Provider: "claude", TaskType: "bugfix", Passed: false, ChecksRan: 2, ChecksFail: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	recs, err := Load(root)
+	if err != nil || len(recs) != 6 {
+		t.Fatalf("recs=%d err=%v", len(recs), err)
+	}
+	outs, err := LoadOutcomes(root)
+	if err != nil || len(outs) != 2 {
+		t.Fatalf("outs=%d err=%v", len(outs), err)
+	}
+	perf := AggregateProviderPerformance(recs, outs, now.Add(-24*time.Hour), now, "bugfix")
+	cp := perf["claude"]
+	if cp.Observations != 5 || cp.Successes != 3 || cp.Errors != 2 || cp.RecentFailureStreak != 2 || cp.LastErrorCategory != "rate_limit_or_quota" {
+		t.Fatalf("claude perf = %+v", cp)
+	}
+	if cp.VerifiedRuns != 2 || cp.VerificationPasses != 1 || cp.VerificationFails != 1 {
+		t.Fatalf("verification perf = %+v", cp)
+	}
+}

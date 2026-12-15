@@ -148,6 +148,9 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 
 	e.Out.Stage("Arena", "detecting providers and building shared context")
 	statuses := e.DetectProviders(ctx, true)
+	if err := ctx.Err(); err != nil {
+		return rep, err
+	}
 	usableMap := map[string]bool{}
 	var usable []string
 	for _, s := range statuses {

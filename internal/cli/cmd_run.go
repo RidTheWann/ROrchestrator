@@ -17,7 +17,7 @@ import (
 
 func (a *App) cmdRun(ctx context.Context, args []string) error {
 	fs := a.newFlags("run", `run "task description" [options]`)
-	agent := fs.String("agent", "", "provider to use: claude | antigravity (default: automatic routing)")
+	agent := fs.String("agent", a.agent, "provider to use: claude | antigravity (default: automatic routing)")
 	acct := fs.String("account", a.account, "registered account to use (implies its provider); see `accounts`")
 	model := fs.String("model", "", "model to use (overrides automatic model selection; see `models`)")
 	effort := fs.String("effort", "", "reasoning effort: low | medium | high | xhigh | max (overrides automatic effort)")
@@ -126,6 +126,16 @@ func (a *App) printRunReport(rep *orchestrator.RunReport, showPrompt bool) {
 		{"Task type", fmt.Sprintf("%s (%s complexity, %s risk)", d.Type, d.Complexity, d.Risk)},
 		{"Agent", fmt.Sprintf("%s — %s, %s", d.Primary, d.Role, d.Permission)},
 	}
+	if rep.Decision.ProviderReport != nil {
+		rows = append(rows, []string{"Provider strategy", rep.Decision.ProviderReport.Strategy})
+	}
+	if rep.FailoverFrom != "" {
+		fo := fmt.Sprintf("%s → %s", rep.FailoverFrom, d.Primary)
+		if rep.FailoverReason != "" {
+			fo += " (" + rep.FailoverReason + ")"
+		}
+		rows = append(rows, []string{"Failover", fo})
+	}
 	if rep.Account != "" {
 		acc := rep.Account
 		if rep.AccountReason != "" {
@@ -160,6 +170,10 @@ func (a *App) printRunReport(rep *orchestrator.RunReport, showPrompt bool) {
 	}
 	rows = append(rows, []string{"Invocations", fmt.Sprint(len(rep.Invocations))}, []string{"Duration", rep.Duration.Round(100 * time.Millisecond).String()})
 	p.Rows(rows)
+	if a.verbose {
+		a.printProviderRouterBlock(rep)
+		a.printRouterBlock(rep)
+	}
 	p.Println()
 	a.printUsageBlock(rep)
 	if v := rep.Verification; v != nil && v.Failed > 0 {
@@ -240,6 +254,7 @@ func (a *App) printDryRun(rep *orchestrator.RunReport, showPrompt bool) {
 	for _, r := range append(d.Signals, d.Reasons...) {
 		p.Println(p.Dim("  · " + r))
 	}
+	a.printProviderRouterBlock(rep)
 	a.printRouterBlock(rep)
 	p.Println()
 	a.printSelection(rep)
@@ -283,7 +298,7 @@ func (a *App) printSelection(rep *orchestrator.RunReport) {
 func (a *App) cmdReview(ctx context.Context, args []string) error {
 	fs := a.newFlags("review", "review [paths...] [options]")
 	mode := fs.String("mode", "", "cross-agent: review with a different provider than the one that made the changes")
-	agent := fs.String("agent", "", "reviewer provider: claude | antigravity")
+	agent := fs.String("agent", a.agent, "reviewer provider: claude | antigravity")
 	base := fs.String("base", "", "git ref to diff against (default: HEAD)")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -412,7 +427,20 @@ func limit(s []string, n int) []string {
 	return append(append([]string{}, s[:n]...), fmt.Sprintf("… (+%d)", len(s)-n))
 }
 
-// printRouterBlock prints the [RO ROUTER] decision.
+// printProviderRouterBlock prints the [RO PROVIDER ROUTER] decision report.
+func (a *App) printProviderRouterBlock(rep *orchestrator.RunReport) {
+	if rep.Decision.ProviderReport == nil {
+		return
+	}
+	p := a.out
+	p.Println()
+	p.Println(p.Bold("[RO PROVIDER ROUTER]"))
+	for _, l := range rep.Decision.ProviderReport.Summary() {
+		p.Println("  " + l)
+	}
+}
+
+// printRouterBlock prints the [RO ROUTER] model and thinking-effort decision.
 func (a *App) printRouterBlock(rep *orchestrator.RunReport) {
 	if rep.Route == nil {
 		return

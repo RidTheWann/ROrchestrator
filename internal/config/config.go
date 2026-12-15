@@ -76,19 +76,71 @@ const (
 	TierReasoning = "reasoning"
 )
 
-// ModelRouting configures automatic model selection and reasoning effort.
-// Selection only ever uses models the provider CLI reports (or the user
-// configured) and effort levels the CLI documents.
+// Provider routing strategies ([router.provider_selection] strategy).
+const (
+	ProviderStrategyIntelligent = "intelligent" // task-aware preferences, capabilities, quota, optional local history
+	ProviderStrategyPriority    = "priority"    // strict configured provider priority order after eligibility
+	ProviderStrategyDefault     = "default"     // v0.8 behavior: general.default_provider, then priority order
+)
+
+// ModelRouting configures automatic routing: provider selection under
+// [router.provider_selection] and model/effort selection under
+// [router.model_selection] / [router.thinking_effort]. The two routing stages
+// remain strictly separate subsystems.
 type ModelRouting struct {
-	Mode           string         `toml:"mode"`
-	ModelSelection ModelSelection `toml:"model_selection"`
-	ThinkingEffort ThinkingEffort `toml:"thinking_effort"`
+	Mode              string            `toml:"mode"`
+	ProviderSelection ProviderSelection `toml:"provider_selection"`
+	ModelSelection    ModelSelection    `toml:"model_selection"`
+	ThinkingEffort    ThinkingEffort    `toml:"thinking_effort"`
 	// TaskProfiles maps a profile (simple, normal, complex, critical,
 	// extreme) to a model tier and effort level.
 	TaskProfiles map[string]TaskProfile `toml:"task_profiles"`
 	// Models optionally pins a model per provider and tier, e.g.
 	// [router.models.antigravity] fast = "<id from agy models>".
 	Models map[string]map[string]string `toml:"models"`
+}
+
+// ProviderSelection configures the Intelligent Provider Router. Preferences
+// express user routing objectives without making unsupported claims about
+// provider superiority.
+type ProviderSelection struct {
+	// Strategy controls automatic provider ranking: intelligent | priority | default.
+	Strategy string `toml:"strategy"`
+	// Priority sets the deterministic fallback/tie-break order of eligible
+	// providers (default: ["claude", "antigravity"]).
+	Priority []string `toml:"priority"`
+	// TaskPreferences maps a task category (question, bugfix, feature,
+	// refactor, architecture, review, test, docs), task profile (simple,
+	// normal, complex, critical, extreme), or "security" to a preferred
+	// provider ("claude", "antigravity", or "auto").
+	TaskPreferences map[string]string `toml:"task_preferences"`
+	// RequireCapabilities lists capabilities a provider must confirm before
+	// automatic selection (e.g. "resume", "model_selection", "effort").
+	RequireCapabilities []string `toml:"require_capabilities"`
+	// History configures optional local historical-performance awareness.
+	History ProviderHistoryConfig `toml:"history"`
+}
+
+// ProviderHistoryConfig controls local historical-performance signals in
+// provider ranking. Observations come solely from local .rorch/ logs.
+type ProviderHistoryConfig struct {
+	Enabled         bool     `toml:"enabled"`
+	MinObservations int      `toml:"min_observations"`
+	Window          Duration `toml:"window"`
+}
+
+// DefaultProviderSelection returns the built-in provider selection defaults,
+// preserving backward-compatible ordering when no preferences are configured.
+func DefaultProviderSelection() ProviderSelection {
+	return ProviderSelection{
+		Strategy: ProviderStrategyIntelligent,
+		Priority: []string{"claude", "antigravity"},
+		History: ProviderHistoryConfig{
+			Enabled:         true,
+			MinObservations: 5,
+			Window:          Duration{30 * 24 * time.Hour},
+		},
+	}
 }
 
 // ModelSelection configures automatic model choice.
@@ -360,9 +412,10 @@ func Default() *Config {
 			Quota:   AccountQuota{Enabled: true, RefreshInterval: Duration{5 * time.Minute}, ShowStatusBar: true},
 			Session: AccountSession{PreserveAccountAffinity: true}},
 		Router: ModelRouting{Mode: RouteAuto,
-			ModelSelection: ModelSelection{Enabled: true, Strategy: "task_complexity", DiscoveryTTL: Duration{6 * time.Hour}},
-			ThinkingEffort: ThinkingEffort{Enabled: true, Default: "medium"},
-			TaskProfiles:   DefaultTaskProfiles()},
+			ProviderSelection: DefaultProviderSelection(),
+			ModelSelection:    ModelSelection{Enabled: true, Strategy: "task_complexity", DiscoveryTTL: Duration{6 * time.Hour}},
+			ThinkingEffort:    ThinkingEffort{Enabled: true, Default: "medium"},
+			TaskProfiles:      DefaultTaskProfiles()},
 		Providers: map[string]*Provider{
 			"claude":      {Enabled: true, ModelDiscovery: true, QuotaAwareRouting: true},
 			"antigravity": {Enabled: true, ModelDiscovery: true, QuotaAwareRouting: true},
@@ -374,6 +427,38 @@ func Default() *Config {
 func ValidEffort(s string) bool {
 	switch s {
 	case "low", "medium", "high", "xhigh", "max":
+		return true
+	}
+	return false
+}
+
+// ValidProviderStrategy reports whether s is a recognized provider routing strategy.
+func ValidProviderStrategy(s string) bool {
+	switch s {
+	case ProviderStrategyIntelligent, ProviderStrategyPriority, ProviderStrategyDefault:
+		return true
+	}
+	return false
+}
+
+// ValidProviderPreferenceKey reports whether k is a recognized task type,
+// task profile, or special key for [router.provider_selection.task_preferences].
+func ValidProviderPreferenceKey(k string) bool {
+	switch k {
+	case "question", "bugfix", "feature", "refactor", "architecture", "review", "test", "docs",
+		"simple", "normal", "complex", "critical", "extreme",
+		"security":
+		return true
+	}
+	return false
+}
+
+// ValidCapabilityName reports whether c is a recognized provider capability
+// name for [router.provider_selection] require_capabilities.
+func ValidCapabilityName(c string) bool {
+	switch c {
+	case "headless", "stream_json", "read_only", "edit", "full_access",
+		"resume", "model_selection", "effort", "model_discovery":
 		return true
 	}
 	return false
@@ -440,6 +525,39 @@ func (c *Config) Validate() error {
 		}
 	}
 	oneOf("router.mode", c.Router.Mode, RouteManual, RouteAuto, RouteModelAuto, RouteEffortAuto)
+	ps := c.Router.ProviderSelection
+	if ps.Strategy != "" && !ValidProviderStrategy(ps.Strategy) {
+		errs = append(errs, fmt.Sprintf("router.provider_selection.strategy=%q must be one of %s, %s, %s",
+			ps.Strategy, ProviderStrategyIntelligent, ProviderStrategyPriority, ProviderStrategyDefault))
+	}
+	seenPrio := map[string]bool{}
+	for _, p := range ps.Priority {
+		if p != "claude" && p != "antigravity" {
+			errs = append(errs, fmt.Sprintf("router.provider_selection.priority: unknown provider %q", p))
+		} else if seenPrio[p] {
+			errs = append(errs, fmt.Sprintf("router.provider_selection.priority: duplicate provider %q", p))
+		}
+		seenPrio[p] = true
+	}
+	for k, v := range ps.TaskPreferences {
+		if !ValidProviderPreferenceKey(k) {
+			errs = append(errs, fmt.Sprintf("router.provider_selection.task_preferences.%s: unknown task key", k))
+		}
+		if v != "" && v != "auto" && v != "claude" && v != "antigravity" {
+			errs = append(errs, fmt.Sprintf("router.provider_selection.task_preferences.%s=%q must be auto, claude or antigravity", k, v))
+		}
+	}
+	for _, capName := range ps.RequireCapabilities {
+		if !ValidCapabilityName(capName) {
+			errs = append(errs, fmt.Sprintf("router.provider_selection.require_capabilities: unknown capability %q", capName))
+		}
+	}
+	if ps.History.MinObservations < 0 || ps.History.MinObservations > 10000 {
+		errs = append(errs, "router.provider_selection.history.min_observations must be between 0 and 10000")
+	}
+	if ps.History.Window.Duration < 0 {
+		errs = append(errs, "router.provider_selection.history.window must not be negative")
+	}
 	if s := c.Router.ModelSelection.Strategy; s != "" && s != "task_complexity" {
 		errs = append(errs, fmt.Sprintf("router.model_selection.strategy=%q is not supported (task_complexity)", s))
 	}

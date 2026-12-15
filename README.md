@@ -36,7 +36,7 @@ Launch `RO` inside any Git repository to type natural-language coding tasks inte
 | **Unified Project Rules (`RO.md` / `AGENTS.md` / `CLAUDE.md`)** | Automatically discovers project instruction files and injects them into the deterministic stable prompt prefix for **both** Claude Code and Antigravity (secret-redacted & injection-scanned). |
 | **Time-Travel Checkpoints (`/checkpoint`, `/restore`)** | Lightweight named workspace snapshots under `.rorch/checkpoints/` (plus single-turn `/undo`) so you can experiment aggressively and roll back in milliseconds without rewriting Git history. |
 | **Interactive Terminal (`RO`)** | Natural-language prompts, `@file` + `Tab` autocomplete, live streaming, `/diff`, `/review --cross`, provider badges, and separate native session continuity per provider. |
-| **Smart Routing & Auto-Failover** | Classifies tasks by complexity/risk, routes automatically, and fails over cleanly to the backup signed-in provider on rate limits or temporary unavailability (`general.auto_failover = true`). |
+| **Intelligent Provider Router & Safe Failover** | Evaluates installed CLIs, verified auth, detected capabilities, reported quota, configurable task preferences, and optional local historical reliability—shown as `[RO PROVIDER ROUTER]` strictly separate from `[RO ROUTER]` model/effort selection—with failure-classified, workspace-safe failover (`general.auto_failover = true`). |
 | **Cache Intelligence Engine** | Content-addressed SHA-256 local artifact cache (`.rorch/cache/`) + stable prompt prefixes—kept strictly separate from provider-managed prompt caching with honest 3-category reporting. |
 | **Zero Telemetry & Zero Proxy** | Runs official native CLIs locally with strict secret exclusion, prompt-injection fencing, and static Go binaries (no Node.js runtime, no API proxy, no credential extraction). |
 
@@ -68,9 +68,11 @@ Or run one-shot and multi-agent workflows directly:
 
 ```sh
 RO "Fix the off-by-one bug in pagination"
-RO compete "Add rate limiting middleware" --apply best   # Claude vs Antigravity head-to-head
-RO plan --critique "Migrate auth to JWT rotation"        # read-only plan + 2nd-provider critique
-RO "Explain the retry logic" --dry-run                   # inspect routing/context with zero model calls
+RO --agent claude "Refactor the session manager"          # explicit provider override
+RO --agent antigravity "Propose a plugin architecture"    # explicit provider override
+RO compete "Add rate limiting middleware" --apply best    # Claude vs Antigravity head-to-head
+RO plan --critique "Migrate auth to JWT rotation"         # read-only plan + 2nd-provider critique
+RO "Explain the retry logic" --dry-run                    # inspect [RO PROVIDER ROUTER] + [RO ROUTER] with zero model calls
 ```
 
 ---
@@ -84,7 +86,7 @@ Running `RO` (or `rorch interactive`) inside a repository opens the interactive 
 |                   RORCHESTRATOR                    |
 |                AI Coding Assistant                 |
 +----------------------------------------------------+
-| Version      : v0.8.0                              |
+| Version      : v0.9.0                              |
 | Claude Code  : Connected                           |
 | Antigravity  : Connected                           |
 | Cache Engine : Active (42 entries)                 |
@@ -111,12 +113,13 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 
 ### Key Interactive Features
 
-- **Accounts, quota and model routing (v0.8)**: several Claude Code accounts with `/account use <id>` (Antigravity: one native account), `/quota` dashboards from what the CLIs report, and per-task model and thinking-effort selection shown as an `[RO ROUTER]` decision. You can always override with `/model` and `/effort`. A status line above the composer shows provider · accounts · model · effort · routing · quota · branch. See [docs/accounts.md](docs/accounts.md), [docs/quota.md](docs/quota.md) and [docs/router.md](docs/router.md).
+- **Intelligent Provider Router (v0.9):** Deterministic, explainable, locally computed provider selection (`[RO PROVIDER ROUTER]`) kept strictly separate from model and thinking-effort selection (`[RO ROUTER]`). Enforces hard eligibility checks (verified auth, detected capabilities, session ownership, reported quota exhaustion), supports configurable per-task preferences and optional local historical reliability, and lets you override anytime with `RO --agent claude|antigravity "<task>"` or `/provider auto|claude|antigravity`. See [docs/router.md](docs/router.md).
+- **Accounts, quota and model routing (v0.8):** several Claude Code accounts with `/account use <id>` (Antigravity: one native account), `/quota` dashboards from what the CLIs report, and per-task model and thinking-effort selection shown as an `[RO ROUTER]` decision. You can always override with `/model` and `/effort`. A status line above the composer shows provider · accounts · model · effort · routing · quota · branch. See [docs/accounts.md](docs/accounts.md), [docs/quota.md](docs/quota.md) and [docs/router.md](docs/router.md).
 - **Composer**: typing `/` opens a command menu, `Ctrl+R` searches history, `Ctrl+G` opens `$EDITOR`, and `Esc` discards the input. Responses render as an `RO` block with Markdown, code fences and diffs that stay readable without color.
 
 - **Dual-Agent Arena & Plan+Critique**: Pit Claude Code and Antigravity head-to-head with `/compete <task>` + `/apply best`, or draft & cross-critique plans read-only with `/plan --critique <task>` + `/execute`.
 - **Per-Provider Session Continuity**: Follow-up prompts automatically resume the matching native Claude Code (`--resume`) or Antigravity (`--conversation`) session. Switching providers via `/provider` updates the prompt badge (`/RO (claude) > ` / `/RO (agy) > `) and maintains separate histories per provider.
-- **Automatic Provider Failover**: In `auto` routing mode (`general.auto_failover = true`), if the primary provider hits a rate limit or temporary unavailability before modifying files, ROrchestrator automatically fails over to the backup signed-in provider with a clean session.
+- **Automatic Provider Failover**: In `auto` routing mode (`general.auto_failover = true`), if the primary provider hits a rate limit or temporary unavailability before modifying files (never on auth/execution/verification failures or resumed sessions), ROrchestrator automatically fails over to the highest-ranked eligible backup provider with a clean session.
 - **Line Editing, `@file` Autocomplete & Multiline Input**:
   - Arrows, `Home`/`End` (`Ctrl+A`/`Ctrl+E`), `Alt+B`/`Alt+F` word jump, `Ctrl+U`/`K`/`W` edit keys, and `Up`/`Down` history.
   - Press `Tab` to autocomplete slash commands, saved `/session resume <id>` IDs, and **`@file` project paths** anywhere inside a prompt (secret files are automatically excluded).
@@ -500,11 +503,7 @@ Configuration merges in three layers (unknown keys are rejected and values are v
 > [!TIP]
 > **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `permissions.claude_disallowed_tools`, `quality.commands`, `quality.command_timeout`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`, however their names are capitalized. Any later edit revokes trust automatically.
 
-New in v0.8: `[accounts]` (user config only, never from a project), `[router]`
-and `[repl] show_chat_header / show_status_bar`. A v0.7 configuration loads
-unchanged. To keep v0.7 behavior (no automatic `--effort`), set
-`[router] mode = "manual"`. See [docs/router.md](docs/router.md) and
-[docs/accounts.md](docs/accounts.md).
+New in v0.9: `[router.provider_selection]` (strategy, priority, per-task preferences, capability requirements, and local history settings). New in v0.8: `[accounts]` (user config only, never from a project), `[router]` and `[repl] show_chat_header / show_status_bar`. Existing v0.8 and v0.7 configurations load unchanged without migration. See [docs/router.md](docs/router.md) and [docs/accounts.md](docs/accounts.md).
 
 ### Permission Policies
 
@@ -520,8 +519,26 @@ unchanged. To keep v0.7 behavior (no automatic `--effort`), set
 ```toml
 [general]
 routing_mode = "auto"            # auto | claude | antigravity | manual | cross-review
-default_provider = "auto"        # preferred provider when routing ties
+default_provider = "auto"        # auto | claude | antigravity
 auto_failover = true             # auto-switch to backup provider on rate-limit/unavailability
+
+[router]
+mode = "auto"                    # model/effort routing: manual | auto | model-auto | effort-auto
+
+[router.provider_selection]
+strategy = "intelligent"         # intelligent | priority | default
+priority = ["claude", "antigravity"]
+# require_capabilities = []      # optional: resume, effort, model_selection, ...
+# [router.provider_selection.task_preferences]
+# question = "antigravity"
+# architecture = "claude"
+# complex = "claude"
+# security = "claude"
+
+[router.provider_selection.history]
+enabled = true                   # strictly local (.rorch/metrics.jsonl & outcomes.jsonl)
+min_observations = 5             # minimum runs before local history influences ranking
+window = "720h"                  # 30 days
 
 [context]
 budget_tokens = 12000            # upper bound for retrieved context (scaled by task complexity)
@@ -568,7 +585,7 @@ claude_disallowed_tools = [
 # claude_allowed_tools = ["Bash(go test:*)"]  # restricted key in project config
 
 [review]
-cross_review = "auto"            # auto (high-risk tasks) | always | never
+cross_review = "auto"            # auto (high-risk tasks) | always | off
 reviewer = "auto"                # auto | claude | antigravity
 
 [quality]
@@ -579,10 +596,10 @@ run_lint = true
 max_fix_attempts = 2
 command_timeout = "10m"
 # [quality.commands]             # argv arrays only, never shell strings
-# test = ["go", "test", "./..."]
+# test = [["go", "test", "./..."]]
 
 [analytics]
-enabled = true                   # local metrics only (.rorch/metrics.jsonl)
+enabled = true                   # local metrics only (.rorch/metrics.jsonl & outcomes.jsonl)
 
 [storage]
 retention_days = 30
@@ -596,11 +613,14 @@ detect_injection = true
 enabled = true
 path = ""                        # default: `claude` on PATH
 model = ""                       # default: CLI default
+quota_aware_routing = true
 
 [providers.antigravity]
 enabled = true
 path = ""                        # default: `agy` on PATH
 model = ""
+model_discovery = true
+quota_aware_routing = true
 ```
 
 </details>
@@ -636,6 +656,7 @@ All data stays local with `0600` file permissions. `RO init` creates `.rorch/.gi
 | `.rorch/sessions/` | Session IDs, model affinity, chunk dedup hashes | Pruned past `session.max_sessions` |
 | `.rorch/runs/<id>/` | Redacted prompts, results, and verification logs | Pruned after `storage.retention_days` (default 30) |
 | `.rorch/metrics.jsonl` | Per-invocation usage analytics | Until deleted (`analytics.enabled = false` disables) |
+| `.rorch/outcomes.jsonl` | Local verification pass/fail outcomes for historical reliability | Until deleted (`analytics.enabled = false` disables) |
 | `.rorch/memory.json` | Redacted project decisions and notes | Until removed |
 
 </details>

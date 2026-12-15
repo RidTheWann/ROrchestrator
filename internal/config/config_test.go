@@ -221,3 +221,90 @@ quota_aware_routing = false
 		t.Fatal("unrelated provider lost its default")
 	}
 }
+
+func TestProviderSelectionConfigAndV08Compat(t *testing.T) {
+	// 15. A v0.8 config file without [router.provider_selection] must load unchanged.
+	cfgDir, root := isolate(t)
+	os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(`
+[general]
+default_provider = "antigravity"
+routing_mode = "auto"
+auto_failover = true
+
+[router]
+mode = "auto"
+
+[router.model_selection]
+enabled = true
+strategy = "task_complexity"
+discovery_ttl = "6h"
+
+[router.thinking_effort]
+enabled = true
+default = "medium"
+
+[providers.claude]
+enabled = true
+quota_aware_routing = true
+`), 0o600)
+	l, err := Load(root)
+	if err != nil {
+		t.Fatalf("v0.8 config failed to load: %v", err)
+	}
+	ps := l.Router.ProviderSelection
+	if ps.Strategy != ProviderStrategyIntelligent || len(ps.Priority) != 2 || ps.Priority[0] != "claude" || !ps.History.Enabled || ps.History.MinObservations != 5 {
+		t.Fatalf("v0.8 defaults not preserved: %+v", ps)
+	}
+	if l.General.DefaultProvider != "antigravity" {
+		t.Fatalf("general.default_provider = %q", l.General.DefaultProvider)
+	}
+
+	// Custom [router.provider_selection] TOML loads cleanly.
+	os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(`
+[router.provider_selection]
+strategy = "intelligent"
+priority = ["antigravity", "claude"]
+require_capabilities = ["resume", "effort"]
+
+[router.provider_selection.task_preferences]
+question = "antigravity"
+architecture = "claude"
+complex = "claude"
+security = "claude"
+
+[router.provider_selection.history]
+enabled = true
+min_observations = 8
+window = "168h"
+`), 0o600)
+	l, err = Load(root)
+	if err != nil {
+		t.Fatalf("v0.9 provider_selection config failed: %v", err)
+	}
+	ps = l.Router.ProviderSelection
+	if ps.Strategy != ProviderStrategyIntelligent || len(ps.Priority) != 2 || ps.Priority[0] != "antigravity" ||
+		ps.TaskPreferences["question"] != "antigravity" || ps.TaskPreferences["security"] != "claude" ||
+		len(ps.RequireCapabilities) != 2 || ps.History.MinObservations != 8 || ps.History.Window.Duration != 168*time.Hour {
+		t.Fatalf("loaded provider_selection = %+v", ps)
+	}
+
+	// Invalid provider_selection values must be rejected.
+	for _, mut := range []func(*Config){
+		func(c *Config) { c.Router.ProviderSelection.Strategy = "magic" },
+		func(c *Config) { c.Router.ProviderSelection.Priority = []string{"openai"} },
+		func(c *Config) { c.Router.ProviderSelection.Priority = []string{"claude", "claude"} },
+		func(c *Config) {
+			c.Router.ProviderSelection.TaskPreferences = map[string]string{"unknown_task": "claude"}
+		},
+		func(c *Config) { c.Router.ProviderSelection.TaskPreferences = map[string]string{"bugfix": "other"} },
+		func(c *Config) { c.Router.ProviderSelection.RequireCapabilities = []string{"teleport"} },
+		func(c *Config) { c.Router.ProviderSelection.History.MinObservations = -1 },
+		func(c *Config) { c.Router.ProviderSelection.History.Window = Duration{-time.Second} },
+	} {
+		c := Default()
+		mut(c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("invalid provider_selection config accepted: %+v", c.Router.ProviderSelection)
+		}
+	}
+}
