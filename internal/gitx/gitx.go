@@ -243,7 +243,7 @@ func (g *Git) Diff(ctx context.Context, base string, paths []string) (string, er
 		base = "HEAD"
 		if g.Head(ctx) == "" {
 			// No commits yet: diff against the empty tree.
-			base = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+			base = g.emptyTree(ctx)
 		}
 	}
 	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", base, "--"}
@@ -271,7 +271,21 @@ func (g *Git) Diff(ctx context.Context, base string, paths []string) (string, er
 		if c.Code != "??" || security.IsSecretPath(c.Path) || (len(want) > 0 && !want[c.Path]) {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(g.Root, c.Path))
+		full := filepath.Join(g.Root, c.Path)
+		// Lstat, not Stat: an untracked symlink (notes.txt -> .env) must not
+		// pull the target's contents into a diff shown to another model.
+		fi, err := os.Lstat(full)
+		if err != nil {
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file (untracked symlink, target not included)\n", c.Path, c.Path)
+			continue
+		}
+		if !fi.Mode().IsRegular() {
+			continue
+		}
+		content, err := os.ReadFile(full)
 		if err != nil || bytes.IndexByte(content, 0) >= 0 {
 			continue
 		}
@@ -285,6 +299,21 @@ func (g *Git) Diff(ctx context.Context, base string, paths []string) (string, er
 		}
 	}
 	return b.String(), nil
+}
+
+// Empty tree object ids for the two object formats git supports.
+const (
+	emptyTreeSHA1   = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	emptyTreeSHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+)
+
+// emptyTree returns the empty tree id for the repository's object format.
+func (g *Git) emptyTree(ctx context.Context) string {
+	out, err := g.Run(ctx, "rev-parse", "--show-object-format")
+	if err == nil && strings.TrimSpace(string(out)) == "sha256" {
+		return emptyTreeSHA256
+	}
+	return emptyTreeSHA1
 }
 
 func filterSecrets(paths []string) []string {
