@@ -1,7 +1,7 @@
-# Command reference (v0.8 / v0.9 additions)
+# Command reference (v0.8 / v0.9 / v0.9.5 additions)
 
 The full command list is printed by `RO help`, and each command has `--help`.
-This page covers the commands and options added in v0.8 and v0.9. Every command that
+This page covers the commands and options added in v0.8, v0.9 and v0.9.5. Every command that
 prints data accepts `--json`.
 
 ## Accounts — `RO accounts`
@@ -74,7 +74,7 @@ See [models.md](models.md).
 
 See [sessions.md](sessions.md) and [context-transfer.md](context-transfer.md).
 
-## Dual-Agent Arena — `RO compete`
+## Dual-Agent Arena — `RO compete` (copy isolation since v0.9.5)
 
 `RO compete [--apply best|claude|antigravity] [--no-verify] [--isolation auto|worktree|copy] [--copy] "<task>"`
 
