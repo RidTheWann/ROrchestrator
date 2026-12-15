@@ -298,9 +298,7 @@ func selectProvider(in Input, c Classification, perm, mode string, cfg *config.C
 			"Native CLI is installed and authenticated",
 			fmt.Sprintf("Required %s execution capabilities are verified", permLabel(perm)),
 		}
-		for _, n := range targetEval.Notes {
-			report.SelectionReasons = append(report.SelectionReasons, n)
-		}
+		report.SelectionReasons = append(report.SelectionReasons, targetEval.Notes...)
 		for _, ev := range report.Candidates {
 			if ev.Provider != explicitTarget && ev.Eligible {
 				report.Alternatives = append(report.Alternatives, ev.Provider)

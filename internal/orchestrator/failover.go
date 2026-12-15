@@ -90,13 +90,6 @@ func isFailoverEligibleCategory(cat FailureCategory) bool {
 	return false
 }
 
-// isRetryableAvailabilityError reports whether inv failed due to temporary
-// unavailability, rate limits, or quota exhaustion.
-func isRetryableAvailabilityError(inv Invocation) bool {
-	cat, _ := ClassifyFailure(inv, nil)
-	return isFailoverEligibleCategory(cat)
-}
-
 // pickFailoverProvider selects an alternate usable provider when the primary
 // fails due to temporary unavailability, rate limits, or quota exhaustion.
 // Never overrides an explicitly pinned provider (--agent, --account, or
