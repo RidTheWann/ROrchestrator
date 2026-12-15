@@ -40,7 +40,13 @@ type Editor struct {
 	menu func(prefix string) []string
 	// editorCmd overrides $VISUAL/$EDITOR for Ctrl+G (tests).
 	editorCmd string
+	// frame, when set, draws the interactive input inside a box.
+	frame *Frame
 }
+
+// SetFrame draws the interactive input inside f (nil restores the plain
+// prompt line). It has no effect on piped input.
+func (e *Editor) SetFrame(f *Frame) { e.frame = f }
 
 // SetMenu sets the slash-command menu provider.
 func (e *Editor) SetMenu(f func(prefix string) []string) { e.menu = f }
@@ -244,7 +250,7 @@ func (e *Editor) readTTY(prompt, contPrompt string) (string, error) {
 		if len(lines) > 0 || inBlock {
 			p = contPrompt
 		}
-		line, extraNewline, err := e.readLineRaw(p)
+		line, extraNewline, err := e.readLineRaw(p, len(lines) == 0 && !inBlock)
 		if err != nil {
 			return "", err
 		}
@@ -287,7 +293,7 @@ func (e *Editor) readTTY(prompt, contPrompt string) (string, error) {
 }
 
 // readLineRaw edits one visual line in raw mode and returns (line, continueMultiline, err).
-func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
+func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 	fd := int(e.inFile.Fd())
 	oldState, err := term.MakeRaw(fd)
 	if err != nil {
@@ -340,7 +346,23 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 		redraw()
 	}
 
+	var fv *frameView
+	if e.frame != nil {
+		fv = &frameView{f: e.frame}
+	}
+
 	redraw = func() {
+		if fv != nil {
+			var notes, menu []string
+			if len(pastedLines) > 0 {
+				notes = []string{fmt.Sprintf("[%d more pasted lines above; Enter sends, Esc discards]", len(pastedLines))}
+			}
+			if !searching {
+				menu = e.menuLines(buf)
+			}
+			_, _ = io.WriteString(e.out, fv.render(prompt, buf, cursor, e.Width(), notes, menu))
+			return
+		}
 		width := e.Width()
 		if width < 10 {
 			width = 80
@@ -392,7 +414,13 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 		_, _ = io.WriteString(e.out, sb.String())
 	}
 
+	// finishLine ends the edit without submitting: with a frame the box is
+	// erased, otherwise the typed line stays and the cursor moves below it.
 	finishLine := func() {
+		if fv != nil {
+			_, _ = io.WriteString(e.out, fv.clear())
+			return
+		}
 		// Move to end of current input before printing CRLF so wrapped lines stay intact.
 		width := e.Width()
 		if width < 10 {
@@ -406,6 +434,15 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 		// Erase the slash menu (if any) below the input.
 		_, _ = io.WriteString(e.out, "\r\n\x1b[J")
 		_ = prevRows
+	}
+	// submitLine ends the edit with text accepted: with a frame the box is
+	// replaced by the echoed text.
+	submitLine := func(text string) {
+		if fv != nil {
+			_, _ = io.WriteString(e.out, fv.echo(origPrompt, text, first))
+			return
+		}
+		finishLine()
 	}
 
 	redraw()
@@ -539,15 +576,17 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 			}
 
 		case '\r': // Enter
-			finishLine()
 			if len(pastedLines) > 0 {
 				pastedLines = append(pastedLines, string(buf))
-				return strings.Join(pastedLines, "\n"), false, nil
+				text := strings.Join(pastedLines, "\n")
+				submitLine(text)
+				return text, false, nil
 			}
+			submitLine(string(buf))
 			return string(buf), false, nil
 
 		case '\n': // Ctrl+J -> multiline continuation
-			finishLine()
+			submitLine(string(buf))
 			return string(buf), true, nil
 
 		case 0x7f, 0x08: // Backspace
@@ -623,6 +662,9 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 			_, _ = io.WriteString(e.out, "\x1b[2J\x1b[H")
 			prevRows = 1
 			prevCursorRow = 0
+			if fv != nil {
+				fv.cursorRow = 0
+			}
 			redraw()
 
 		case 0x09: // Tab (slash command & @file completion)
@@ -678,7 +720,7 @@ func (e *Editor) readLineRaw(prompt string) (string, bool, error) {
 			case "[200~": // Bracketed paste start
 				inPaste = true
 			case "\r", "\n": // Alt+Enter -> multiline continuation
-				finishLine()
+				submitLine(string(buf))
 				return string(buf), true, nil
 			case "[A": // Up
 				if e.history != nil {
