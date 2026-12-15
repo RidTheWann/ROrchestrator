@@ -5,6 +5,14 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-15
+
+The input box stays on screen while a task runs, Claude Code and agy share
+the work and collaborate on hard changes, permission modes go from
+read-only to ultra bypass, and light chat goes to the cheapest model.
+Configuration, sessions, caches and `--json` output from 1.1.0 keep
+working unchanged.
+
 ### Added
 
 - **The input box stays on screen while a task runs.** The activity line,

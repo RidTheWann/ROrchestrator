@@ -83,7 +83,7 @@ RO "Explain the retry logic" --dry-run                    # inspect [RO PROVIDER
 Running `RO` (or `rorch interactive`) inside a repository opens the interactive terminal assistant:
 
 ```text
-╭─ RO 1.1.0 ─────────────────────────────────────────────────╮
+╭─ RO 1.2.0 ─────────────────────────────────────────────────╮
 │ ~/Projects/example                                         │
 │ ● claude  work (Max)   ◆ agy  Connected                    │
 │ cache on (42 entries) · routing AUTO                       │
