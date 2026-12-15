@@ -488,6 +488,7 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 		}
 		r.out.Println("  " + r.out.Dim(line))
 	}
+	r.out.Println("  " + r.out.Dim("Time: "+rep.Timings.String()))
 	if rep.LocalCache.Hits > 0 || rep.IndexStats.Reused > 0 {
 		r.out.Println("  " + r.out.Dim(fmt.Sprintf("Local cache: %d index reused · %d cache hits · %d cache misses",
 			rep.IndexStats.Reused, rep.LocalCache.Hits, rep.LocalCache.Misses)))

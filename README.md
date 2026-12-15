@@ -87,7 +87,7 @@ Running `RO` (or `rorch interactive`) inside a repository opens the interactive 
 |                   RORCHESTRATOR                    |
 |                AI Coding Assistant                 |
 +----------------------------------------------------+
-| Version      : v0.9.5                              |
+| Version      : v1.0.0                              |
 | Claude Code  : Connected                           |
 | Antigravity  : Connected                           |
 | Cache Engine : Active (42 entries)                 |
@@ -123,7 +123,11 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 
 - **Dual-Agent Arena & Plan+Critique**: Pit Claude Code and Antigravity head-to-head with `/compete <task>` + `/apply best`, or draft & cross-critique plans read-only with `/plan --critique <task>` + `/execute`.
 - **Per-Provider Session Continuity**: Follow-up prompts automatically resume the matching native Claude Code (`--resume`) or Antigravity (`--conversation`) session. Switching providers via `/provider` updates the prompt badge (`/RO (claude) > ` / `/RO (agy) > `) and maintains separate histories per provider.
-- **Automatic Provider Failover**: In `auto` routing mode (`general.auto_failover = true`), if the primary provider hits a rate limit or temporary unavailability before modifying files (never on auth/execution/verification failures or resumed sessions), ROrchestrator automatically fails over to the highest-ranked eligible backup provider with a clean session.
+- **Automatic Provider Failover**: In `auto` routing mode (`general.auto_failover = true`), if the primary provider hits a rate limit or temporary unavailability, or its CLI program crashes (v1.0), before modifying files (never on auth/execution/verification failures or resumed sessions), ROrchestrator automatically fails over to the highest-ranked eligible backup provider with a clean session.
+- **Crash diagnosis (v1.0)**: when a provider CLI itself crashes (a Bun or Node.js runtime crash report, a Go panic, or termination by `SIGABRT`/`SIGSEGV`/...), the error says so in one line, for example `the Bun runtime inside the CLI crashed: panic: ...`, instead of a generic execution error, and names the other provider to use meanwhile. Exit code `5`.
+- **Time breakdown (v1.0)**: the task summary shows where the time went (`Time:` in interactive mode, `Time spent` in `RO run`): `index · providers · prepare · agent · other`, where `agent` is the provider CLI itself. `--json` reports it as `timings` (nanoseconds, like `duration`).
+- **Faster start (v1.0)**: provider detection runs while the project index is built; a CLI's `--version` and `--help` are read at the same time; and in interactive mode a sign-in confirmed by the CLI is reused for up to 10 minutes by tasks (an authentication failure forgets it at once, and `/status`, `/provider` (without arguments), `/account` and `/doctor` always ask the CLI again). A cold index of 3,000 files went from about 8.6s to 1.2s in our measurements.
+- **Mistyped commands are not tasks (v1.0)**: `RO Doctor` (a command in other letter case, on its own) stops with `did you mean RO doctor?` instead of sending one word to a provider, and in interactive mode a lone `exit`, `doctor`, `undo`, ... without its `/` prints which command it names. Sentences are always tasks.
 - **Line Editing, `@file` Autocomplete & Multiline Input**:
   - Arrows, `Home`/`End` (`Ctrl+A`/`Ctrl+E`), `Alt+B`/`Alt+F` word jump, `Ctrl+U`/`K`/`W` edit keys, and `Up`/`Down` history.
   - Press `Tab` to autocomplete slash commands, saved `/session resume <id>` IDs, and **`@file` project paths** anywhere inside a prompt (secret files are automatically excluded).
@@ -484,8 +488,8 @@ ROrchestrator reduces unnecessary model consumption **without hiding failures or
 
 | Technique | How it works |
 |---|---|
-| **Local Artifact Cache** | Content-addressed SHA-256 cache under `.rorch/cache/` reuses deterministic file analysis, project maps, verified retrieval results, and filtered terminal output—with atomic writes, LRU eviction, TTL expiration, and corruption recovery. |
-| **Incremental Indexing** | Unchanged files are skipped using size, mtime, inode/ctime, and a racy-mtime window guard so same-size/same-timestamp edits cannot serve stale data. |
+| **Local Artifact Cache** | Content-addressed SHA-256 cache under `.rorch/cache/` reuses deterministic file analysis, project maps, verified retrieval results, and filtered terminal output—with atomic writes, LRU eviction, TTL expiration, and corruption recovery. Entries are rebuildable, so they are written atomically without an `fsync` each (v1.0); a full scan for expired entries runs at most once a day, and when a write puts the cache over `max_entries` or `max_size_mb`, least-recently-used entries are evicted down to 90% of the limit. |
+| **Incremental Indexing** | Unchanged files are skipped using size, mtime, inode/ctime, and a racy-mtime window guard so same-size/same-timestamp edits cannot serve stale data. Changed files are read and analyzed in parallel (up to 8 workers), with results merged in a fixed order so the index is identical to a sequential build. |
 | **Smart Retrieval** | Combines BM25, symbol/path matches, explicit mentions, import graph, and sibling tests within a complexity-scaled token budget. |
 | **Stable Prompt Prefix** | Places deterministic orchestration rules, conventions, and constraints first (no timestamps or random IDs), followed by dynamic task requirements, fenced retrieved context, and verification instructions. |
 | **Session & In-Prompt Dedup** | Avoids re-sending unchanged project maps and previously sent chunks on resumed native sessions; strips license headers and excess whitespace. |
@@ -694,6 +698,8 @@ All data stays local with `0600` file permissions. `RO init` creates `.rorch/.gi
 | Provider shows `Not installed` or `Not signed in` | Install and sign in with the native CLI (`claude` or `agy login`), then verify with `RO doctor` (or `/doctor` inside `RO`). |
 | Terminal styling looks off on an older terminal | Set `NO_COLOR=1` to disable ANSI colors, or `TERM=dumb` to use plain-text mode. |
 | Want to verify what will be sent before spending tokens | Run `RO "<task>" --dry-run --show-prompt` or `RO context explain "<task>"`. |
+| `provider CLI crashed` / `the Bun runtime inside the CLI crashed` | The provider's own program crashed (not ROrchestrator). Run it directly (`claude --version`, then `claude -p "hi"`) to reproduce, and update or reinstall it. In `auto` mode the task fails over to the other provider when the workspace is unchanged. Under `proot` on Android (Termux), prefer running the CLI natively in Termux. |
+| A task feels slow | Read the `Time:` line after the task: `agent` is the provider CLI working on the task; `index` and `prepare` are ROrchestrator; `providers` is the wait for the provider CLIs' version, help and sign-in checks. `time RO run --dry-run "<task>"` measures everything except the task itself (it still runs those checks, but sends no prompt). |
 
 ---
 

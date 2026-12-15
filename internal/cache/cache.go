@@ -22,6 +22,40 @@ type Cache struct {
 	store  *storage
 	stats  *statsTracker
 	nowFn  func() time.Time
+	// usage is the entry count and size of the cache directory, tracked in
+	// memory so a write does not need to read every entry to enforce the
+	// policy bounds. It is initialized lazily from a metadata-only listing
+	// and corrected by every full prune.
+	usage usage
+	// sweepChecked records that this instance has already decided whether
+	// the periodic sweep of expired and corrupt entries is due.
+	sweepChecked bool
+}
+
+// sweepInterval is how often a full sweep of expired and corrupt entries runs
+// on write, across processes (tracked by the sweepMarker file).
+const sweepInterval = 24 * time.Hour
+
+const sweepMarker = "last-sweep"
+
+// usage is the tracked size of the cache directory.
+type usage struct {
+	known   bool
+	entries int
+	bytes   int64
+}
+
+// forgetLocked updates the tracked usage after an entry was removed.
+// c.mu must be held for writing.
+func (c *Cache) forgetLocked(removed bool, size int64) {
+	if !removed || !c.usage.known {
+		return
+	}
+	c.usage.entries--
+	c.usage.bytes -= size
+	if c.usage.entries < 0 || c.usage.bytes < 0 {
+		c.usage = usage{}
+	}
 }
 
 // PutOptions configure a single Put call.
@@ -59,6 +93,9 @@ type PruneResult struct {
 	BytesFreed     int64 `json:"bytes_freed"`
 	RemainingCount int   `json:"remaining_count"`
 	RemainingBytes int64 `json:"remaining_bytes"`
+	// scanned reports that the cache directory was read, so the remaining
+	// figures describe it.
+	scanned bool
 }
 
 // ClearOptions configure cache clearing.
@@ -155,7 +192,7 @@ func (c *Cache) GetValidated(key string, artifactType ArtifactType, out any, val
 	if err != nil {
 		if errors.Is(err, ErrCorruptEntry) {
 			c.mu.Lock()
-			_, _, _ = c.store.remove(key)
+			c.forgetLocked(c.store.removeQuiet(key))
 			c.mu.Unlock()
 			c.stats.recordCorruption()
 			c.stats.recordMiss(artifactType, time.Since(start))
@@ -174,7 +211,7 @@ func (c *Cache) GetValidated(key string, artifactType ArtifactType, out any, val
 	}
 	if entry.Meta.IsExpired(now) {
 		c.mu.Lock()
-		_, _, _ = c.store.remove(key)
+		c.forgetLocked(c.store.removeQuiet(key))
 		c.mu.Unlock()
 		c.stats.recordInvalidated(1)
 		c.stats.recordMiss(entry.Meta.ArtifactType, time.Since(start))
@@ -182,7 +219,7 @@ func (c *Cache) GetValidated(key string, artifactType ArtifactType, out any, val
 	}
 	if validate != nil && !validate(entry.Meta) {
 		c.mu.Lock()
-		_, _, _ = c.store.remove(key)
+		c.forgetLocked(c.store.removeQuiet(key))
 		c.mu.Unlock()
 		c.stats.recordInvalidated(1)
 		c.stats.recordMiss(entry.Meta.ArtifactType, time.Since(start))
@@ -192,7 +229,7 @@ func (c *Cache) GetValidated(key string, artifactType ArtifactType, out any, val
 		if err := json.Unmarshal(entry.Payload, out); err != nil {
 			// Payload failed to decode into the target type: treat as corrupt.
 			c.mu.Lock()
-			_, _, _ = c.store.remove(key)
+			c.forgetLocked(c.store.removeQuiet(key))
 			c.mu.Unlock()
 			c.stats.recordCorruption()
 			c.stats.recordMiss(entry.Meta.ArtifactType, time.Since(start))
@@ -267,6 +304,7 @@ func (c *Cache) Put(spec KeySpec, payload any, opts PutOptions) (string, error) 
 		},
 		Payload: raw,
 	}
+	prevSize, existed := c.store.sizeOf(key)
 	diskBytes, err := c.store.write(entry)
 	if err != nil {
 		c.mu.Unlock()
@@ -274,14 +312,43 @@ func (c *Cache) Put(spec KeySpec, payload any, opts PutOptions) (string, error) 
 	}
 	c.stats.recordPut(spec.ArtifactType, diskBytes, time.Since(start))
 
-	// Enforce size/entry limits when configured. To avoid scanning on every
-	// single write of a large indexing pass, enforce bounds immediately when a
-	// single write exceeds a small budget or every 64 writes.
-	shouldEnforce := (c.policy.MaxBytes > 0 && diskBytes > c.policy.MaxBytes/4) ||
-		(c.policy.MaxEntries > 0 && c.policy.MaxEntries <= 64) ||
-		(c.stats.sessionSnapshot().PutOps%64 == 0)
-	if shouldEnforce {
-		c.pruneLocked(PruneOptions{})
+	// Enforce the policy bounds without reading every entry on every write:
+	// the entry count and size are tracked in memory (initialized once from
+	// a metadata-only listing), and the full prune, which reads all entries
+	// to order them by last access, runs only when a bound is exceeded or
+	// the daily sweep of expired and corrupt entries is due. Expired entries
+	// are also removed whenever they are read.
+	switch {
+	case !c.usage.known:
+		c.usage = c.store.usage()
+	case existed:
+		c.usage.bytes += diskBytes - prevSize
+	default:
+		c.usage.entries++
+		c.usage.bytes += diskBytes
+	}
+	over := (c.policy.MaxBytes > 0 && (c.usage.bytes > c.policy.MaxBytes || diskBytes > c.policy.MaxBytes/4)) ||
+		(c.policy.MaxEntries > 0 && c.usage.entries > c.policy.MaxEntries)
+	sweep := false
+	if !c.sweepChecked {
+		c.sweepChecked = true
+		sweep = c.store.sweepDue(c.nowFn(), sweepInterval)
+	}
+	if over || sweep {
+		var opts PruneOptions
+		if over {
+			// Evict to a low-water mark below the limits, so a cache that
+			// stays full prunes once every few hundred writes instead of
+			// rereading every entry on every write.
+			opts = PruneOptions{MaxBytes: lowWater(c.policy.MaxBytes), MaxEntries: lowWater(c.policy.MaxEntries)}
+		}
+		res := c.pruneLocked(opts)
+		if sweep && res.scanned {
+			c.store.markSwept(c.nowFn())
+		}
+		if res.scanned {
+			c.usage = usage{known: true, entries: res.RemainingCount, bytes: res.RemainingBytes}
+		}
 	}
 	c.mu.Unlock()
 	return key, nil
@@ -302,7 +369,11 @@ func (c *Cache) Prune(opts PruneOptions) (PruneResult, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.pruneLocked(opts), nil
+	res := c.pruneLocked(opts)
+	if res.scanned {
+		c.usage = usage{known: true, entries: res.RemainingCount, bytes: res.RemainingBytes}
+	}
+	return res, nil
 }
 
 func (c *Cache) pruneLocked(opts PruneOptions) PruneResult {
@@ -355,6 +426,7 @@ func (c *Cache) pruneLocked(opts PruneOptions) PruneResult {
 	if res.RemainingBytes < 0 {
 		res.RemainingBytes = 0
 	}
+	res.scanned = true
 	return res
 }
 
@@ -366,6 +438,7 @@ func (c *Cache) Clear(opts ClearOptions) (ClearResult, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.usage = usage{}
 	entries, err := c.store.scan()
 	if err != nil {
 		return ClearResult{}, err
@@ -491,4 +564,20 @@ func (c *Cache) FlushStats() error {
 	persisted := loadPersistedStats(c.dir)
 	persisted.Add(delta)
 	return savePersistedStats(c.dir, persisted)
+}
+
+// lowWaterPercent is how full the cache is left, relative to each limit,
+// after a write pushed it over that limit.
+const lowWaterPercent = 90
+
+// lowWater returns the eviction target for a limit: lowWaterPercent of it,
+// at least 1, or 0 (no limit) when limit is 0.
+func lowWater[T int | int64](limit T) T {
+	if limit <= 0 {
+		return 0
+	}
+	if lw := limit * lowWaterPercent / 100; lw > 0 {
+		return lw
+	}
+	return 1
 }

@@ -166,7 +166,8 @@ func (a *App) printRunReport(rep *orchestrator.RunReport, showPrompt bool) {
 	if rep.FixAttempts > 0 {
 		rows = append(rows, []string{"Fix attempts", fmt.Sprint(rep.FixAttempts)})
 	}
-	rows = append(rows, []string{"Invocations", fmt.Sprint(len(rep.Invocations))}, []string{"Duration", rep.Duration.Round(100 * time.Millisecond).String()})
+	rows = append(rows, []string{"Invocations", fmt.Sprint(len(rep.Invocations))}, []string{"Duration", rep.Duration.Round(100 * time.Millisecond).String()},
+		[]string{"Time spent", rep.Timings.String()})
 	p.Rows(rows)
 	if a.verbose {
 		a.printProviderRouterBlock(rep)

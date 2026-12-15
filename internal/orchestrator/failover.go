@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/RidTheWann/ROrchestrator/internal/config"
@@ -25,6 +26,9 @@ const (
 	FailureTaskExecution         FailureCategory = "execution_failure"
 	FailureVerification          FailureCategory = "verification_failure"
 	FailureCanceled              FailureCategory = "canceled"
+	// FailureCrash is a crash of the provider CLI program itself (a runtime
+	// panic or a fatal signal), before it produced a result.
+	FailureCrash FailureCategory = "provider_crash"
 )
 
 // ClassifyFailure maps an invocation failure into a FailureCategory and a
@@ -38,6 +42,8 @@ func ClassifyFailure(inv Invocation, ctxErr error) (FailureCategory, string) {
 	}
 	if inv.err != nil {
 		switch {
+		case errors.Is(inv.err, provider.ErrCrashed):
+			return FailureCrash, "the provider CLI crashed"
 		case errors.Is(inv.err, provider.ErrNotInstalled):
 			return FailureUnavailableBeforeExec, "provider CLI is not installed"
 		case errors.Is(inv.err, provider.ErrUnsupported):
@@ -81,10 +87,12 @@ func ClassifyFailure(inv Invocation, ctxErr error) (FailureCategory, string) {
 
 // isFailoverEligibleCategory reports whether automatic provider failover is
 // permitted for cat. Auth failures, generic execution failures, verification
-// failures, and cancellations never trigger silent provider switching.
+// failures, and cancellations never trigger silent provider switching. A
+// crash of the provider CLI program is eligible: it says nothing about the
+// task, and failover still requires an unmodified workspace.
 func isFailoverEligibleCategory(cat FailureCategory) bool {
 	switch cat {
-	case FailureUnavailableBeforeExec, FailureTemporary, FailureRateLimitOrQuota:
+	case FailureUnavailableBeforeExec, FailureTemporary, FailureRateLimitOrQuota, FailureCrash:
 		return true
 	}
 	return false
@@ -170,4 +178,28 @@ func (e *Engine) selectFailover(
 		}
 	}
 	return "", cat, "no eligible backup provider available"
+}
+
+// crashHint explains a crash of a provider CLI and how to continue.
+func crashHint(name string, avail []router.Availability, crashed ...string) string {
+	msg := fmt.Sprintf("the %s CLI program itself crashed; this is not an ROrchestrator error. Run that CLI directly (its --version, then a one-line headless prompt) to reproduce, and update or reinstall it", name)
+	for _, a := range avail {
+		if a.Name != name && a.Usable() && !slices.Contains(crashed, a.Name) {
+			msg += fmt.Sprintf(", or use %s meanwhile (--agent %s, or /provider %s in interactive mode)", a.Name, a.Name, a.Name)
+			break
+		}
+	}
+	return msg
+}
+
+// crashedProviders lists the providers whose CLI crashed during the run, so
+// a hint never suggests one of them as the alternative.
+func crashedProviders(invs []Invocation) []string {
+	var out []string
+	for _, inv := range invs {
+		if inv.FailureCategory == FailureCrash && !slices.Contains(out, inv.Provider) {
+			out = append(out, inv.Provider)
+		}
+	}
+	return out
 }

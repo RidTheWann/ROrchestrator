@@ -18,6 +18,19 @@ import (
 // directory and renaming it over the destination. The rename is atomic on
 // POSIX file systems, so readers never observe a partially written file.
 func AtomicWrite(path string, data []byte, perm os.FileMode) error {
+	return atomicWrite(path, data, perm, true)
+}
+
+// AtomicWriteNoSync is AtomicWrite without forcing the data to stable
+// storage before the rename. Readers still never observe a partially
+// written file while the system runs, but after a power loss the file may be
+// empty or truncated. Use it only for data that is verified on read and can
+// be recomputed, such as cache entries.
+func AtomicWriteNoSync(path string, data []byte, perm os.FileMode) error {
+	return atomicWrite(path, data, perm, false)
+}
+
+func atomicWrite(path string, data []byte, perm os.FileMode, sync bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create directory %s: %w", dir, err)
@@ -33,10 +46,12 @@ func AtomicWrite(path string, data []byte, perm os.FileMode) error {
 		cleanup()
 		return fmt.Errorf("write temp file: %w", err)
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		cleanup()
-		return fmt.Errorf("sync temp file: %w", err)
+	if sync {
+		if err := tmp.Sync(); err != nil {
+			tmp.Close()
+			cleanup()
+			return fmt.Errorf("sync temp file: %w", err)
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		cleanup()
@@ -83,6 +98,21 @@ func WriteVersionedJSON(path, schema string, version int, v any) error {
 		return err
 	}
 	return AtomicWrite(path, append(out, '\n'), 0o600)
+}
+
+// WriteVersionedJSONNoSync is WriteVersionedJSON using AtomicWriteNoSync,
+// for recomputable data that is verified on read.
+func WriteVersionedJSONNoSync(path, schema string, version int, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	env := Envelope{Schema: schema, Version: version, Data: raw}
+	out, err := json.MarshalIndent(env, "", "  ")
+	if err != nil {
+		return err
+	}
+	return AtomicWriteNoSync(path, append(out, '\n'), 0o600)
 }
 
 // WriteVersionedJSONSum is WriteVersionedJSON with a checksum over the

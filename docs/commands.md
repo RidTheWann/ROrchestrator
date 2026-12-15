@@ -1,7 +1,7 @@
-# Command reference (v0.8 / v0.9 / v0.9.5 additions)
+# Command reference (v0.8 / v0.9 / v0.9.5 / v1.0 additions)
 
 The full command list is printed by `RO help`, and each command has `--help`.
-This page covers the commands and options added in v0.8, v0.9 and v0.9.5. Every command that
+This page covers the commands and options added in v0.8, v0.9, v0.9.5 and v1.0. Every command that
 prints data accepts `--json`.
 
 ## Accounts — `RO accounts`
@@ -120,6 +120,35 @@ interfaces each implements. See [adapters.md](adapters.md).
 | `--account ID` | Run with a registered account |
 
 `--dry-run` (and `-v`/`--verbose`) shows both the `[RO PROVIDER ROUTER]` provider decision report (eligibility, scores, reasons, alternatives, decision sources) and the `[RO ROUTER]` model/effort decision without calling a provider on `--dry-run`.
+
+## Command names (v1.0)
+
+Commands are lower case. `RO Doctor` on its own (a command name in another
+letter case, optionally followed by flags) is not sent to a provider as a
+coding task: it stops with exit code `2` and the message
+``error: commands are lower case: did you mean `RO doctor`?``. Anything with more
+words (`RO "Doctor the flaky test"`) is a task as before, and
+`RO run Doctor` still runs the single word as a task. No fuzzy matching is
+done: `RO halo` is a task.
+
+In interactive mode a lone command word without its slash (`exit`, `Exit`,
+`doctor`, `undo`, ...) prints `Did you mean /exit?` and runs nothing. Slash
+commands themselves accept any letter case (`/Doctor`).
+
+## Time breakdown (v1.0)
+
+After a task, `RO run` shows `Time spent` and interactive mode shows `Time:`:
+
+| Phase | What it covers |
+|---|---|
+| `index` | Updating the local project index |
+| `providers` | Waiting for provider detection after the index was ready (detection runs during indexing) |
+| `prepare` | Context retrieval, routing and the prompt |
+| `agent` | All provider CLI calls (task, failover, fix attempts, review) |
+| `other` | Verification commands, change inspection and saving state |
+
+Values are rounded to 0.1 s. `--json` has the same values in `timings`
+(nanoseconds), and each invocation has its own `duration`.
 
 ## Statistics
 

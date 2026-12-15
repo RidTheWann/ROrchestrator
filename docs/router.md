@@ -130,6 +130,7 @@ Every failure is classified into a distinct category so unrelated failures are n
 | `provider_unavailable` (CLI missing / unsupported before execution) | Yes, if an eligible backup exists |
 | `temporary_error` (503, 529, overloaded, timeout, network outage) | Yes, if workspace is provably clean and session is not resumed |
 | `rate_limit_or_quota` (429, rate limit, quota exceeded) | Yes (cross-provider only; never switches accounts within a provider) |
+| `provider_crash` (the CLI program itself crashed: a Bun/Node.js crash report, a Go panic, or termination by a crash signal or `SIGKILL`) | Yes, if workspace is provably clean and session is not resumed. The error names the crash and suggests the other provider (v1.0) |
 | `auth_failure` (401, expired/missing sign-in) | **No** — surfaced directly for you to re-authenticate |
 | `execution_failure` (task/CLI error) | **No** — never blindly retried on another provider |
 | `verification_failure` (build/test/lint failed) | **No** — handled by the targeted fix loop on the same provider session |

@@ -53,6 +53,9 @@ type Result struct {
 	Duration        time.Duration
 	TimedOut        bool
 	Canceled        bool
+	// Signal names the signal that terminated the process (for example
+	// "SIGABRT"), or "" when it exited normally. Always "" on Windows.
+	Signal string
 }
 
 // ErrTimeout is returned when the process exceeded Spec.Timeout.
@@ -185,6 +188,7 @@ func run(ctx context.Context, spec Spec, consume func(io.Reader) error) (Result,
 		Stderr:          stderrBytes,
 		StderrTruncated: stderrTruncated,
 		ExitCode:        exitCode(cmd, waitErr),
+		Signal:          termSignal(cmd),
 	}
 	switch {
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:

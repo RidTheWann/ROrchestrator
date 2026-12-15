@@ -43,6 +43,8 @@ func authWord(s provider.AuthState) string {
 
 // cmdAccount implements /account [list|use <id>|status [<id>]|default <id>].
 func (r *REPL) cmdAccount(ctx context.Context, args []string) {
+	// Account commands can change sign-in state: ask the CLIs again next time.
+	r.engine.ForgetAuth()
 	reg := r.engine.Accounts
 	if reg == nil {
 		r.out.Warn("accounts are disabled ([accounts] enabled = false) or the registry could not be opened")

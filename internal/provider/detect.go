@@ -75,6 +75,20 @@ func RunQuick(ctx context.Context, path string, timeout time.Duration, args ...s
 	})
 }
 
+// VersionAndHelp runs `<path> --version` and `<path> --help` at the same
+// time (each a full CLI start, which can take seconds on slow devices) and
+// returns both results.
+func VersionAndHelp(ctx context.Context, path string, timeout time.Duration) (version procexec.Result, versionErr error, help procexec.Result, helpErr error) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		version, versionErr = RunQuick(ctx, path, timeout, "--version")
+	}()
+	help, helpErr = RunQuick(ctx, path, timeout, "--help")
+	<-done
+	return version, versionErr, help, helpErr
+}
+
 // capCache caches detected capabilities keyed by executable identity, so
 // help text is parsed once per installed CLI version.
 type capCache struct {

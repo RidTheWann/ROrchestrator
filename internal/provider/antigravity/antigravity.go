@@ -78,12 +78,12 @@ func (a *Adapter) Detect(ctx context.Context) (provider.Installation, error) {
 	return provider.CachedDetect(Name, p, func() (provider.Installation, error) {
 		inst := provider.Installation{Path: p, Version: "unknown"}
 		// A version flag is not documented; try it and fall back gracefully.
-		if r, err := provider.RunQuick(ctx, p, 15*time.Second, "--version"); err == nil && r.ExitCode == 0 {
-			if v := provider.ParseVersion(string(r.Stdout) + " " + string(r.Stderr)); v != "" {
+		vr, verr, r, err := provider.VersionAndHelp(ctx, p, 15*time.Second)
+		if verr == nil && vr.ExitCode == 0 {
+			if v := provider.ParseVersion(string(vr.Stdout) + " " + string(vr.Stderr)); v != "" {
 				inst.Version = v
 			}
 		}
-		r, err := provider.RunQuick(ctx, p, 15*time.Second, "--help")
 		if err != nil {
 			return inst, fmt.Errorf("agy --help: %w", err)
 		}
@@ -483,6 +483,9 @@ func (p *Parser) Finish(res procexec.Result, runErr error) provider.Event {
 		Duration: res.Duration, ExitCode: res.ExitCode, StderrTail: tail(stderr, 2000), PermissionDenials: denials}
 	if runErr != nil {
 		return provider.Event{Type: provider.EventError, Result: partial, Err: errors.Join(provider.ErrExecution, runErr)}
+	}
+	if d := provider.CrashDetail(res, stderr); d != "" {
+		return provider.Event{Type: provider.EventError, Result: partial, Err: fmt.Errorf("%w: %s", provider.ErrCrashed, d)}
 	}
 	msg := lastLine(stderr)
 	if msg == "" {

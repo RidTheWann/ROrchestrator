@@ -16,10 +16,11 @@ func (c *Cache) InvalidateKey(key string) (bool, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	removed, _, err := c.store.remove(key)
+	removed, size, err := c.store.remove(key)
 	if err != nil {
 		return false, err
 	}
+	c.forgetLocked(removed, size)
 	if removed {
 		c.stats.recordInvalidated(1)
 	}
@@ -70,14 +71,16 @@ func (c *Cache) InvalidateWhere(predicate func(Metadata) bool) (int, error) {
 	removed := 0
 	for _, de := range entries {
 		if de.corrupt {
-			if ok, _, _ := c.store.removePath(de.path); ok {
+			if ok, sz, _ := c.store.removePath(de.path); ok {
+				c.forgetLocked(ok, sz)
 				c.stats.recordCorruption()
 				removed++
 			}
 			continue
 		}
 		if predicate(de.meta) {
-			if ok, _, _ := c.store.removePath(de.path); ok {
+			if ok, sz, _ := c.store.removePath(de.path); ok {
+				c.forgetLocked(ok, sz)
 				c.stats.recordInvalidated(1)
 				removed++
 			}
