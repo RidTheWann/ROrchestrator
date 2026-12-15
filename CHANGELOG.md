@@ -3,15 +3,10 @@
 All notable changes to ROrchestrator are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); dates are release dates (UTC).
 
-## [Unreleased] — planned as 0.6.0
+## [0.7.0] — 2026-12-15
 
 ### Added
 
-- **Verification for Java/Kotlin, .NET and Ruby.** Gradle (preferred over
-  Maven when both exist), Maven, `dotnet build/format/test` and
-  `bundle exec rubocop/rspec/rake test` are detected and run only when the
-  changed files can affect that ecosystem. Wrappers (`./gradlew`, `./mvnw`)
-  are preferred over global tools.
 - **Lua / Luau (Roblox) support.** `.luau` files are indexed with symbol
   extraction (functions, `Module:Method`, `export type`, `require`), and
   `selene` / `stylua --check` run on changed files when the project
@@ -67,6 +62,15 @@ All notable changes to ROrchestrator are listed here. Versions follow
 - After an automatic failover, a review by the same provider that wrote the
   changes is labelled as such.
 - A repository with no commits that uses SHA-256 objects can be diffed.
+
+## [0.6.0] — 2026-12-15
+
+- **Verification for Java/Kotlin, .NET and Ruby.** Gradle (preferred over
+  Maven when both exist), Maven, `dotnet build/format/test` and
+  `bundle exec rubocop/rspec/rake test` are detected and run only when the
+  changed files can affect that ecosystem. Wrappers (`./gradlew`, `./mvnw`)
+  are preferred over global tools.
+- Version strings and install examples brought in line with the releases.
 
 ## [0.5.0] — 2026-12-15
 

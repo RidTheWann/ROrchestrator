@@ -5,7 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/install.sh | sh
 #
 # Optional environment variables:
-#   RORCH_VERSION      Release tag to install (e.g. v0.5.0). Default: latest stable release.
+#   RORCH_VERSION      Release tag to install (e.g. v0.7.0). Default: latest stable release.
 #   RORCH_INSTALL_DIR  Installation directory. Default: $HOME/.local/bin
 #   RORCH_REPO         GitHub repository. Default: RidTheWann/ROrchestrator
 
@@ -103,7 +103,7 @@ if [ -z "$VERSION" ]; then
         esac
     fi
     if [ -z "$TAG" ]; then
-        err "no stable GitHub release found for ${REPO} (${API_URL}). A stable release tag (e.g. v0.5.0) must be published on GitHub before this installer can download prebuilt binaries. To build from source instead: git clone https://github.com/${REPO}.git && go build -o RO ./cmd/RO"
+        err "no stable GitHub release found for ${REPO} (${API_URL}). A stable release tag (e.g. v0.7.0) must be published on GitHub before this installer can download prebuilt binaries. To build from source instead: git clone https://github.com/${REPO}.git && go build -o RO ./cmd/RO"
     fi
 else
     case "$VERSION" in
