@@ -808,13 +808,7 @@ func accountDoctorChecks(ctx context.Context, ac *accountsCtx) []accountCheck {
 // antigravityProfile returns the registered Antigravity profile, or the
 // unregistered native "default" profile.
 func antigravityProfile(reg *account.Registry) *account.Account {
-	if reg != nil {
-		if accs := reg.ForProvider(account.ProviderAntigravity); len(accs) > 0 {
-			return accs[0]
-		}
-	}
-	return &account.Account{ID: account.AntigravityProfileID, Provider: account.ProviderAntigravity,
-		Isolation: account.IsolationNative, Enabled: true}
+	return account.AntigravityProfile(reg)
 }
 
 // printAntigravityPanel shows the single-native-account Antigravity summary.

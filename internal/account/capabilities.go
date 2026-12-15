@@ -67,3 +67,14 @@ func DetectCapabilities(providerName string, inst provider.Installation) Capabil
 	}
 	return c
 }
+
+// AntigravityProfile returns the single native Antigravity profile: the
+// registered one, or an unregistered placeholder describing agy's own login.
+func AntigravityProfile(reg *Registry) *Account {
+	if reg != nil {
+		if accs := reg.ForProvider(ProviderAntigravity); len(accs) > 0 {
+			return accs[0]
+		}
+	}
+	return &Account{ID: AntigravityProfileID, Provider: ProviderAntigravity, Isolation: IsolationNative, Enabled: true}
+}

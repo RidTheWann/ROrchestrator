@@ -2,6 +2,7 @@ package repl
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -46,7 +47,32 @@ func (r *REPL) completeSlash(line string) []string {
 		}
 		return out
 	}
+	for _, sub := range []string{"/account use ", "/account status ", "/account default "} {
+		if strings.HasPrefix(lower, sub) && r.engine != nil && r.engine.Accounts != nil {
+			prefix := line[len(sub):]
+			var out []string
+			for _, a := range r.engine.Accounts.List() {
+				if strings.HasPrefix(a.ID, prefix) {
+					out = append(out, sub+a.ID)
+				}
+			}
+			return out
+		}
+	}
 	return SlashCommandCompletions(line)
+}
+
+// slashMenu returns the menu lines ("/command  description") shown below
+// the composer while a slash command name is typed.
+func slashMenu(prefix string) []string {
+	lower := strings.ToLower(prefix)
+	var out []string
+	for _, c := range slashCommands {
+		if strings.HasPrefix(c.cmd, lower) {
+			out = append(out, fmt.Sprintf("%-12s %s", c.cmd, c.desc))
+		}
+	}
+	return out
 }
 
 // completeAtFile expands `@path` mentions at the end of a prompt using the

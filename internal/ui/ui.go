@@ -243,3 +243,14 @@ func Num(n int64) string {
 	}
 	return b.String()
 }
+
+// ASCII reports whether the printer uses the ASCII glyph set.
+func (p *Printer) ASCII() bool { return p.ascii }
+
+// Raw writes s as is (no indentation or line tracking changes beyond s).
+func (p *Printer) Raw(s string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.endLine()
+	fmt.Fprint(p.w, s)
+}

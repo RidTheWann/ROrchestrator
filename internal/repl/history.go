@@ -91,6 +91,22 @@ func (h *History) Next() (string, bool) {
 	return h.entries[h.cursor], true
 }
 
+// Search returns the newest entry older than index before that contains
+// query (case-insensitive), with its index. before <= 0 or > Len() searches
+// from the newest entry.
+func (h *History) Search(query string, before int) (string, int, bool) {
+	if before <= 0 || before > len(h.entries) {
+		before = len(h.entries)
+	}
+	q := strings.ToLower(query)
+	for i := before - 1; i >= 0; i-- {
+		if strings.Contains(strings.ToLower(h.entries[i]), q) {
+			return h.entries[i], i, true
+		}
+	}
+	return "", -1, false
+}
+
 // Len returns the number of entries currently in history.
 func (h *History) Len() int { return len(h.entries) }
 
