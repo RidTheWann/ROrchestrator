@@ -8,7 +8,7 @@
     them under %LOCALAPPDATA%\Programs\ROrchestrator\bin by default, and adds
     that directory to the current user's PATH (no Administrator required).
 .PARAMETER Version
-    Specific release tag to install (e.g. "v0.3.0"). Defaults to the latest stable release.
+    Specific release tag to install (e.g. "v0.5.0"). Defaults to the latest stable release.
 .PARAMETER InstallDir
     Destination directory for RO.exe and rorch.exe.
     Defaults to "$env:LOCALAPPDATA\Programs\ROrchestrator\bin".
@@ -80,7 +80,7 @@ function Invoke-GitHubJson([string]$Uri) {
         }
         if ($statusCode -eq 404) {
             throw ("No stable GitHub release was found for $Repo ($Uri). " +
-                   "A stable release tag (for example v0.3.0) must be published on GitHub before this public installer can download prebuilt binaries. " +
+                   "A stable release tag (for example v0.5.0) must be published on GitHub before this public installer can download prebuilt binaries. " +
                    "To install from source instead, run: git clone https://github.com/$Repo.git && go build -o RO.exe ./cmd/RO")
         }
         throw "Failed to query GitHub release metadata ($Uri): $($_.Exception.Message)"

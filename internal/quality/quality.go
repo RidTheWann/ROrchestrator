@@ -161,6 +161,9 @@ func detectEcosystems(root string, changed []string) []Check {
 			Check{Kind: KindBuild, Name: "cargo build", Argv: []string{"cargo", "build", "--quiet"}, SkipReason: skip},
 			Check{Kind: KindTest, Name: "cargo test", Argv: []string{"cargo", "test", "--quiet"}, SkipReason: skip})
 	}
+	out = append(out, jvmChecks(root, changed)...)
+	out = append(out, dotnetChecks(root, changed)...)
+	out = append(out, rubyChecks(root, changed)...)
 	if exists(root, "pyproject.toml") || exists(root, "pytest.ini") || exists(root, "setup.cfg") || exists(root, "tests") {
 		py := "python3"
 		if !onPath(py) {
