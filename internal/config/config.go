@@ -308,6 +308,27 @@ type Session struct {
 	AutoReuse   bool     `toml:"auto_reuse"`
 	ReuseWindow Duration `toml:"reuse_window"`
 	MaxSessions int      `toml:"max_sessions"`
+	// RetentionDays deletes sessions not updated for this many days
+	// (0 = keep; archived sessions are always kept).
+	RetentionDays int `toml:"retention_days"`
+	// TransferBudgetTokens caps the session context package sent when work
+	// continues in a new native session (cross-provider transfer or a lost
+	// native session).
+	TransferBudgetTokens int `toml:"transfer_budget_tokens"`
+	// InterruptedAfter is how long an execution started on another machine
+	// may run before it is reported as interrupted (0 = execution.timeout
+	// plus five minutes). On this machine a crashed process is detected
+	// immediately.
+	InterruptedAfter Duration `toml:"interrupted_after"`
+}
+
+// InterruptedAfterOr returns the interruption threshold for an execution
+// timeout.
+func (s Session) InterruptedAfterOr(timeout time.Duration) time.Duration {
+	if s.InterruptedAfter.Duration > 0 {
+		return s.InterruptedAfter.Duration
+	}
+	return timeout + 5*time.Minute
 }
 
 // Execution limits.
@@ -394,7 +415,7 @@ func Default() *Config {
 		},
 		Cache:     Cache{Enabled: true, MaxSizeMB: 256, MaxEntries: 10000, TTL: Duration{7 * 24 * time.Hour}},
 		REPL:      REPL{PersistHistory: false, MaxHistory: 500, ShowChatHeader: true, ShowStatusBar: true},
-		Session:   Session{AutoReuse: false, ReuseWindow: Duration{2 * time.Hour}, MaxSessions: 200},
+		Session:   Session{AutoReuse: false, ReuseWindow: Duration{2 * time.Hour}, MaxSessions: 200, TransferBudgetTokens: 1200},
 		Execution: Execution{Timeout: Duration{30 * time.Minute}, ReviewTimeout: Duration{10 * time.Minute}, KillGrace: Duration{10 * time.Second}, Isolation: "none"},
 		Permissions: Permissions{
 			Policy: PolicyEdit,
@@ -560,6 +581,15 @@ func (c *Config) Validate() error {
 	}
 	if s := c.Router.ModelSelection.Strategy; s != "" && s != "task_complexity" {
 		errs = append(errs, fmt.Sprintf("router.model_selection.strategy=%q is not supported (task_complexity)", s))
+	}
+	if c.Session.RetentionDays < 0 {
+		errs = append(errs, "session.retention_days must not be negative")
+	}
+	if b := c.Session.TransferBudgetTokens; b < 0 || b > 20000 {
+		errs = append(errs, "session.transfer_budget_tokens must be between 0 and 20000")
+	}
+	if c.Session.InterruptedAfter.Duration < 0 {
+		errs = append(errs, "session.interrupted_after must not be negative")
 	}
 	if c.Router.ModelSelection.DiscoveryTTL.Duration < 0 {
 		errs = append(errs, "router.model_selection.discovery_ttl must not be negative")

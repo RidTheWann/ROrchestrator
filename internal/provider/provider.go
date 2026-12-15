@@ -95,6 +95,44 @@ type Capabilities struct {
 	// ModelsCommand is true when the CLI lists a command that prints the
 	// models available to the signed-in account (`agy models`).
 	ModelsCommand bool `json:"models_command,omitempty"`
+	// DocumentedModels are model values the help text of --model names as
+	// accepted (examples such as aliases). They are not verified against
+	// the signed-in account.
+	DocumentedModels []string `json:"documented_models,omitempty"`
+}
+
+var quotedValueRe = regexp.MustCompile(`['"]([A-Za-z0-9][A-Za-z0-9._\-\[\]]*)['"]`)
+
+// ParseDocumentedModels extracts the quoted example values the help text
+// lists in the description of --model (for example 'sonnet' or 'opus').
+// Nothing is returned when the help text names none.
+func ParseDocumentedModels(help string) []string {
+	lines := strings.Split(help, "\n")
+	var out []string
+	seen := map[string]bool{}
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		if !strings.HasPrefix(t, "--model") || (len(t) > 7 && t[7] != ' ' && t[7] != '=' && t[7] != '<') {
+			continue
+		}
+		text := t
+		for j := i + 1; j < len(lines) && j <= i+3; j++ {
+			n := strings.TrimSpace(lines[j])
+			if strings.HasPrefix(n, "-") || n == "" {
+				break
+			}
+			text += " " + n
+		}
+		for _, m := range quotedValueRe.FindAllStringSubmatch(text, -1) {
+			v := m[1]
+			if seen[v] || strings.EqualFold(v, "model") {
+				continue
+			}
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // KnownEffortLevels is the ordered set of reasoning-effort values ROrchestrator

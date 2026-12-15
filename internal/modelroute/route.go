@@ -31,17 +31,27 @@ type Caps struct {
 	// Scope is where a model choice applies: "invocation" (headless runs
 	// take --model per call) for both supported CLIs.
 	Scope string `json:"scope"`
+	// DocumentedModels are model values the CLI's help names as accepted
+	// (not verified for the signed-in account).
+	DocumentedModels []string `json:"documented_models,omitempty"`
 }
 
-// CapsFor derives the selection capabilities of a provider from its
-// detected CLI capabilities.
-func CapsFor(providerName string, pc provider.Capabilities) Caps {
-	c := Caps{ModelFlag: pc.Has("--model"), EffortFlag: pc.Has("--effort"), EffortLevels: pc.EffortLevels, Scope: "invocation"}
-	if providerName == "antigravity" {
-		c.ModelList = pc.ModelsCommand
-		c.EffortPerModel = true
+// CapsOf derives the selection capabilities of an adapter from its
+// detected CLI capabilities. Provider-specific knowledge (for example that
+// Antigravity reports effort levels per model) lives in the adapter's
+// provider.ModelSelectionDescriber, not here.
+func CapsOf(p provider.Provider, pc provider.Capabilities) Caps {
+	return CapsFromSelection(provider.SelectionOf(p, pc))
+}
+
+// CapsFromSelection converts an adapter's model-selection description.
+func CapsFromSelection(sel provider.ModelSelection) Caps {
+	scope := sel.Scope
+	if scope == "" {
+		scope = "invocation"
 	}
-	return c
+	return Caps{ModelFlag: sel.ModelFlag, ModelList: sel.ModelList, EffortFlag: sel.EffortFlag, EffortLevels: sel.EffortLevels,
+		EffortPerModel: sel.EffortPerModel, Scope: scope, DocumentedModels: sel.DocumentedModels}
 }
 
 // Input to Route.
@@ -88,6 +98,8 @@ type Decision struct {
 	EffortSource string   `json:"effort_source"` // override | auto | default | none
 	Notes        []string `json:"notes,omitempty"`
 	Reason       string   `json:"reason"`
+	// Evidence lists the capability facts the decision relied on.
+	Evidence []string `json:"evidence,omitempty"`
 }
 
 // ErrNoModelAvailable is returned when every candidate model is unavailable.
@@ -149,6 +161,7 @@ func Route(in Input) (Decision, error) {
 		d.Notes = append(d.Notes, "the CLI does not accept --model; its default model is used")
 		d.Model, d.ModelSource = "", "default"
 	}
+	d.Evidence = append(d.Evidence, modelEvidence(in, d)...)
 
 	// ---- effort ----
 	var want string
@@ -167,6 +180,9 @@ func Route(in Input) (Decision, error) {
 		d.Effort = eff
 		if note != "" {
 			d.Notes = append(d.Notes, note)
+		}
+		if ev := effortEvidence(in, d.Model, eff); ev != "" {
+			d.Evidence = append(d.Evidence, ev)
 		}
 		if eff == "" {
 			d.EffortSource = "none"
@@ -201,11 +217,7 @@ func pickModel(in Input, exhausted func(string) bool) (string, string, error) {
 		if pin := in.TierPins[t]; pin != "" && in.Catalog.Has(pin) {
 			cands = append(cands, pin)
 		}
-		for _, m := range in.Catalog.Models {
-			if m.Tier == t {
-				cands = append(cands, m.ID)
-			}
-		}
+		cands = append(cands, tierCandidates(in.Catalog, t, in.Class.RecommendedEffort)...)
 		for _, c := range cands {
 			if exhausted(c) {
 				skipped = append(skipped, c)
@@ -262,6 +274,69 @@ func resolveEffort(in Input, model, want string, explicit bool) (string, string)
 		return "", fmt.Sprintf("effort %s is not supported (supported: %s); no effort sent", want, strings.Join(levels, ", "))
 	}
 	return got, fmt.Sprintf("effort %s is not supported here; using %s", want, got)
+}
+
+// tierCandidates returns the catalog models of tier t in listing order,
+// except that models reporting support for the recommended effort come
+// before models whose effort levels are reported without it. Models whose
+// levels are not reported keep their place among the latter, so an
+// unknown capability is never ranked as a confirmed one.
+func tierCandidates(c *Catalog, t, effort string) []string {
+	var match, rest []string
+	for _, m := range c.Models {
+		if m.Tier != t {
+			continue
+		}
+		if effort != "" && contains(m.Efforts, effort) {
+			match = append(match, m.ID)
+		} else {
+			rest = append(rest, m.ID)
+		}
+	}
+	return append(match, rest...)
+}
+
+// modelEvidence explains the model choice with the facts it rests on.
+func modelEvidence(in Input, d Decision) []string {
+	if d.Model == "" {
+		if in.Catalog == nil || len(in.Catalog.Models) == 0 {
+			return []string{"no account-scoped model list for " + in.Provider + "; the CLI's default model applies"}
+		}
+		return nil
+	}
+	var out []string
+	if m := in.Catalog.Find(d.Model); m != nil {
+		when := ""
+		if !in.Catalog.CheckedAt.IsZero() {
+			when = " at " + in.Catalog.CheckedAt.Local().Format("Jan 02 15:04")
+		}
+		out = append(out, fmt.Sprintf("%s is listed by `%s` for this account%s", m.ID, in.Catalog.Source, when))
+		if d.ModelSource == "auto" && m.Tier != "" {
+			src := m.TierSource
+			if src == "" {
+				src = "heuristic"
+			}
+			out = append(out, fmt.Sprintf("tier %s (%s) for a %s task", m.Tier, src, in.Class.RecommendedModelTier))
+		}
+	} else if in.Catalog == nil || len(in.Catalog.Models) == 0 {
+		out = append(out, fmt.Sprintf("%s is not verified against an account model list (%s has none); the CLI validates it", d.Model, in.Provider))
+	}
+	return out
+}
+
+// effortEvidence explains where the support of the chosen effort is known
+// from.
+func effortEvidence(in Input, model, eff string) string {
+	if eff == "" {
+		return ""
+	}
+	if m := in.Catalog.Find(model); m != nil && contains(m.Efforts, eff) {
+		return fmt.Sprintf("effort %s is reported for %s by `%s`", eff, m.ID, in.Catalog.Source)
+	}
+	if contains(in.Caps.EffortLevels, eff) {
+		return fmt.Sprintf("effort %s is documented for --effort by the %s CLI", eff, in.Provider)
+	}
+	return fmt.Sprintf("effort %s was chosen explicitly; support is not listed", eff)
 }
 
 func nearestLower(levels []string, want string) string {
@@ -344,6 +419,9 @@ func (d Decision) Summary() []string {
 	}
 	for _, n := range d.Notes {
 		lines = append(lines, "Note       : "+n)
+	}
+	for _, e := range d.Evidence {
+		lines = append(lines, "Evidence   : "+e)
 	}
 	return lines
 }

@@ -74,7 +74,7 @@ func (a *App) cmdInit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	eng := orchestrator.New(ctx, root, cfg.Config, a.out)
+	eng := a.newEngine(ctx, root, cfg.Config, a.out)
 	a.out.Stage("Index", "building project index")
 	idx, st, err := eng.LoadIndex(ctx)
 	if err != nil {
@@ -152,7 +152,7 @@ func (a *App) cmdDoctor(ctx context.Context, args []string) error {
 	} else {
 		add("git", "WARN", "git not found: change tracking, review and worktree isolation are unavailable")
 	}
-	eng := orchestrator.New(ctx, root, cfg.Config, nil)
+	eng := a.newEngine(ctx, root, cfg.Config, nil)
 	if eng.Git != nil {
 		add("Project", "OK", root+" (git repository)")
 	} else {
@@ -334,7 +334,7 @@ func (a *App) cmdAuth(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	statuses := orchestrator.New(ctx, root, cfg.Config, nil).DetectProviders(ctx, true)
+	statuses := a.newEngine(ctx, root, cfg.Config, nil).DetectProviders(ctx, true)
 	ready := false
 	for _, s := range statuses {
 		if s.Enabled && s.Installed && s.Auth.State == provider.AuthOK {
@@ -385,7 +385,8 @@ func (a *App) cmdAuth(ctx context.Context, args []string) error {
 }
 
 func (a *App) cmdProviders(ctx context.Context, args []string) error {
-	fs := a.newFlags("providers", "providers")
+	fs := a.newFlags("providers", "providers [--adapters]")
+	adapters := fs.Bool("adapters", false, "show the registered adapters and which optional adapter interfaces each implements")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
@@ -393,7 +394,7 @@ func (a *App) cmdProviders(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	statuses := orchestrator.New(ctx, root, cfg.Config, nil).DetectProviders(ctx, false)
+	statuses := a.newEngine(ctx, root, cfg.Config, nil).DetectProviders(ctx, false)
 	if a.jsonOut {
 		return a.printJSON(statuses)
 	}
@@ -407,6 +408,17 @@ func (a *App) cmdProviders(ctx context.Context, args []string) error {
 		rows = append(rows, []string{s.Name + " (" + s.DisplayName + ")", yesNo(s.Enabled), yesNo(s.Installed), v, p})
 	}
 	a.out.Rows(rows)
+	if *adapters {
+		a.out.Println()
+		a.out.Section("Adapters (compiled in; no code is loaded at run time)")
+		frows := [][]string{{a.out.Bold("ADAPTER"), a.out.Bold("MODEL LIST"), a.out.Bold("MODEL SELECTION"), a.out.Bold("CAPABILITIES"), a.out.Bold("ACCOUNTS"), a.out.Bold("INIT"), a.out.Bold("CLEANUP")}}
+		for _, s := range statuses {
+			f := s.Features
+			frows = append(frows, []string{s.Name, yesNo(f.ModelListing), yesNo(f.ModelSelection), yesNo(f.CapabilityAssessment), yesNo(f.EnvBinding), yesNo(f.Initialization), yesNo(f.Cleanup)})
+		}
+		a.out.Rows(frows)
+		a.out.Println(a.out.Dim("  \"no\" means the adapter does not offer that optional feature; it is reported, never treated as an error."))
+	}
 	return nil
 }
 

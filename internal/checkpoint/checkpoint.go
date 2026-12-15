@@ -42,6 +42,53 @@ type Checkpoint struct {
 	CreatedAt time.Time            `json:"created_at"`
 	Files     map[string]SavedFile `json:"files,omitempty"`
 	Skipped   []string             `json:"skipped,omitempty"`
+	// Session describes the ROrchestrator session the checkpoint was taken
+	// in (nil for checkpoints taken outside any session or before v0.9).
+	// It is metadata only: restoring a checkpoint never changes a session.
+	Session *SessionRef `json:"session,omitempty"`
+}
+
+// SessionRef is the session context of a checkpoint: what task was being
+// executed, by which provider, account and model, what changed, and whether
+// verification passed or the execution was interrupted. It never holds
+// prompt text beyond the truncated task or any credential.
+type SessionRef struct {
+	SessionID    string   `json:"session_id"`
+	Provider     string   `json:"provider"`
+	AccountID    string   `json:"account_id,omitempty"`
+	Model        string   `json:"model,omitempty"`
+	Effort       string   `json:"effort,omitempty"`
+	Task         string   `json:"task,omitempty"`
+	RunID        string   `json:"run_id,omitempty"`
+	ChangedFiles []string `json:"changed_files,omitempty"`
+	// Verification is "passed", "failed" or "" (not verified).
+	Verification string `json:"verification,omitempty"`
+	Interrupted  bool   `json:"interrupted,omitempty"`
+}
+
+// Describe summarizes the reference in one line.
+func (r *SessionRef) Describe() string {
+	if r == nil {
+		return ""
+	}
+	who := r.Provider
+	if r.AccountID != "" {
+		who += "/" + r.AccountID
+	}
+	if r.Model != "" {
+		who += " · " + r.Model
+	}
+	if r.Effort != "" {
+		who += " · effort " + r.Effort
+	}
+	out := "session " + r.SessionID + " (" + who + ")"
+	if r.Verification != "" {
+		out += " · verification " + r.Verification
+	}
+	if r.Interrupted {
+		out += " · last execution INTERRUPTED"
+	}
+	return out
 }
 
 // Store manages checkpoints inside <root>/.rorch/checkpoints.
@@ -60,6 +107,11 @@ func Open(root string) *Store {
 
 // Create snapshots all current uncommitted changes relative to git HEAD.
 func (s *Store) Create(ctx context.Context, g *gitx.Git, name string) (*Checkpoint, error) {
+	return s.CreateWith(ctx, g, name, nil)
+}
+
+// CreateWith is Create recording the session the checkpoint belongs to.
+func (s *Store) CreateWith(ctx context.Context, g *gitx.Git, name string, ref *SessionRef) (*Checkpoint, error) {
 	if g == nil {
 		return nil, errors.New("checkpoints require a git repository")
 	}
@@ -80,6 +132,7 @@ func (s *Store) Create(ctx context.Context, g *gitx.Git, name string) (*Checkpoi
 		Branch:    g.Branch(ctx),
 		CreatedAt: time.Now().UTC(),
 		Files:     map[string]SavedFile{},
+		Session:   ref,
 	}
 	for _, c := range st {
 		if strings.HasPrefix(c.Path, ".rorch/") || security.IsSecretPath(c.Path) {

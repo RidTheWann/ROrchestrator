@@ -192,6 +192,10 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	if n, _ := store.PruneRuns(e.Root, e.Cfg.Storage.RetentionDays); n > 0 {
 		e.Out.Info(fmt.Sprintf("pruned %d run log directories older than %d days", n, e.Cfg.Storage.RetentionDays))
 	}
+	if n, _ := session.Open(e.Root).PruneOlderThan(e.Cfg.Session.RetentionDays); n > 0 {
+		e.Out.Info(fmt.Sprintf("removed %d sessions not used for %d days (session.retention_days)", n, e.Cfg.Session.RetentionDays))
+	}
+	e.recoverSessions()
 
 	e.Out.Stage("Index", "updating project index")
 	idx, st, err := e.LoadIndex(ctx)
@@ -330,6 +334,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	if !resumed && route.Model != "" {
 		sess.Model = route.Model
 	}
+	recordRouting(sess, decision, route)
 
 	// A resumed session keeps working where it worked before: in its own
 	// isolated worktree when it had one, rather than a fresh one whose
@@ -379,7 +384,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		Selection: sel, ProjectSummary: e.projectSummary(idx), Conventions: conventions, Memory: dynMemory,
 		Verification: verifyNames, PriorChunks: sess.SentChunks, PriorProjectMapHash: sess.ProjectMapHash,
 		Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression,
-		Resumed: resumed && e.Cfg.Optimization.SessionDedup,
+		Resumed:     resumed && e.Cfg.Optimization.SessionDedup,
+		Attachments: e.sessionContext(sess, resumed, opts.Task, sel),
 	})
 	if opts.DryRun {
 		rep.Prompt = pack.Prompt
@@ -475,6 +481,12 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 						}
 					}
 					if serr == nil {
+						// The provider change is explicit and recorded on the
+						// session that continues the run.
+						backupSess.ProviderChanges = append(backupSess.ProviderChanges, session.ProviderChange{
+							At: time.Now().UTC(), FromSession: sess.ID, ToSession: backupSess.ID, From: sess.Identity(), To: backupSess.Identity(),
+							Reason: provider.Truncate("automatic failover: "+failWhy, 200)})
+						recordRouting(backupSess, decision, backupRoute)
 						sess, resumed, acct = backupSess, backupResumed, backupAcct
 						rep.Route = backupRoute
 						if !resumed && backupRoute.Model != "" {
@@ -487,7 +499,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 							Selection: sel, ProjectSummary: e.projectSummary(idx), Conventions: conventions, Memory: dynMemory,
 							Verification: verifyNames, PriorChunks: sess.SentChunks, PriorProjectMapHash: sess.ProjectMapHash,
 							Dedup: e.Cfg.Optimization.Deduplication, Compress: e.Cfg.Optimization.Compression,
-							Resumed: resumed && e.Cfg.Optimization.SessionDedup,
+							Resumed:     resumed && e.Cfg.Optimization.SessionDedup,
+							Attachments: e.sessionContext(sess, resumed, opts.Task, sel),
 						})
 						e.Out.Stage("Execute", fmt.Sprintf("%s (%s, failover)", backup, decision.Role))
 						inv = e.invoke(ctx, rep, invokeArgs{provider: backup, role: decision.Role, taskType: decision.Type, permission: decision.Permission,
@@ -719,10 +732,16 @@ func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.
 		if opts.Account != "" && !account.SessionBelongs(s.AccountID, mustAccount(e, opts.Account)) {
 			return nil, false, nil, session.CheckAccount(s, matcher(mustAccount(e, opts.Account)), "account "+opts.Account)
 		}
-		if aw := session.CheckAffinity(s, wantModelFor(acct)); aw != "" {
+		if err := e.checkResumable(s); err != nil {
+			return nil, false, nil, err
+		}
+		if aw := session.CheckAffinity(s, wantModelFor(acct)); aw != "" && resumedNatively(s) {
 			e.Out.Warn(aw)
 		}
-		return s, true, acct, nil
+		if s.PendingTransfer() {
+			e.Out.Info(fmt.Sprintf("continuing transferred session %s on %s (from %s session %s)", s.ID, s.Identity(), s.Transfer.FromProvider, s.Transfer.FromSession))
+		}
+		return s, resumedNatively(s), acct, nil
 	}
 	acct, reason, err := e.SelectAccount(opts, providerName)
 	if err != nil {
@@ -740,11 +759,16 @@ func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.
 					if w != "" {
 						e.Out.Warn(w)
 					}
-					if aw := session.CheckAffinity(s, wantModel); aw != "" {
+					if err := e.checkResumable(s); err != nil {
+						return nil, false, nil, err
+					}
+					if aw := session.CheckAffinity(s, wantModel); aw != "" && resumedNatively(s) {
 						e.Out.Warn(aw)
 					} else {
-						e.Out.Info(fmt.Sprintf("resuming session %s (%s %s)", s.ID, account.IdentityKey(providerName, accountID(acct)), provider.Truncate(s.ProviderSessionID, 13)))
-						return s, true, acct, nil
+						if resumedNatively(s) {
+							e.Out.Info(fmt.Sprintf("resuming session %s (%s %s)", s.ID, account.IdentityKey(providerName, accountID(acct)), provider.Truncate(s.ProviderSessionID, 13)))
+						}
+						return s, resumedNatively(s), acct, nil
 					}
 				}
 			}
@@ -895,6 +919,11 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	start := time.Now()
 	var res *provider.Result
 	observedModel := model
+	sessStore := session.Open(e.Root)
+	wasPersisted := a.sess != nil && (a.sess.ProviderSessionID != "" || a.sess.PendingTransfer())
+	if a.sess != nil {
+		sessStore.BeginExecution(a.sess, rep.RunID, a.role)
+	}
 	ch, err := p.Execute(ctx, req)
 	if err == nil {
 		res, err = provider.Collect(ch, func(ev provider.Event) {
@@ -950,6 +979,21 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	if status != "ok" {
 		inv.FailureCategory, _ = ClassifyFailure(inv, ctx.Err())
 	}
+	if a.sess != nil {
+		session.FinishExecution(a.sess, status)
+		if status == "error" && a.resumed {
+			detail := inv.Error
+			if res != nil {
+				detail += " " + res.StderrTail + " " + res.Text
+			}
+			e.markNativeMissing(a.sess, detail)
+		}
+	}
+	if e.Models != nil && (status == "ok" || (status == "error" && res != nil)) {
+		// A local execution observation: the CLI accepted and ran this
+		// model for this identity (or failed with it).
+		e.Models.Registry().Observe(account.IdentityKey(a.provider, accountID(a.acct)), a.provider, observedModel, status == "ok")
+	}
 	if res != nil {
 		inv.SessionID = res.SessionID
 		rep.Reported.Add(res.Usage)
@@ -962,8 +1006,23 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	}
 	addEstimates(&rep.Estimated, inv.Estimates)
 	// Persist the session only when the provider session is known, so a
-	// failed first call does not leave an unusable session behind.
+	// failed first call does not leave an unusable session behind. A
+	// session that was already stored records how its execution ended.
+	if a.sess.ProviderSessionID == "" && wasPersisted {
+		if err := sessStore.Save(a.sess); err != nil {
+			e.Out.Warn("could not save session: " + err.Error())
+		}
+	}
 	if a.sess.ProviderSessionID != "" {
+		if status == "ok" {
+			if a.sess.Transfer != nil && !a.sess.Transfer.Delivered {
+				a.sess.Transfer.Delivered = true
+			}
+			if a.sess.Status == session.StatusNativeMissing {
+				a.sess.Status = session.StatusActive
+			}
+		}
+		a.sess.ContextVersion++
 		a.sess.MergeSent(a.pack.SentChunks)
 		if a.pack.ProjectMapHash != "" {
 			a.sess.ProjectMapHash = a.pack.ProjectMapHash
@@ -985,11 +1044,10 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		}
 		a.sess.WorkDir = a.workDir
 		a.sess.AddTurn(session.Turn{At: time.Now().UTC(), RunID: rep.RunID, Role: a.role, Task: rep.Task, Status: status, Model: model, Effort: effort})
-		st := session.Open(e.Root)
-		if err := st.Save(a.sess); err != nil {
+		if err := sessStore.Save(a.sess); err != nil {
 			e.Out.Warn("could not save session: " + err.Error())
 		}
-		_, _ = st.Prune(e.Cfg.Session.MaxSessions)
+		_, _ = sessStore.Prune(e.Cfg.Session.MaxSessions)
 	}
 	if e.Cfg.Analytics.Enabled {
 		r := metrics.Record{

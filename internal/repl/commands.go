@@ -47,9 +47,10 @@ var slashCommands = []struct {
 	{"/accounts", "List registered accounts and the Antigravity native profile"},
 	{"/quota", "Show plan quota reported by the native CLIs (/quota refresh)"},
 	{"/usage", "Alias for /quota"},
-	{"/session", "Show active session, or manage sessions (/session new|list|resume <id>)"},
+	{"/session", "Show or manage sessions (/session new|list|info|resume <id>|transfer <provider>|rename|note)"},
 	{"/new", "Start a fresh conversation session"},
 	{"/model", "Show or select the model (/model auto|manual|list|<name>|default)"},
+	{"/models", "Show models and capabilities (/models refresh|capabilities|<model>)"},
 	{"/effort", "Show or set thinking effort (/effort auto|low|medium|high|xhigh|max)"},
 	{"/routing", "Show or set model routing (/routing manual|auto|model-auto|effort-auto)"},
 	{"/stats", "Show usage statistics (/stats cache for Cache Intelligence)"},
@@ -73,9 +74,11 @@ func SlashCommandCompletions(prefix string) []string {
 		"/checkpoint", "/checkpoint list", "/checkpoint restore ", "/restore ",
 		"/rules", "/context",
 		"/provider", "/provider auto", "/provider claude", "/provider antigravity",
-		"/session", "/session new", "/session list", "/session resume ",
+		"/session", "/session new", "/session list", "/session info", "/session resume ",
+		"/session transfer claude", "/session transfer antigravity", "/session rename ", "/session note ",
 		"/new", "/stats", "/stats cache", "/doctor", "/config",
 		"/model", "/model default", "/model auto", "/model manual", "/model list",
+		"/models", "/models refresh", "/models capabilities ",
 		"/effort", "/effort auto", "/effort low", "/effort medium", "/effort high", "/effort xhigh", "/effort max",
 		"/routing", "/routing manual", "/routing auto", "/routing model-auto", "/routing effort-auto",
 		"/account", "/account list", "/account use ", "/account status", "/account default ",
@@ -149,6 +152,8 @@ func (r *REPL) handleSlashCommand(ctx context.Context, raw string) (exit bool) {
 		if !r.modelRouting(ctx, args) {
 			r.cmdModel(args)
 		}
+	case "/models":
+		r.cmdModels(ctx, args)
 	case "/effort":
 		r.cmdEffort(args)
 	case "/routing":
@@ -420,9 +425,153 @@ func (r *REPL) cmdSession(args []string) {
 		r.providerMode = s.Provider
 		r.out.Println(fmt.Sprintf("Resumed session %s (%s, native %s). Active provider set to %s.",
 			s.ID, s.Provider, shortID(s.ProviderSessionID), s.Provider))
+	case "info", "show":
+		s := r.currentSession(args[1:])
+		if s == nil {
+			return
+		}
+		r.printSessionInfo(s)
+	case "transfer":
+		if len(args) < 2 {
+			r.out.Error("usage: /session transfer <provider> [account]")
+			return
+		}
+		r.cmdSessionTransfer(args[1:])
+	case "rename":
+		s := r.currentSession(nil)
+		if s == nil {
+			return
+		}
+		if len(args) < 2 {
+			r.out.Error("usage: /session rename <title>")
+			return
+		}
+		if _, err := session.Open(r.root).Rename(s.ID, strings.Join(args[1:], " ")); err != nil {
+			r.out.Error(err.Error())
+			return
+		}
+		r.out.Println("Session " + s.ID + " renamed.")
+	case "note", "decision":
+		s := r.currentSession(nil)
+		if s == nil {
+			return
+		}
+		if len(args) < 2 {
+			r.out.Error("usage: /session note <decision or constraint>")
+			return
+		}
+		g, err := session.Open(r.root).AddDecision(s.ID, strings.Join(args[1:], " "))
+		if err != nil {
+			r.out.Error(err.Error())
+			return
+		}
+		r.out.Println(fmt.Sprintf("Recorded on session %s (%d decisions). It is included if the work moves to another provider.", g.ID, len(g.State.Decisions)))
 	default:
-		r.out.Error(fmt.Sprintf("unknown /session subcommand %q — use: /session [new|list|resume <id>]", args[0]))
+		r.out.Error(fmt.Sprintf("unknown /session subcommand %q — use: /session [new|list|info|resume <id>|transfer <provider>|rename <title>|note <text>]", args[0]))
 	}
+}
+
+// currentSession returns the session named in args, or the active session
+// of the current provider, or the project's latest session.
+func (r *REPL) currentSession(args []string) *session.Session {
+	st := session.Open(r.root)
+	if len(args) > 0 {
+		s, err := st.Get(args[0])
+		if err != nil {
+			r.out.Error(err.Error())
+			return nil
+		}
+		return s
+	}
+	keys := sortedMapKeys(r.activeSessions)
+	if r.providerMode != "" && r.providerMode != "auto" {
+		if sid := r.activeSessions[r.sessionKey(r.providerMode)]; sid != "" {
+			keys = []string{r.sessionKey(r.providerMode)}
+		}
+	}
+	for _, k := range keys {
+		if s, err := st.Get(r.activeSessions[k]); err == nil {
+			return s
+		}
+	}
+	s, err := st.Current(session.Fingerprint(r.root, r.engine.Remote))
+	if err != nil || s == nil {
+		r.out.Println("  No session yet. Submit a task to start one.")
+		return nil
+	}
+	return s
+}
+
+func (r *REPL) printSessionInfo(s *session.Session) {
+	r.out.Section("Session " + s.ID)
+	status := string(s.Status)
+	if s.PendingTransfer() {
+		status = "transfer pending (context package goes with the next task)"
+	}
+	rows := [][]string{
+		{"Title", orDash(s.DisplayTitle())},
+		{"Status", status},
+		{"Owner", s.Identity()},
+		{"Native session", orDash(shortID(s.ProviderSessionID))},
+		{"Model / effort", orDash(s.Model) + " / " + orDash(s.Effort)},
+		{"Turns", fmt.Sprint(len(s.Turns))},
+		{"Context version", fmt.Sprint(s.ContextVersion)},
+		{"Files touched", fmt.Sprint(len(s.State.FilesTouched))},
+	}
+	if v := s.State.Verification; v != nil {
+		rows = append(rows, []string{"Verification", fmt.Sprintf("%d ran, %d failed", v.Ran, v.Failed)})
+	}
+	if s.LastCheckpoint != "" {
+		rows = append(rows, []string{"Last checkpoint", s.LastCheckpoint})
+	}
+	if t := s.Transfer; t != nil {
+		rows = append(rows, []string{"Transferred from", t.FromProvider + " session " + t.FromSession})
+	}
+	r.out.Rows(rows)
+	for _, d := range s.State.Decisions {
+		r.out.Println("  decision: " + d)
+	}
+	for _, c := range s.ProviderChanges {
+		r.out.Println(r.out.Dim(fmt.Sprintf("  provider change %s → %s (%s)", c.From, c.To, c.Reason)))
+	}
+	r.out.Println()
+}
+
+// cmdSessionTransfer moves the current work to another provider (or
+// account) through a context package and makes the new session active.
+func (r *REPL) cmdSessionTransfer(args []string) {
+	target := strings.ToLower(args[0])
+	if target == "agy" {
+		target = "antigravity"
+	}
+	acct := ""
+	if len(args) > 1 {
+		acct = args[1]
+	}
+	src := r.currentSession(nil)
+	if src == nil {
+		return
+	}
+	dst, err := r.engine.TransferSession(orchestrator.TransferOptions{SessionID: src.ID, To: target, Account: acct, Reason: "interactive transfer"})
+	if err != nil {
+		r.out.Error(err.Error())
+		return
+	}
+	if dst.AccountID != "" {
+		r.providerAccounts[target] = dst.AccountID
+	}
+	r.activeSessions[account.IdentityKey(target, dst.AccountID)] = dst.ID
+	r.providerMode = target
+	r.out.Println(fmt.Sprintf("Transferred %s (%s) to new session %s on %s. Active provider set to %s.", src.ID, src.Identity(), dst.ID, dst.Identity(), target))
+	r.out.Println(r.out.Dim("  The " + src.Provider + " conversation stays as it is. Your next task starts a new " + target + " session that receives"))
+	r.out.Println(r.out.Dim("  a compact context package: task, decisions, pending work, files modified and verification results."))
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
 }
 
 func (r *REPL) cmdSessionNew() {
@@ -553,9 +702,13 @@ func (r *REPL) cmdModel(args []string) {
 	}
 
 	if targetProv == "auto" {
-		// Infer provider from model prefix when unambiguous, otherwise ask.
+		// Prefer the provider whose discovered or observed models include
+		// the name; otherwise infer from the name when unambiguous.
 		lower := strings.ToLower(modelName)
+		known := r.providerOfModel(modelName)
 		switch {
+		case known != "":
+			targetProv = known
 		case strings.Contains(lower, "claude") || strings.Contains(lower, "sonnet") || strings.Contains(lower, "opus") || strings.Contains(lower, "haiku"):
 			targetProv = "claude"
 		case strings.Contains(lower, "gemini") || strings.Contains(lower, "antigravity") || strings.Contains(lower, "agy"):
@@ -997,7 +1150,7 @@ func (r *REPL) cmdCheckpoint(ctx context.Context, args []string) {
 			return
 		}
 		r.out.Section("Workspace checkpoints")
-		rows := [][]string{{"ID", "NAME", "FILES", "CREATED"}}
+		rows := [][]string{{"ID", "NAME", "FILES", "CREATED", "SESSION"}}
 		for _, cp := range list {
 			name := cp.Name
 			if name == "" {
@@ -1008,6 +1161,7 @@ func (r *REPL) cmdCheckpoint(ctx context.Context, args []string) {
 				name,
 				fmt.Sprintf("%d", len(cp.Files)),
 				cp.CreatedAt.Local().Format("2006-01-02 15:04"),
+				checkpointSession(cp.Session),
 			})
 		}
 		r.out.Rows(rows)
@@ -1031,6 +1185,9 @@ func (r *REPL) cmdCheckpoint(ctx context.Context, args []string) {
 			return
 		}
 		r.out.Section("Restored checkpoint " + cp.ID)
+		if cp.Session != nil {
+			r.out.Println("  " + r.out.Dim("Taken during "+cp.Session.Describe()))
+		}
 		if len(res.Restored) > 0 {
 			r.out.Println("  " + r.out.Green("Restored: ") + strings.Join(res.Restored, ", "))
 		}
@@ -1049,7 +1206,11 @@ func (r *REPL) cmdCheckpoint(ctx context.Context, args []string) {
 	} else if strings.HasPrefix(strings.ToLower(name), "create ") {
 		name = strings.TrimSpace(name[len("create "):])
 	}
-	cp, err := st.Create(ctx, r.engine.Git, name)
+	var active *session.Session
+	if len(r.activeSessions) > 0 {
+		active = r.currentSession(nil)
+	}
+	cp, err := r.engine.CreateCheckpoint(ctx, name, active)
 	if err != nil {
 		r.out.Error("checkpoint failed: " + err.Error())
 		return
@@ -1059,6 +1220,9 @@ func (r *REPL) cmdCheckpoint(ctx context.Context, args []string) {
 		label += " (" + cp.Name + ")"
 	}
 	r.out.Println(r.out.Green("Saved checkpoint ") + label + fmt.Sprintf(" — %d dirty/untracked file(s). Restore anytime with `/restore %s`.", len(cp.Files), cp.ID))
+	if cp.Session != nil {
+		r.out.Println("  " + r.out.Dim("Linked to "+cp.Session.Describe()))
+	}
 	if len(cp.Skipped) > 0 {
 		r.out.Println("  " + r.out.Dim("Not captured (too large, symlink or unreadable; restore leaves them as they are): "+strings.Join(cp.Skipped, ", ")))
 	}
@@ -1139,4 +1303,15 @@ func formatBytes(n int64) string {
 	default:
 		return fmt.Sprintf("%d B", n)
 	}
+}
+
+func checkpointSession(ref *checkpoint.SessionRef) string {
+	if ref == nil {
+		return "—"
+	}
+	out := ref.SessionID + " (" + ref.Provider + ")"
+	if ref.Interrupted {
+		out += " interrupted"
+	}
+	return out
 }

@@ -3,6 +3,9 @@
 package fsutil
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,7 +59,13 @@ type Envelope struct {
 	Schema  string          `json:"schema"`
 	Version int             `json:"version"`
 	Data    json.RawMessage `json:"data"`
+	// Checksum is the SHA-256 of Data, written by WriteVersionedJSONSum.
+	// Readers verify it when present; documents without one are accepted.
+	Checksum string `json:"checksum,omitempty"`
 }
+
+// ErrCorrupt is returned when a stored document fails its checksum.
+var ErrCorrupt = errors.New("stored data is corrupt")
 
 // ErrSchemaMismatch is returned when a stored document has an unexpected
 // schema name or a newer version than this binary understands.
@@ -76,6 +85,22 @@ func WriteVersionedJSON(path, schema string, version int, v any) error {
 	return AtomicWrite(path, append(out, '\n'), 0o600)
 }
 
+// WriteVersionedJSONSum is WriteVersionedJSON with a checksum over the
+// data, so later reads detect partial or edited documents.
+func WriteVersionedJSONSum(path, schema string, version int, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(raw)
+	env := Envelope{Schema: schema, Version: version, Data: raw, Checksum: hex.EncodeToString(sum[:])}
+	out, err := json.MarshalIndent(env, "", "  ")
+	if err != nil {
+		return err
+	}
+	return AtomicWrite(path, append(out, '\n'), 0o600)
+}
+
 // ReadVersionedJSON reads an Envelope from path into v. It returns
 // os.ErrNotExist (wrapped) when the file is absent and ErrSchemaMismatch when
 // the schema differs or the version is newer than maxVersion. The stored
@@ -88,6 +113,18 @@ func ReadVersionedJSON(path, schema string, maxVersion int, v any) (int, error) 
 	var env Envelope
 	if err := json.Unmarshal(b, &env); err != nil {
 		return 0, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if env.Checksum != "" {
+		// json.RawMessage keeps the indented form; checksums cover the
+		// compact encoding that was written.
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, env.Data); err != nil {
+			return env.Version, fmt.Errorf("%w: %s: %v", ErrCorrupt, path, err)
+		}
+		sum := sha256.Sum256(buf.Bytes())
+		if hex.EncodeToString(sum[:]) != env.Checksum {
+			return env.Version, fmt.Errorf("%w: %s: checksum mismatch", ErrCorrupt, path)
+		}
 	}
 	if env.Schema != schema || env.Version > maxVersion || env.Version < 1 {
 		return env.Version, fmt.Errorf("%w: %s has schema %q v%d, want %q <= v%d",

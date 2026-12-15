@@ -163,3 +163,33 @@ func TestCacheMetricReportingAndFallback(t *testing.T) {
 		t.Fatalf("step_update fallback failed: %+v", p2.result)
 	}
 }
+
+func TestParseModelsJSONCapabilityFacts(t *testing.T) {
+	out := `{"models":[
+	 {"id":"m-rich","displayName":"Rich","family":"fam","contextWindow":1048576,"capabilities":{"maxOutputTokens":65536,"supportsVision":true,"supportsTools":false},"efforts":["low","high"],"defaultEffort":"high"},
+	 {"id":"m-plain"}]}`
+	ms, err := ParseModels([]byte(out))
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("parse: %+v %v", ms, err)
+	}
+	r := ms[0].Info()
+	if r.Family != "fam" || *r.ContextWindow != 1048576 || *r.MaxOutputTokens != 65536 || !*r.Vision || *r.ToolCalling || r.Reasoning != nil || r.DefaultEffort != "high" {
+		t.Fatalf("reported facts: %+v", r)
+	}
+	p := ms[1].Info()
+	if p.ContextWindow != nil || p.Vision != nil || p.ToolCalling != nil || p.Family != "" {
+		t.Fatalf("unreported facts must stay nil: %+v", p)
+	}
+}
+
+func TestDescribeModelSelection(t *testing.T) {
+	a := New("agy")
+	sel := a.DescribeModelSelection(ParseCapabilities(providertest.AgyHelp))
+	if !sel.ModelList || !sel.EffortPerModel || !sel.ModelFlag || sel.Note != "" {
+		t.Fatalf("selection: %+v", sel)
+	}
+	sel = a.DescribeModelSelection(ParseCapabilities("Usage: agy\n  --model <slug>\n"))
+	if sel.ModelList || sel.Note == "" {
+		t.Fatalf("selection without models command: %+v", sel)
+	}
+}

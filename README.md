@@ -114,6 +114,9 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 ### Key Interactive Features
 
 - **Intelligent Provider Router (v0.9):** Deterministic, explainable, locally computed provider selection (`[RO PROVIDER ROUTER]`) kept strictly separate from model and thinking-effort selection (`[RO ROUTER]`). Enforces hard eligibility checks (verified auth, detected capabilities, session ownership, reported quota exhaustion), supports configurable per-task preferences and optional local historical reliability, and lets you override anytime with `RO --agent claude|antigravity "<task>"` or `/provider auto|claude|antigravity`. See [docs/router.md](docs/router.md).
+- **Model capability intelligence (v0.9):** a local registry of what each CLI reports about its models (tri-state capabilities: supported / unsupported / unknown; unknown is never guessed), with a cached, TTL-bound discovery that keeps a failed discovery distinct from an unavailable model. `RO models --capabilities`, `RO models --details <model>` and `/models`. See [docs/models.md](docs/models.md).
+- **Session intelligence and context transfer (v0.9):** versioned, checksummed, lock-protected session records with status (`active`, `running`, `interrupted`, `native_missing`, `archived`), crash recovery, decisions and pending work, checkpoint links, and explicit cross-provider or cross-account transfer through a compact context package (native sessions are never transferred). See [docs/sessions.md](docs/sessions.md) and [docs/context-transfer.md](docs/context-transfer.md).
+- **Adapter architecture (v0.9):** provider CLIs are compiled-in adapters registered in one place with optional capability interfaces; no code is loaded at run time. See [docs/adapters.md](docs/adapters.md).
 - **Accounts, quota and model routing (v0.8):** several Claude Code accounts with `/account use <id>` (Antigravity: one native account), `/quota` dashboards from what the CLIs report, and per-task model and thinking-effort selection shown as an `[RO ROUTER]` decision. You can always override with `/model` and `/effort`. A status line above the composer shows provider · accounts · model · effort · routing · quota · branch. See [docs/accounts.md](docs/accounts.md), [docs/quota.md](docs/quota.md) and [docs/router.md](docs/router.md).
 - **Composer**: typing `/` opens a command menu, `Ctrl+R` searches history, `Ctrl+G` opens `$EDITOR`, and `Esc` discards the input. Responses render as an `RO` block with Markdown, code fences and diffs that stay readable without color.
 
@@ -150,9 +153,13 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 | `/session` | Show active ROrchestrator and native provider session IDs |
 | `/session new` (or `/new`) | Start a fresh conversation session |
 | `/session list` | List saved sessions in the current project |
+| `/session info [<id>]` | Identity, status, routing, last execution, decisions and transfer origin of a session |
 | `/session resume <id>` | Resume a compatible saved session (`Tab` completes saved IDs) |
+| `/session transfer <provider> [account]` | Continue the current session's work on another provider or account (context package; native sessions never move) |
+| `/session rename <title>` · `/session note <text>` | Title the current session or record a decision on it |
 | `/model` / `/model <name>` | Show or override model for the current session (`/model default` resets) |
 | `/model auto\|manual\|list` | Automatic per-task model selection, manual selection, or the models the CLIs report |
+| `/models [refresh\|capabilities\|<model>]` | Models with capability states, a fresh discovery, or one model's details |
 | `/effort [auto\|low\|medium\|high\|xhigh\|max]` | Show or set thinking effort (unsupported levels are lowered, never sent) |
 | `/routing [manual\|auto\|model-auto\|effort-auto]` | Routing mode for this interactive session |
 | `/account [list\|use <id>\|status [<id>]\|default <id>]` | Show or switch accounts for new conversations |
@@ -338,7 +345,8 @@ rorch run --continue "Add edge-case tests"           # resume latest compatible 
 ```sh
 RO accounts [list|add|login|status|use|default|enable|disable|remove|doctor]
 RO quota [--all] [--provider claude|antigravity] [--refresh|--cached] [--json]
-RO models [--provider claude|antigravity] [--refresh] [--json]
+RO models [--provider ID] [--refresh|--cached] [--capabilities] [--details MODEL] [--json]
+RO providers --adapters                # registered adapters and their optional interfaces
 RO run --model ID --effort high --routing auto "..."
 RO stats --accounts | --account ID | --provider P | --quota
 ```
@@ -365,9 +373,11 @@ RO cache clear --yes                 # clear local cache (preserves index.json u
 RO context inspect                                   # index stats, languages, frameworks, project map
 RO context explain "Fix the login redirect"          # show selected files and ranking reasons
 
-RO session list                                      # list saved sessions
-RO session show <id>                                 # inspect session details
-RO session resume <id> "Now update the docs"         # resume a specific session
+RO sessions list [--all]                             # list saved sessions (archived with --all)
+RO sessions show <id>                                # inspect session details
+RO sessions resume <id> "Now update the docs"        # resume a specific session
+RO sessions rename|note|archive|export|delete ...    # manage a session (delete needs --yes)
+RO sessions transfer <id> --to antigravity "..."     # continue the work on another provider
 
 RO memory add --decision "Use table-driven tests for Go"
 RO memory list
@@ -438,7 +448,8 @@ internal/repl             interactive terminal UI, cross-platform editor, slash 
 internal/ui               TTY-aware output (honours NO_COLOR and TERM=dumb)
 internal/orchestrator     run pipeline, verification/fix loop, cross-agent review
 internal/router           task classification and provider routing
-internal/provider         provider abstraction, capability caching, stream parsing
+internal/provider         provider abstraction, adapter registry & lifecycle, capability caching, stream parsing
+  ├─ builtin              the one place that registers the compiled-in adapters
   ├─ claude               Claude Code CLI adapter (stream-json, --resume, permission modes)
   ├─ antigravity          Antigravity CLI adapter (stream-json, --conversation, --mode)
   └─ providertest         fake `claude` / `agy` executables for zero-quota tests
@@ -448,7 +459,10 @@ internal/retrieval        ranked, budgeted context selection with verified local
 internal/contextpack      stable-prefix prompt assembly, deduplication, compression
 internal/outfilter        build/test output filtering with deterministic caching
 internal/quality          verification command detection and execution
-internal/session          session persistence, compatibility checks, model affinity
+internal/session          versioned session records, locking, recovery, ownership, context transfer briefs
+internal/modelcap         model capability registry: tri-state capabilities, discovery cache, observations
+internal/modelroute       model and thinking-effort router (reads modelcap; never chooses providers)
+internal/modelview        shared rendering of `RO models` and `/models`
 internal/memory           project decisions and notes
 internal/metrics          3-category analytics (provider-reported, locally measured, estimated)
 internal/security         secret exclusion/redaction, prompt-injection fencing, command policy
@@ -503,7 +517,7 @@ Configuration merges in three layers (unknown keys are rejected and values are v
 > [!TIP]
 > **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `permissions.claude_disallowed_tools`, `quality.commands`, `quality.command_timeout`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`, however their names are capitalized. Any later edit revokes trust automatically.
 
-New in v0.9: `[router.provider_selection]` (strategy, priority, per-task preferences, capability requirements, and local history settings). New in v0.8: `[accounts]` (user config only, never from a project), `[router]` and `[repl] show_chat_header / show_status_bar`. Existing v0.8 and v0.7 configurations load unchanged without migration. See [docs/router.md](docs/router.md) and [docs/accounts.md](docs/accounts.md).
+New in v0.9: `[router.provider_selection]` (strategy, priority, per-task preferences, capability requirements, and local history settings) and `[session] retention_days / transfer_budget_tokens / interrupted_after`. New in v0.8: `[accounts]` (user config only, never from a project), `[router]` and `[repl] show_chat_header / show_status_bar`. Existing v0.8 and v0.7 configurations load unchanged without migration. See [docs/router.md](docs/router.md) and [docs/accounts.md](docs/accounts.md).
 
 ### Permission Policies
 
@@ -570,6 +584,9 @@ max_history = 500
 auto_reuse = false               # true: auto-reuse a compatible recent session in one-shot runs
 reuse_window = "2h"
 max_sessions = 200
+retention_days = 0               # delete sessions idle this many days (0 = keep; archived are kept)
+transfer_budget_tokens = 1200    # session context package budget for transfers
+interrupted_after = "0s"         # 0 = execution.timeout + 5m (executions on other machines)
 
 [execution]
 timeout = "30m"
@@ -711,6 +728,9 @@ Notes:
 - **Symbol extraction**: Exact AST parsing for Go; regex-based for other languages.
 - **Antigravity quota and model list**: the `agy usage --json` and `agy models` output formats could not be verified against a live CLI for v0.8. The parsers accept only recognized fields, and anything they cannot read is reported as unknown (never guessed). Real output samples are welcome.
 - **Antigravity accounts**: single native account by design; no multi-account, switching or keyring handling.
+- **Model capabilities**: only what the CLIs report. Claude Code has no model list command, so its models are shown only as documented examples (unverified) or as observed in local runs, and most capabilities of most models are `unknown`. `coding` is not reported by any supported CLI.
+- **Adapters**: new adapters are compiled in; account, quota and some interactive shortcuts still name the two built-in providers (see [docs/adapters.md](docs/adapters.md)).
+- **Session recovery on Windows**: crashed-process detection uses `OpenProcess`/`GetExitCodeProcess`; it is cross-compiled and vetted but not covered by the automated tests, which run on Linux.
 - **Claude quota**: only rate-limit events Claude Code emits during runs; otherwise `N/A` with a link to https://claude.ai/settings/usage.
 - **Status line**: printed above the composer before each prompt (not a fixed bottom bar); PgUp/PgDn use the terminal's own scrollback.
 

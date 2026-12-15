@@ -34,12 +34,50 @@ See [quota.md](quota.md).
 
 ## Models — `RO models`
 
-`RO models [--provider claude|antigravity] [--refresh|--cached] [--json]`
+`RO models [--provider ID] [--refresh|--cached] [--capabilities] [--details MODEL] [--json]`
 
 For each provider, shows whether `--model` and `--effort` are supported, the
 documented effort levels, and the configured model. For Antigravity it also
 shows the model list from `agy models`, with tier, reported effort levels,
-last-checked time, and added or removed models.
+last-checked time, and added or removed models. For Claude Code, which has no
+model list command, it shows the model names quoted in `claude --help`
+(unverified) and models that completed local runs.
+
+| Option | Description |
+|---|---|
+| `--provider ID` | Only one provider (unknown IDs are rejected) |
+| `--refresh` (or `RO models refresh`) | Run the model list command now |
+| `--cached` | Show the cache only |
+| `--capabilities` | Capability columns R/C/T/S/V (reasoning, coding, tool calling, streaming, vision): `+` supported, `-` unsupported, `?` unknown |
+| `--details MODEL` | Every known field of one model, its sources, and the list of unknown fields |
+| `--json` | v0.8 keys plus `model_selection`, `capability_snapshot`, `observed_models`, `identity` |
+
+See [models.md](models.md).
+
+## Sessions — `RO sessions`
+
+`RO session` and `RO sessions` are the same command.
+
+| Command | Description |
+|---|---|
+| `RO sessions [list] [--all] [--provider ID] [--limit N]` | Sessions, newest first, with status and title. `--all` includes archived ones. Corrupt or unreadable files are reported |
+| `RO sessions current` | The latest session of this project |
+| `RO sessions show <id>` | Metadata, routing, last execution, decisions, pending work, provider changes, turns |
+| `RO sessions resume <id> ["task"]` | Continue on the session's own provider and account |
+| `RO sessions rename <id> <title>` | Set a title |
+| `RO sessions note <id> "<text>"` | Record a decision or constraint (sent with transfers) |
+| `RO sessions archive [--undo] <id>` | Hide a session; kept on disk and never resumed automatically |
+| `RO sessions export <id> [--output FILE] [--force]` | Write the session as JSON to a local file (never overwrites without `--force`) |
+| `RO sessions delete <id> [--yes]` | Delete a session; asks in a terminal, needs `--yes` otherwise |
+| `RO sessions transfer <id> --to <provider> [--account ID] [--reason TEXT] ["task"]` | Continue the work on another provider or account through a context package |
+| `RO sessions recover` | Mark executions that never finished as interrupted |
+
+See [sessions.md](sessions.md) and [context-transfer.md](context-transfer.md).
+
+## Providers and adapters
+
+`RO providers --adapters` lists the registered adapters and the optional adapter
+interfaces each implements. See [adapters.md](adapters.md).
 
 ## Run options
 
@@ -75,6 +113,10 @@ no subscription percentage or cost is derived from them.
 | `/model auto` · `/model manual` · `/model list` · `/model <name>` · `/model default` | Model routing and overrides |
 | `/effort` · `/effort auto` · `/effort <level>` | Thinking effort |
 | `/routing [manual\|auto\|model-auto\|effort-auto]` | Routing mode for this interactive session |
+| `/models` · `/models refresh` · `/models capabilities` · `/models <model>` | Models, capabilities and details (same data as `RO models`) |
+| `/session info` | Session ID, identity, status, routing, last execution, transfer origin |
+| `/session transfer <provider> [account]` | Transfer the current session's context to another provider or account |
+| `/session rename <title>` · `/session note <text>` | Title the current session or record a decision |
 
 Keys:
 

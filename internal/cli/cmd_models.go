@@ -3,45 +3,36 @@ package cli
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
-	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/account"
-	"github.com/RidTheWann/ROrchestrator/internal/modelroute"
+	"github.com/RidTheWann/ROrchestrator/internal/modelview"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
 )
 
-// modelsView is the model selection view of one provider identity.
-type modelsView struct {
-	Provider string              `json:"provider"`
-	Account  string              `json:"account,omitempty"`
-	Enabled  bool                `json:"enabled"`
-	Detected bool                `json:"detected"`
-	Version  string              `json:"version,omitempty"`
-	Caps     modelroute.Caps     `json:"capabilities"`
-	Pinned   string              `json:"configured_model,omitempty"`
-	Catalog  *modelroute.Catalog `json:"catalog,omitempty"`
-	Error    string              `json:"error,omitempty"`
-	Note     string              `json:"note,omitempty"`
-}
-
 func (a *App) cmdModels(ctx context.Context, args []string) error {
-	fs := a.newFlags("models", "models [--provider claude|antigravity] [--refresh|--cached] [--json]")
-	prov := fs.String("provider", "", "only show one provider: claude | antigravity")
+	fs := a.newFlags("models", "models [--provider ID] [--refresh|--cached] [--capabilities] [--details MODEL] [--json]")
+	prov := fs.String("provider", "", "only show one provider (claude | antigravity)")
 	refresh := fs.Bool("refresh", false, "run the model discovery command now even if the cached list is fresh")
 	cached := fs.Bool("cached", false, "show the cached model list only; never run a native CLI")
+	capsFlag := fs.Bool("capabilities", false, "show the capability state of every model (supported / unsupported / unknown)")
+	details := fs.String("details", "", "show everything known (and unknown) about one model")
 	jsonFlag := fs.Bool("json", false, "output machine-readable JSON")
-	if _, err := parse(fs, args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
 	if *jsonFlag {
 		a.jsonOut = true
 	}
+	if len(pos) == 1 && pos[0] == "refresh" {
+		*refresh = true
+	} else if len(pos) > 0 {
+		return usagef("unexpected argument %q (did you mean --details %s?)", pos[0], pos[0])
+	}
 	if *prov == "agy" {
 		*prov = account.ProviderAntigravity
-	}
-	if *prov != "" && !account.ValidProvider(*prov) {
-		return usagef("--provider must be claude or antigravity")
 	}
 	if *refresh && *cached {
 		return usagef("--refresh and --cached cannot be combined")
@@ -51,41 +42,27 @@ func (a *App) cmdModels(ctx context.Context, args []string) error {
 		return err
 	}
 	e := a.engine(ctx, root, cfg)
-	opts := orchestrator.RunOptions{Account: a.account}
-	var views []modelsView
-	for _, st := range e.DetectProvidersFor(ctx, false, opts) {
-		if *prov != "" && st.Name != *prov {
-			continue
+	if *prov != "" {
+		if _, ok := e.Providers[*prov]; !ok {
+			return usagef("--provider must be one of: %s", strings.Join(sortedKeys(e.Providers), ", "))
 		}
-		v := modelsView{Provider: st.Name, Account: st.Account, Enabled: st.Enabled, Detected: st.Installed, Version: st.Installation.Version}
-		if !st.Installed {
-			v.Error = st.Error
-			views = append(views, v)
-			continue
-		}
-		caps := st.Installation.Capabilities
-		v.Caps = modelroute.CapsFor(st.Name, caps)
-		acct, _, _ := e.SelectAccount(opts, st.Name)
-		if acct != nil && acct.Model != "" {
-			v.Pinned = acct.Model
-		} else {
-			v.Pinned = cfg.ProviderConfig(st.Name).Model
-		}
-		switch {
-		case st.Name == account.ProviderClaude:
-			v.Note = "Claude Code has no command that lists models; --model takes an alias (opus, sonnet, ...) or a full model name, checked by Claude Code itself"
-		case !v.Caps.ModelList:
-			v.Note = "this agy version does not list models (`agy models` not found); only an explicit --model is passed through"
-		case !cfg.ProviderConfig(st.Name).ModelDiscovery:
-			v.Note = "model discovery is disabled (providers.antigravity.model_discovery = false)"
-		default:
-			c, err := e.ModelCatalog(ctx, st.Name, acct, caps, !*cached, *refresh)
-			v.Catalog = c
-			if err != nil {
-				v.Error = err.Error()
+	}
+	views := e.ModelViews(ctx, orchestrator.ModelViewOptions{Provider: *prov, Discover: !*cached, Force: *refresh, Account: a.account})
+	if *details != "" {
+		v, m, ok := orchestrator.FindModel(views, *details)
+		if !ok {
+			known := modelview.KnownModelIDs(views)
+			hint := "no provider lists, documents or has run this model"
+			if len(known) > 0 {
+				hint += "; known: " + strings.Join(known, ", ")
 			}
+			return fmt.Errorf("model %q: %s", *details, hint)
 		}
-		views = append(views, v)
+		if a.jsonOut {
+			return a.printJSON(map[string]any{"provider": v.Provider, "identity": v.Key, "model": m, "unknown": m.Unknowns()})
+		}
+		modelview.RenderDetails(a.out, v, m)
+		return nil
 	}
 	if a.jsonOut {
 		return a.printJSON(map[string]any{"routing_mode": cfg.Router.Mode, "providers": views})
@@ -96,84 +73,15 @@ func (a *App) cmdModels(ctx context.Context, args []string) error {
 		{"Routing mode", cfg.Router.Mode},
 		{"Default effort", cfg.Router.ThinkingEffort.Default},
 	})
-	for _, v := range views {
-		p.Println()
-		title := v.Provider
-		if v.Account != "" {
-			title += " · account " + v.Account
-		}
-		p.Println(p.Bold(title))
-		if !v.Detected {
-			p.Println("  " + p.Dim("not installed") + optional(v.Error))
-			continue
-		}
-		effort := "NOT SUPPORTED"
-		if v.Caps.EffortFlag {
-			effort = strings.Join(v.Caps.EffortLevels, ", ")
-			if effort == "" {
-				effort = "supported (levels not documented)"
-			}
-			if v.Caps.EffortPerModel {
-				effort += " (per model)"
-			}
-		}
-		pinned := v.Pinned
-		if pinned == "" {
-			pinned = "none (CLI default)"
-		}
-		p.Rows([][]string{
-			{"  --model", yesNo(v.Caps.ModelFlag) + " (per " + v.Caps.Scope + ")"},
-			{"  --effort", effort},
-			{"  Model list", yesNo(v.Caps.ModelList)},
-			{"  Configured model", pinned},
-		})
-		if v.Note != "" {
-			p.Println("  " + p.Dim(v.Note))
-		}
-		if v.Error != "" {
-			p.Warn(v.Provider + " model discovery: " + v.Error)
-		}
-		c := v.Catalog
-		if c == nil {
-			if v.Caps.ModelList && v.Note == "" {
-				p.Println("  " + p.Dim("no cached model list; run 'RO models --refresh'"))
-			}
-			continue
-		}
-		checked := "never"
-		if !c.CheckedAt.IsZero() {
-			checked = c.CheckedAt.Local().Format(time.DateTime)
-		}
-		state := "fresh"
-		if c.Stale {
-			state = "STALE"
-		}
-		p.Println(fmt.Sprintf("  %d models · source %s · last checked %s · %s", len(c.Models), c.Source, checked, state))
-		for _, m := range c.Models {
-			line := fmt.Sprintf("    %-28s %-9s", m.ID, m.Tier)
-			if len(m.Efforts) > 0 {
-				line += " effort: " + strings.Join(m.Efforts, ",")
-			} else {
-				line += " effort: not reported"
-			}
-			if m.Default {
-				line += "  (default)"
-			}
-			p.Println(line)
-		}
-		if len(c.Added) > 0 {
-			p.Println("  " + p.Dim("added since last check: "+strings.Join(c.Added, ", ")))
-		}
-		if len(c.Removed) > 0 {
-			p.Warn("no longer listed: " + strings.Join(c.Removed, ", "))
-		}
-	}
+	modelview.Render(p, views, modelview.Options{Capabilities: *capsFlag})
 	return nil
 }
 
-func optional(s string) string {
-	if s == "" {
-		return ""
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
 	}
-	return " (" + s + ")"
+	sort.Strings(out)
+	return out
 }

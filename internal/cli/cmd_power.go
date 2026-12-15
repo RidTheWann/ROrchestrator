@@ -188,7 +188,7 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 	switch sub {
 	case "create", "save":
 		name := strings.TrimSpace(strings.Join(rest, " "))
-		cp, err := st.Create(ctx, eng.Git, name)
+		cp, err := eng.CreateCheckpoint(ctx, name, nil)
 		if err != nil {
 			return err
 		}
@@ -200,6 +200,9 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 			label += " (" + cp.Name + ")"
 		}
 		a.out.Println(a.out.Green("Saved checkpoint ") + label + fmt.Sprintf(" — %d dirty/untracked file(s) captured.", len(cp.Files)))
+		if cp.Session != nil {
+			a.out.Println("  " + a.out.Dim("Linked to "+cp.Session.Describe()))
+		}
 		if len(cp.Skipped) > 0 {
 			a.out.Println("  Not captured (too large, symlink or unreadable; restore leaves them as they are): " + strings.Join(cp.Skipped, ", "))
 		}
@@ -218,7 +221,7 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 			return nil
 		}
 		a.out.Section("Workspace Checkpoints")
-		rows := [][]string{{"ID", "NAME", "FILES", "BRANCH", "CREATED"}}
+		rows := [][]string{{"ID", "NAME", "FILES", "BRANCH", "CREATED", "SESSION"}}
 		for _, cp := range list {
 			name := cp.Name
 			if name == "" {
@@ -230,6 +233,7 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 				fmt.Sprintf("%d", len(cp.Files)),
 				cp.Branch,
 				cp.CreatedAt.Local().Format("2006-01-02 15:04"),
+				checkpointSession(cp.Session),
 			})
 		}
 		a.out.Rows(rows)
@@ -251,6 +255,12 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 			return a.printJSON(map[string]any{"checkpoint": cp.ID, "restored": res.Restored, "removed": res.Removed, "kept": res.Kept})
 		}
 		a.out.Println(a.out.Green(fmt.Sprintf("Restored checkpoint %s", cp.ID)))
+		if cp.Session != nil {
+			a.out.Println("  Taken during " + cp.Session.Describe())
+			if cp.Session.Task != "" {
+				a.out.Println("  Task: " + cp.Session.Task)
+			}
+		}
 		if len(res.Restored) > 0 {
 			a.out.Println("  Restored: " + strings.Join(res.Restored, ", "))
 		}
@@ -265,4 +275,16 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 	default:
 		return usagef("unknown checkpoint subcommand %q (use create, list, or restore)", sub)
 	}
+}
+
+// checkpointSession is the SESSION column of checkpoint lists.
+func checkpointSession(r *checkpoint.SessionRef) string {
+	if r == nil {
+		return "—"
+	}
+	out := r.SessionID + " (" + r.Provider + ")"
+	if r.Interrupted {
+		out += " interrupted"
+	}
+	return out
 }

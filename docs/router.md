@@ -178,10 +178,12 @@ A high-risk area (auth, credentials, payments, migrations, ...) raises the profi
 
 ### Model selection
 
-- **Antigravity**: candidates are only the models `agy models` lists for the signed-in account. The list is cached per identity in `<state dir>/models.json` (`router.model_selection.discovery_ttl`, default `6h`). Added and removed models are reported. No model is ever invented.
+- **Capability registry**: the Model Router reads model facts from the model capability registry (`internal/modelcap`, see [models.md](models.md)). The registry stores what the CLIs report, with tri-state capabilities (`supported` / `unsupported` / `unknown`). It never routes; the routing rules below decide.
+- **Antigravity**: candidates are only the models `agy models` lists for the signed-in account. The list is cached per identity in `<state dir>/models.json` (`router.model_selection.discovery_ttl`, default `6h`). Added and removed models are reported. No model is ever invented. Within the chosen tier, a model that reports the recommended effort level is preferred.
 - **Claude Code**: has no command that lists models. Automatic selection uses only a tier you pinned (`[router.models.claude] fast = "haiku"`). Otherwise Claude Code's default model is used.
 - **Quota-aware** (`providers.<name>.quota_aware_routing`, default on): a model whose quota group was *reported* as exhausted by `agy usage --json` is skipped.
 - **Conversations keep their model.** A resumed conversation continues with the model it used unless you explicitly override it.
+- **Evidence.** `[RO ROUTER]` prints `Evidence :` lines naming the facts used: which command listed the model and when, whether the tier was pinned or is a heuristic routing hint, and where support for the chosen effort is documented (the model's reported levels or the CLI's `--effort` help).
 
 ### Effort
 
@@ -201,10 +203,12 @@ A high-risk area (auth, credentials, payments, migrations, ...) raises the profi
 ```sh
 RO run --model gemini-3-pro --effort high --agent antigravity "..."
 RO run --routing manual "..."
-RO models [--provider antigravity] [--refresh] [--json]
+RO models [--provider antigravity] [--refresh] [--capabilities] [--details MODEL] [--json]
 ```
 
-Interactive commands: `/model auto`, `/model manual`, `/model list`, `/model <name>`, `/model default`, `/effort auto`, `/effort <level>`, `/routing <mode>`.
+Interactive commands: `/model auto`, `/model manual`, `/model list`, `/model <name>`, `/model default`, `/models [refresh|capabilities|<model>]`, `/effort auto`, `/effort <level>`, `/routing <mode>`.
+
+Each routing decision (provider, account, model, effort, task class) is also recorded on the session, so `RO sessions show` explains how a session's turns were routed.
 
 ---
 

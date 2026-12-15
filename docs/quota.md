@@ -59,3 +59,8 @@ call private web endpoints or read browser sessions.
   listed model is left. It never switches accounts to get around a limit.
 - `accounts.auto_selection` (off by default) lets a new conversation skip an
   account whose quota was verified as exhausted.
+- When an account or provider runs low, nothing moves automatically. You can
+  continue the work elsewhere with an explicit
+  `RO sessions transfer <id> --to <provider> [--account <id>]`
+  ([context-transfer.md](context-transfer.md)). This is a user action, never an
+  automatic rotation around limits.

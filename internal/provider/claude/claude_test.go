@@ -199,3 +199,15 @@ func TestCacheMetricReportingFlags(t *testing.T) {
 		t.Fatalf("omitted cache fields must remain unreported: %+v", p2.result.Usage)
 	}
 }
+
+func TestDocumentedModelsAndSelection(t *testing.T) {
+	help := providertest.ClaudeHelp + "\n  --model <model>  Provide an alias for the latest model (e.g. 'sonnet' or 'opus')\n"
+	caps := ParseCapabilities(help)
+	sel := New("claude").DescribeModelSelection(caps)
+	if sel.ModelList || sel.EffortPerModel || !sel.EffortFlag || len(sel.EffortLevels) != 5 {
+		t.Fatalf("selection: %+v", sel)
+	}
+	if strings.Join(sel.DocumentedModels, ",") != "sonnet,opus" || !strings.Contains(sel.Note, "no command that lists models") {
+		t.Fatalf("documented models: %+v", sel)
+	}
+}

@@ -3,13 +3,12 @@ package repl
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
-	"github.com/RidTheWann/ROrchestrator/internal/modelroute"
+	"github.com/RidTheWann/ROrchestrator/internal/modelview"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/antigravity"
@@ -325,40 +324,58 @@ func (r *REPL) modelRouting(ctx context.Context, args []string) bool {
 
 // listModels shows the models each provider CLI reports.
 func (r *REPL) listModels(ctx context.Context) {
-	r.out.Section("Models")
-	for _, st := range r.statuses {
-		if !st.Installed {
-			r.out.Println(fmt.Sprintf("  %s: not installed", st.Name))
-			continue
+	r.cmdModels(ctx, nil)
+}
+
+// cmdModels implements /models [refresh|capabilities|<model>].
+func (r *REPL) cmdModels(ctx context.Context, args []string) {
+	o := orchestrator.ModelViewOptions{Discover: true}
+	ro := modelview.Options{Compact: true}
+	detail := ""
+	for _, a := range args {
+		switch strings.ToLower(a) {
+		case "refresh", "--refresh":
+			o.Force = true
+		case "capabilities", "--capabilities", "caps":
+			ro.Capabilities = true
+		default:
+			detail = a
 		}
-		caps := st.Installation.Capabilities
-		c := modelroute.CapsFor(st.Name, caps)
-		effort := "not supported"
-		if c.EffortFlag {
-			effort = strings.Join(c.EffortLevels, ", ")
-		}
-		r.out.Println(fmt.Sprintf("  %s · effort: %s", r.out.Bold(st.Name), effort))
-		if st.Name == account.ProviderClaude {
-			r.out.Println(r.out.Dim("    Claude Code has no model list command; use an alias (opus, sonnet, ...) or a full model name."))
-			continue
-		}
-		cat, err := r.engine.ModelCatalog(ctx, st.Name, r.selectedAccount(st.Name), caps, true, false)
-		if err != nil {
-			r.out.Warn(st.Name + " model discovery: " + err.Error())
-		}
-		if cat == nil || len(cat.Models) == 0 {
-			r.out.Println(r.out.Dim("    no model list available"))
-			continue
-		}
-		ids := make([]string, 0, len(cat.Models))
-		for _, m := range cat.Models {
-			ids = append(ids, fmt.Sprintf("%s (%s)", m.ID, m.Tier))
-		}
-		sort.Strings(ids)
-		r.out.Println("    " + strings.Join(ids, ", "))
-		r.out.Println(r.out.Dim("    last checked " + cat.CheckedAt.Local().Format("15:04:05")))
 	}
+	views := r.engine.ModelViews(ctx, o)
+	if detail != "" {
+		v, m, ok := orchestrator.FindModel(views, detail)
+		if !ok {
+			r.out.Error(fmt.Sprintf("model %q: no provider lists, documents or has run it", detail))
+			if known := modelview.KnownModelIDs(views); len(known) > 0 {
+				r.out.Println("  " + r.out.Dim("known: "+strings.Join(known, ", ")))
+			}
+			return
+		}
+		modelview.RenderDetails(r.out, v, m)
+		r.out.Println()
+		return
+	}
+	r.out.Section("Models")
+	modelview.Render(r.out, views, ro)
+	r.out.Println(r.out.Dim("  /models refresh · /models capabilities · /models <model> for details"))
 	r.out.Println()
+}
+
+// providerOfModel returns the provider whose discovered, observed or
+// documented models include id ("" when none or more than one does).
+func (r *REPL) providerOfModel(id string) string {
+	views := r.engine.ModelViews(context.Background(), orchestrator.ModelViewOptions{})
+	found := ""
+	for _, v := range views {
+		if _, _, ok := orchestrator.FindModel([]orchestrator.ModelView{v}, id); ok {
+			if found != "" && found != v.Provider {
+				return ""
+			}
+			found = v.Provider
+		}
+	}
+	return found
 }
 
 // statusLine is the status bar shown above the composer: provider, account,

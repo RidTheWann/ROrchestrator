@@ -149,6 +149,12 @@ func (e *Engine) verifyAndFix(ctx context.Context, rep *RunReport, idx *index.In
 		e.reportChecks(ver)
 	}
 	rep.Verification = &ver
+	recordVerification(sess, &ver)
+	if sess != nil && sess.ProviderSessionID != "" {
+		if err := session.Open(e.Root).Save(sess); err != nil {
+			e.Out.Warn("could not save session: " + err.Error())
+		}
+	}
 	switch {
 	case ver.Failed > 0:
 		rep.Status = StatusVerificationFailed

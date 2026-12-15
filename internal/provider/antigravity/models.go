@@ -23,6 +23,24 @@ type Model struct {
 	Efforts []string `json:"efforts,omitempty"`
 	// Default is true when the CLI marks the model as its default.
 	Default bool `json:"default,omitempty"`
+	// The fields below are filled only from JSON output that reports them;
+	// they are never derived from a model's name.
+	Family          string `json:"family,omitempty"`
+	DefaultEffort   string `json:"default_effort,omitempty"`
+	ContextWindow   *int64 `json:"context_window,omitempty"`
+	MaxOutputTokens *int64 `json:"max_output_tokens,omitempty"`
+	Reasoning       *bool  `json:"reasoning,omitempty"`
+	ToolCalling     *bool  `json:"tool_calling,omitempty"`
+	Vision          *bool  `json:"vision,omitempty"`
+}
+
+// Info converts the entry to the provider-neutral ModelInfo.
+func (m Model) Info() provider.ModelInfo {
+	return provider.ModelInfo{
+		ID: m.ID, DisplayName: m.Name, Family: m.Family, Efforts: m.Efforts, DefaultEffort: m.DefaultEffort,
+		Default: m.Default, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutputTokens,
+		Reasoning: m.Reasoning, ToolCalling: m.ToolCalling, Vision: m.Vision,
+	}
 }
 
 // ErrModelsFormat is returned when `agy models` printed something
@@ -59,6 +77,13 @@ var (
 	effortKeys  = []string{"efforts", "supportedEfforts", "supported_efforts", "effortLevels", "effort_levels", "reasoningEfforts", "reasoning_efforts", "thinkingLevels", "thinking_levels"}
 	idKeys      = []string{"id", "model", "modelId", "model_id", "slug", "name"}
 	nameKeys2   = []string{"displayName", "display_name", "label", "title", "name"}
+	familyKeys  = []string{"family", "modelFamily", "model_family"}
+	ctxKeys     = []string{"contextWindow", "context_window", "inputTokenLimit", "input_token_limit", "maxInputTokens", "max_input_tokens"}
+	outKeys     = []string{"maxOutputTokens", "max_output_tokens", "outputTokenLimit", "output_token_limit"}
+	defEffKeys  = []string{"defaultEffort", "default_effort", "defaultReasoningEffort", "default_reasoning_effort"}
+	visionKeys  = []string{"vision", "supportsVision", "supports_vision", "supportsImages", "supports_images"}
+	toolKeys    = []string{"toolCalling", "tool_calling", "supportsTools", "supports_tools", "functionCalling", "function_calling"}
+	reasonKeys  = []string{"reasoning", "thinking", "supportsThinking", "supports_thinking", "supportsReasoning", "supports_reasoning"}
 )
 
 // ParseModels parses `agy models` output: a JSON document (array of model
@@ -171,6 +196,16 @@ func parseModelsJSON(b []byte) ([]Model, error) {
 			if d, ok := y["default"].(bool); ok {
 				m.Default = d
 			}
+			m.Family = firstString(y, familyKeys)
+			if e := strings.ToLower(firstString(y, defEffKeys)); knownEffort(e) {
+				m.DefaultEffort = e
+			}
+			caps, _ := y["capabilities"].(map[string]any)
+			m.ContextWindow = firstPositiveInt(y, caps, ctxKeys)
+			m.MaxOutputTokens = firstPositiveInt(y, caps, outKeys)
+			m.Vision = firstBool(y, caps, visionKeys)
+			m.ToolCalling = firstBool(y, caps, toolKeys)
+			m.Reasoning = firstBool(y, caps, reasonKeys)
 			for _, k := range effortKeys {
 				if arr, ok := y[k].([]any); ok {
 					for _, e := range arr {
@@ -201,4 +236,31 @@ func knownEffort(s string) bool {
 		}
 	}
 	return false
+}
+
+// firstPositiveInt returns the first positive integer value reported under
+// one of keys, at the top level or in the "capabilities" object.
+func firstPositiveInt(top, caps map[string]any, keys []string) *int64 {
+	for _, src := range []map[string]any{top, caps} {
+		for _, k := range keys {
+			if f, ok := src[k].(float64); ok && f > 0 && f == float64(int64(f)) {
+				v := int64(f)
+				return &v
+			}
+		}
+	}
+	return nil
+}
+
+// firstBool returns the first boolean value reported under one of keys, at
+// the top level or in the "capabilities" object.
+func firstBool(top, caps map[string]any, keys []string) *bool {
+	for _, src := range []map[string]any{top, caps} {
+		for _, k := range keys {
+			if b, ok := src[k].(bool); ok {
+				return &b
+			}
+		}
+	}
+	return nil
 }
