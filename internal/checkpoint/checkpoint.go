@@ -43,7 +43,7 @@ type Checkpoint struct {
 	Files     map[string]SavedFile `json:"files,omitempty"`
 	Skipped   []string             `json:"skipped,omitempty"`
 	// Session describes the ROrchestrator session the checkpoint was taken
-	// in (nil for checkpoints taken outside any session or before v0.9).
+	// in (nil for checkpoints taken outside any session or before v0.9.5).
 	// It is metadata only: restoring a checkpoint never changes a session.
 	Session *SessionRef `json:"session,omitempty"`
 }

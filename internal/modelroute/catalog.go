@@ -60,7 +60,7 @@ func (c *Catalog) Find(id string) *Model {
 	return nil
 }
 
-// Store caches discovered model lists. Since v0.9 it is a view over the
+// Store caches discovered model lists. Since v0.9.5 it is a view over the
 // Model Capability Registry (package modelcap), which persists capability
 // snapshots under the user state directory; Store keeps the v0.8 API for the
 // model router.

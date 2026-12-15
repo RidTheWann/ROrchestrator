@@ -5,7 +5,7 @@ and account it runs on, its native CLI session ID, the task, decisions, pending
 work, files touched, verification results and turn history. Sessions live in
 `.rorch/sessions/<id>.json` inside the project and are never uploaded anywhere.
 
-v0.9 extends the existing session store (`internal/session`). It does not replace
+v0.9.5 extends the existing session store (`internal/session`). It does not replace
 it, and every v0.8 session stays readable and resumable.
 
 ## Ownership

@@ -3,7 +3,7 @@
 All notable changes to ROrchestrator are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); dates are release dates (UTC).
 
-## [0.9.5] — Unreleased
+## [0.9.5] — 2026-12-15
 
 ### Added
 
@@ -24,52 +24,6 @@ All notable changes to ROrchestrator are listed here. Versions follow
 - Config: new `[arena]` section (`isolation = "auto" | "worktree" | "copy"`,
   `copy_max_mb`). Existing configurations load unchanged; with the default
   `auto`, git repositories keep using worktrees.
-
-## [0.9.0] — Unreleased
-
-### Added
-
-- **Intelligent Provider Router (`internal/router/`).** Deterministic, explainable,
-  locally computed provider selection kept strictly separate from model and
-  thinking-effort routing (`internal/modelroute/`):
-  - **Hard eligibility checks:** evaluates enabled config, CLI installation,
-    verified authentication (`UNKNOWN` auth is never treated as confirmed
-    availability), detected provider-neutral `CapabilityProfile` (headless
-    `stream-json`, required permission mode, native resume, `--model`,
-    `--effort`, and configured `require_capabilities`), session ownership, and
-    verified provider-level quota exhaustion.
-  - **Configurable task-aware scoring:** supports strategies `intelligent`
-    (default), `priority`, and `default` (v0.8 compatibility), with opt-in
-    `[router.provider_selection.task_preferences]` per task type (`question`,
-    `bugfix`, `feature`, `refactor`, `architecture`, `review`, `test`, `docs`),
-    task profile (`simple`, `normal`, `complex`, `critical`, `extreme`), or
-    `security`, plus deterministic `priority` tie-breaking. No hardcoded vendor
-    superiority claims.
-  - **Local historical performance awareness:** optional, strictly local
-    reliability signals aggregated from `.rorch/metrics.jsonl` (v4 adds
-    `task_type` and `error_category`, backward compatible with v1–v3) and
-    `.rorch/outcomes.jsonl` (verification outcomes). Bounded adjustments apply
-    only when observations meet `min_observations` (default `5`); insufficient
-    history is explained transparently.
-  - **Decision transparency (`[RO PROVIDER ROUTER]`):** structured
-    `ProviderDecisionReport` included in `RunReport` (`--json`), `--dry-run`,
-    verbose run summaries, and interactive stage output alongside `[RO ROUTER]`.
-- **Global `--agent` override:** `RO --agent claude|antigravity "<task>"` now
-  works directly as a global flag as well as on `run`, `review`, and `plan`.
-- **Classified failure taxonomy & safer failover:** distinguishes
-  `provider_unavailable`, `auth_failure`, `temporary_error`,
-  `rate_limit_or_quota`, `execution_failure`, `verification_failure`, and
-  `canceled`. Automatic failover runs only on availability/temporary/rate-limit
-  errors in auto mode, never on auth/execution/verification failures or resumed
-  sessions, never when workspace cleanliness cannot be proven, picks the
-  highest-ranked eligible alternative, and never retries indefinitely.
-- **Capability-aware cross-provider review:** `router.SelectReviewer` verifies
-  read-only capability and auth across `RO run` cross-review, `RO review`,
-  `/review --cross`, and `RO plan --critique`, preferring a different eligible
-  provider and explaining any fallback or rejection.
-- **Session provider affinity:** resuming via `--session <id>` resolves session
-  ownership before provider routing and locks to the owning provider even when
-  task preferences favor another provider; conflicting `--agent` is rejected.
 - **Model capability intelligence (`internal/modelcap/`).** A central registry
   of what each CLI reports about its models: tri-state capabilities
   (`supported` / `unsupported` / `unknown`, never inferred from names), context
@@ -132,14 +86,6 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ### Changed
 
-- `router.Availability.Usable()` now requires confirmed `AUTHENTICATED` state
-  and detected headless capabilities; unknown auth or capability states are no
-  longer treated as confirmed availability.
-- `/provider` in interactive mode now displays reported quota state and the
-  active provider routing strategy; `/provider auto` properly overrides a
-  configured non-auto `general.routing_mode`, and `routing_mode = "manual"` is
-  honored in the REPL without silently choosing a provider.
-- v0.8 configuration files continue to load unchanged without migration.
 - `modelroute.CapsFor` is replaced by `modelroute.CapsOf` / `CapsFromSelection`,
   which read the adapter's `ModelSelectionDescriber`.
 - The capability cache is version 2 (adds models documented in `--help`); older
@@ -148,7 +94,64 @@ All notable changes to ROrchestrator are listed here. Versions follow
   next saved. Older ROrchestrator versions skip v4 files and do not delete them.
 - `session.max_sessions` pruning no longer removes archived or running sessions.
 
-## [0.8.0] — Unreleased
+## [0.9.0] — 2026-12-15
+
+### Added
+
+- **Intelligent Provider Router (`internal/router/`).** Deterministic, explainable,
+  locally computed provider selection kept strictly separate from model and
+  thinking-effort routing (`internal/modelroute/`):
+  - **Hard eligibility checks:** evaluates enabled config, CLI installation,
+    verified authentication (`UNKNOWN` auth is never treated as confirmed
+    availability), detected provider-neutral `CapabilityProfile` (headless
+    `stream-json`, required permission mode, native resume, `--model`,
+    `--effort`, and configured `require_capabilities`), session ownership, and
+    verified provider-level quota exhaustion.
+  - **Configurable task-aware scoring:** supports strategies `intelligent`
+    (default), `priority`, and `default` (v0.8 compatibility), with opt-in
+    `[router.provider_selection.task_preferences]` per task type (`question`,
+    `bugfix`, `feature`, `refactor`, `architecture`, `review`, `test`, `docs`),
+    task profile (`simple`, `normal`, `complex`, `critical`, `extreme`), or
+    `security`, plus deterministic `priority` tie-breaking. No hardcoded vendor
+    superiority claims.
+  - **Local historical performance awareness:** optional, strictly local
+    reliability signals aggregated from `.rorch/metrics.jsonl` (v4 adds
+    `task_type` and `error_category`, backward compatible with v1–v3) and
+    `.rorch/outcomes.jsonl` (verification outcomes). Bounded adjustments apply
+    only when observations meet `min_observations` (default `5`); insufficient
+    history is explained transparently.
+  - **Decision transparency (`[RO PROVIDER ROUTER]`):** structured
+    `ProviderDecisionReport` included in `RunReport` (`--json`), `--dry-run`,
+    verbose run summaries, and interactive stage output alongside `[RO ROUTER]`.
+- **Global `--agent` override:** `RO --agent claude|antigravity "<task>"` now
+  works directly as a global flag as well as on `run`, `review`, and `plan`.
+- **Classified failure taxonomy & safer failover:** distinguishes
+  `provider_unavailable`, `auth_failure`, `temporary_error`,
+  `rate_limit_or_quota`, `execution_failure`, `verification_failure`, and
+  `canceled`. Automatic failover runs only on availability/temporary/rate-limit
+  errors in auto mode, never on auth/execution/verification failures or resumed
+  sessions, never when workspace cleanliness cannot be proven, picks the
+  highest-ranked eligible alternative, and never retries indefinitely.
+- **Capability-aware cross-provider review:** `router.SelectReviewer` verifies
+  read-only capability and auth across `RO run` cross-review, `RO review`,
+  `/review --cross`, and `RO plan --critique`, preferring a different eligible
+  provider and explaining any fallback or rejection.
+- **Session provider affinity:** resuming via `--session <id>` resolves session
+  ownership before provider routing and locks to the owning provider even when
+  task preferences favor another provider; conflicting `--agent` is rejected.
+
+### Changed
+
+- `router.Availability.Usable()` now requires confirmed `AUTHENTICATED` state
+  and detected headless capabilities; unknown auth or capability states are no
+  longer treated as confirmed availability.
+- `/provider` in interactive mode now displays reported quota state and the
+  active provider routing strategy; `/provider auto` properly overrides a
+  configured non-auto `general.routing_mode`, and `routing_mode = "manual"` is
+  honored in the REPL without silently choosing a provider.
+- v0.8 configuration files continue to load unchanged without migration.
+
+## [0.8.0] — 2026-12-15
 
 ### Added
 

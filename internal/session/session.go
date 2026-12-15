@@ -2,7 +2,7 @@
 // provider session/conversation ID to one project context and records what
 // context has already been sent, so resumed turns can send only deltas.
 //
-// Since v0.9 a session also carries Session Intelligence metadata: a
+// Since v0.9.5 a session also carries Session Intelligence metadata: a
 // lifecycle status, a title, lineage (parent session and cross-provider
 // transfers), task classification, decisions, pending work, verification
 // results, the last execution (to detect interrupted runs) and the last
