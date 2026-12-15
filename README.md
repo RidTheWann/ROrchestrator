@@ -87,7 +87,7 @@ Running `RO` (or `rorch interactive`) inside a repository opens the interactive 
 |                   RORCHESTRATOR                    |
 |                AI Coding Assistant                 |
 +----------------------------------------------------+
-| Version      : v0.9.0                              |
+| Version      : v0.9.5                              |
 | Claude Code  : Connected                           |
 | Antigravity  : Connected                           |
 | Cache Engine : Active (42 entries)                 |
@@ -519,7 +519,7 @@ Configuration merges in three layers (unknown keys are rejected and values are v
 > [!TIP]
 > **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `permissions.claude_disallowed_tools`, `quality.commands`, `quality.command_timeout`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`, however their names are capitalized. Any later edit revokes trust automatically.
 
-New in v0.9: `[router.provider_selection]` (strategy, priority, per-task preferences, capability requirements, and local history settings) and `[session] retention_days / transfer_budget_tokens / interrupted_after`. New in v0.8: `[accounts]` (user config only, never from a project), `[router]` and `[repl] show_chat_header / show_status_bar`. Existing v0.8 and v0.7 configurations load unchanged without migration. See [docs/router.md](docs/router.md) and [docs/accounts.md](docs/accounts.md).
+New in v0.9.5: `[arena]` (`isolation`, `copy_max_mb`). New in v0.9: `[router.provider_selection]` (strategy, priority, per-task preferences, capability requirements, and local history settings) and `[session] retention_days / transfer_budget_tokens / interrupted_after`. New in v0.8: `[accounts]` (user config only, never from a project), `[router]` and `[repl] show_chat_header / show_status_bar`. Existing v0.8 and v0.7 configurations load unchanged without migration. See [docs/router.md](docs/router.md) and [docs/accounts.md](docs/accounts.md).
 
 ### Permission Policies
 
