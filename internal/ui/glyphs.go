@@ -18,7 +18,7 @@ type Glyphs struct {
 	Spinner                      []string
 	// Interactive-mode marks: provider identities, a tool call, its
 	// result, the activity spark and the echoed user prompt.
-	Claude, Agy, Tool, ToolResult, Spark, User string
+	Claude, Agy, Tool, ToolResult, Spark, User, Stage string
 }
 
 var unicodeGlyphs = Glyphs{
@@ -27,7 +27,7 @@ var unicodeGlyphs = Glyphs{
 	OK: "✓", Fail: "✗", Warn: "!", Run: "◉", Dot: "●",
 	Arrow: "↳", Prompt: "❯", Branch: "⎇", Sep: "·", QuoteBar: "▎",
 	Spinner: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
-	Claude:  "●", Agy: "◆", Tool: "⏺", ToolResult: "⎿", Spark: "✻", User: ">",
+	Claude:  "●", Agy: "◆", Tool: "⏺", ToolResult: "⎿", Spark: "✻", User: ">", Stage: "◦",
 }
 
 var asciiGlyphs = Glyphs{
@@ -36,7 +36,7 @@ var asciiGlyphs = Glyphs{
 	OK: "+", Fail: "x", Warn: "!", Run: "*", Dot: "*",
 	Arrow: "->", Prompt: ">", Branch: "br:", Sep: "|", QuoteBar: "|",
 	Spinner: []string{"|", "/", "-", `\`},
-	Claude:  "*", Agy: "#", Tool: "*", ToolResult: "|", Spark: "*", User: ">",
+	Claude:  "*", Agy: "#", Tool: "*", ToolResult: "|", Spark: "*", User: ">", Stage: "-",
 }
 
 // UnicodeSupported reports whether box-drawing glyphs should be used.

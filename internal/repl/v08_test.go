@@ -58,7 +58,7 @@ func TestREPLAccountsQuotaModelEffort(t *testing.T) {
 		"Model selection is manual",
 		"Model is chosen automatically per task",
 		"Routing set to EFFORT-AUTO",
-		"[RO ROUTER]",
+		"Router · ",
 		"Thinking effort is chosen automatically per task",
 	} {
 		if !strings.Contains(out, want) {
@@ -140,7 +140,7 @@ func TestTaskReporterBuffersLines(t *testing.T) {
 	tr.AgentEvent("claude", provider.Event{Type: provider.EventText, Text: "```\npartial"})
 	tr.Flush()
 	out := buf.String()
-	for _, want := range []string{"RO · claude", "  Hello world\n", "x := 1", "  partial\n"} {
+	for _, want := range []string{"claude\n  Hello world\n", "  Hello world\n", "x := 1", "  partial\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("reporter output missing %q:\n%s", want, out)
 		}
