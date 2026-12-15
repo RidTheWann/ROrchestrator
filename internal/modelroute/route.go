@@ -3,6 +3,7 @@ package modelroute
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/RidTheWann/ROrchestrator/internal/config"
@@ -127,14 +128,17 @@ func Route(in Input) (Decision, error) {
 		if exhausted(in.Override) {
 			d.Notes = append(d.Notes, fmt.Sprintf("the reported quota for %s is exhausted; using it because you selected it", in.Override))
 		}
+	case in.Resumed && in.SessionModel != "" && upgradeModel(in, exhausted, &d):
+		// A heavier task moved the conversation to a stronger model.
 	case in.Resumed && in.SessionModel != "":
-		// A continuing conversation keeps its model: no silent switch.
+		// A continuing conversation keeps its model unless a heavier task
+		// needs a stronger one (above): never a silent or downward switch.
 		d.Model, d.ModelSource = in.SessionModel, "session"
 		if catKnown && !in.Catalog.Has(in.SessionModel) {
 			return d, fmt.Errorf("%w: this conversation used %q, which the %s CLI no longer lists for this account; start a new conversation or choose a model", ErrNoModelAvailable, in.SessionModel, in.Provider)
 		}
 		if exhausted(in.SessionModel) {
-			return d, fmt.Errorf("%w: this conversation's model %q has exhausted its reported quota; ROrchestrator does not switch models inside a conversation — choose another model or start a new conversation", ErrNoModelAvailable, in.SessionModel)
+			return d, fmt.Errorf("%w: this conversation's model %q has exhausted its reported quota; ROrchestrator does not move a conversation to another model of the same or a lower tier — choose another model or start a new conversation", ErrNoModelAvailable, in.SessionModel)
 		}
 	case !in.ModelAuto || !in.ModelEnabled:
 		d.Model, d.ModelSource = in.Pinned, "pinned"
@@ -190,6 +194,53 @@ func Route(in Input) (Decision, error) {
 	}
 	d.Reason = in.Class.Reason
 	return d, nil
+}
+
+var tierRank = map[string]int{config.TierFast: 0, config.TierBalanced: 1, config.TierReasoning: 2}
+
+// modelTier returns the tier of model id for this provider: from the
+// account's model list, else the tier the user or a built-in alias pins it
+// to, else the identifier heuristic.
+func modelTier(in Input, id string) string {
+	if m := in.Catalog.Find(id); m != nil && m.Tier != "" {
+		return m.Tier
+	}
+	for t, pin := range in.TierPins {
+		if pin != "" && strings.EqualFold(pin, id) {
+			return t
+		}
+	}
+	return TierOf(id, "", nil)
+}
+
+// upgradeModel moves a resumed conversation to a stronger model when model
+// selection is automatic and the new task recommends a higher tier than the
+// conversation's model has: a conversation that began with small talk on
+// the fast model is not stuck there for the hard task that follows. The
+// model is never lowered inside a conversation. It reports whether d was
+// set.
+func upgradeModel(in Input, exhausted func(string) bool, d *Decision) bool {
+	if !in.ModelAuto || !in.ModelEnabled || in.Class.Ambiguous {
+		return false
+	}
+	want := in.Class.RecommendedModelTier
+	if want == "" {
+		want = config.TierBalanced
+	}
+	have := modelTier(in, in.SessionModel)
+	if tierRank[want] <= tierRank[have] {
+		return false
+	}
+	m, note, err := pickModel(in, exhausted)
+	if err != nil || m == "" || strings.EqualFold(m, in.SessionModel) || tierRank[modelTier(in, m)] <= tierRank[have] {
+		return false
+	}
+	d.Model, d.ModelSource = m, "auto"
+	d.Notes = append(d.Notes, fmt.Sprintf("this %s task needs a %s model: the conversation moves up from %s (%s)", CategoryLabel(in.Class.TaskCategory), want, in.SessionModel, have))
+	if note != "" {
+		d.Notes = append(d.Notes, note)
+	}
+	return true
 }
 
 // pickModel selects a model for the recommended tier: the configured tier
@@ -280,7 +331,10 @@ func resolveEffort(in Input, model, want string, explicit bool) (string, string)
 // except that models reporting support for the recommended effort come
 // before models whose effort levels are reported without it. Models whose
 // levels are not reported keep their place among the latter, so an
-// unknown capability is never ranked as a confirmed one.
+// unknown capability is never ranked as a confirmed one. Within each group,
+// a model whose identifier names an effort variant closest to the
+// recommended effort comes first ("-high" for a critical task, "-low" for a
+// light one); identifiers without a variant count as medium.
 func tierCandidates(c *Catalog, t, effort string) []string {
 	var match, rest []string
 	for _, m := range c.Models {
@@ -293,7 +347,39 @@ func tierCandidates(c *Catalog, t, effort string) []string {
 			rest = append(rest, m.ID)
 		}
 	}
+	if effort != "" {
+		byVariant(match, effort)
+		byVariant(rest, effort)
+	}
 	return append(match, rest...)
+}
+
+// byVariant stably orders ids by how far their variant effort is from want.
+func byVariant(ids []string, want string) {
+	w := effortIndex(want)
+	if w < 0 {
+		return
+	}
+	dist := func(id string) int {
+		v := effortIndex(variantEffort(id))
+		if v < 0 {
+			v = effortIndex("medium")
+		}
+		if v > w {
+			return v - w
+		}
+		return w - v
+	}
+	sort.SliceStable(ids, func(i, j int) bool { return dist(ids[i]) < dist(ids[j]) })
+}
+
+func effortIndex(level string) int {
+	for i, k := range provider.KnownEffortLevels {
+		if k == level {
+			return i
+		}
+	}
+	return -1
 }
 
 // modelEvidence explains the model choice with the facts it rests on.

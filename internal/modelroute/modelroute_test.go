@@ -362,3 +362,70 @@ func TestCapabilityAwareSelectionAndEvidence(t *testing.T) {
 		t.Fatalf("no-catalog evidence: %+v", d)
 	}
 }
+
+func TestTierOfFamilyBeforeVariant(t *testing.T) {
+	for id, want := range map[string]string{
+		"gemini-3-flash":             config.TierFast,
+		"gemini-3-flash-thinking":    config.TierFast,
+		"claude-haiku-4-5":           config.TierFast,
+		"claude-sonnet-4-5":          config.TierBalanced,
+		"claude-sonnet-4-5-thinking": config.TierBalanced,
+		"gemini-3-pro-low":           config.TierBalanced,
+		"gemini-3-pro-high":          config.TierReasoning,
+		"gemini-3-pro":               config.TierReasoning,
+		"claude-opus-4-5-thinking":   config.TierReasoning,
+		"gpt-oss-120b-medium":        config.TierBalanced,
+		"some-model-thinking":        config.TierReasoning,
+	} {
+		if got := TierOf(id, "", nil); got != want {
+			t.Errorf("TierOf(%q) = %s, want %s", id, got, want)
+		}
+	}
+}
+
+func TestTierCandidatesPreferMatchingVariant(t *testing.T) {
+	cat := &Catalog{Models: []Model{
+		{ID: "x-pro", Tier: config.TierReasoning},
+		{ID: "x-pro-high", Tier: config.TierReasoning},
+		{ID: "x-opus-thinking", Tier: config.TierReasoning},
+	}}
+	if got := tierCandidates(cat, config.TierReasoning, "xhigh"); got[0] != "x-pro-high" || got[2] != "x-pro" {
+		t.Fatalf("xhigh: %v", got)
+	}
+	// Listing order holds between equally close variants and without an effort.
+	if got := tierCandidates(cat, config.TierReasoning, "medium"); got[0] != "x-pro" {
+		t.Fatalf("medium: %v", got)
+	}
+	if got := tierCandidates(cat, config.TierReasoning, ""); got[0] != "x-pro" {
+		t.Fatalf("no effort: %v", got)
+	}
+	// A model reporting the effort still comes first.
+	cat.Models[0].Efforts = []string{"xhigh"}
+	if got := tierCandidates(cat, config.TierReasoning, "xhigh"); got[0] != "x-pro" {
+		t.Fatalf("reported effort: %v", got)
+	}
+}
+
+func TestResumedConversationMovesUpNeverDown(t *testing.T) {
+	cat := &Catalog{Source: "agy models", Models: []Model{
+		{ID: "m-flash", Tier: config.TierFast}, {ID: "m-pro", Tier: config.TierReasoning},
+	}}
+	in := Input{Provider: "antigravity", Mode: config.RouteAuto, Resumed: true, SessionModel: "m-flash", Catalog: cat,
+		Caps: Caps{ModelFlag: true}, ModelAuto: true, ModelEnabled: true,
+		Class: Classification{TaskCategory: CatComplexDebugging, RecommendedModelTier: config.TierReasoning, Confidence: 0.8}}
+	d, err := Route(in)
+	if err != nil || d.Model != "m-pro" || d.ModelSource != "auto" {
+		t.Fatalf("up: %+v %v", d, err)
+	}
+	in.SessionModel = "m-pro"
+	in.Class.RecommendedModelTier = config.TierFast
+	if d, _ := Route(in); d.Model != "m-pro" || d.ModelSource != "session" {
+		t.Fatalf("down: %+v", d)
+	}
+	// Manual model routing never moves a conversation.
+	in.SessionModel, in.ModelAuto = "m-flash", false
+	in.Class.RecommendedModelTier = config.TierReasoning
+	if d, _ := Route(in); d.Model != "m-flash" {
+		t.Fatalf("manual: %+v", d)
+	}
+}

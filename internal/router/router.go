@@ -183,16 +183,20 @@ var (
 	// as a simple question (cheapest model, read-only).
 	smallTalkRe = regexp.MustCompile(`(?i)^\s*(hi|hello|hey|hai|halo|hallo|helo|yo|good (morning|afternoon|evening)|selamat (pagi|siang|sore|malam)|pagi|siang|sore|malam|` +
 		`thanks?( you| a lot| so much)?|thank you|thx|ty|makasih|terima ?kasih|trims|apa kabar|gimana kabar|bye|goodbye|dadah)\b[\s\p{P}\p{S}]*(\p{L}+[\s\p{P}\p{S}]*){0,3}$`)
-	deepDebugRe    = regexp.MustCompile(`(?i)\b(race condition|deadlock|memory leak|heisenbug|intermittent|flaky|data corruption|segfault|stack overflow|concurren(t|cy)|production incident|root[- ]cause)\b`)
-	extremeScopeRe = regexp.MustCompile(`(?i)\b(exhaustive(ly)?|in[- ]depth|deep[- ]dive|comprehensive (analysis|audit|review)|formal(ly)? (proof|verif)|prove that|extremely (complex|difficult)|root[- ]cause analysis across)\b`)
+	deepDebugRe = regexp.MustCompile(`(?i)\b(race condition|deadlock|memory leak|heisenbug|intermittent|flaky|data corruption|segfault|stack overflow|concurren(t|cy)|production incident|root[- ]cause|` +
+		`kebocoran memori|bocor memori|kondisi balapan|kebuntuan|kadang[- ]kadang (gagal|error|crash|hang)|sesekali (gagal|error|crash)|tidak menentu|data (rusak|korup)|korupsi data|konkurensi|insiden produksi|akar masalah)\b`)
+	extremeScopeRe = regexp.MustCompile(`(?i)\b(exhaustive(ly)?|in[- ]depth|deep[- ]dive|comprehensive (analysis|audit|review)|formal(ly)? (proof|verif)|prove that|extremely (complex|difficult)|root[- ]cause analysis across|` +
+		`mendalam|secara (menyeluruh|komprehensif)|(analisis|audit|tinjauan|review) (menyeluruh|komprehensif)|bukti formal|verifikasi formal|buktikan bahwa|sangat (kompleks|rumit|sulit)|analisis akar masalah di seluruh)\b`)
 )
 
 var typeKeywords = []struct {
 	typ   string
 	words []string
 }{
-	{TypeReview, []string{"review", "audit", "inspect the changes", "code review"}},
-	{TypeArchitecture, []string{"architecture", "architect", "design a", "design the", "system design", "trade-off", "tradeoff", "propose", "evaluate options", "high-level plan", "roadmap"}},
+	{TypeReview, []string{"review", "audit", "inspect the changes", "code review",
+		"tinjau", "periksa perubahan", "periksa kode", "cek perubahan", "cek kode"}},
+	{TypeArchitecture, []string{"architecture", "architect", "design a", "design the", "system design", "trade-off", "tradeoff", "propose", "evaluate options", "high-level plan", "roadmap",
+		"arsitektur", "rancang", "desain sistem", "rencana tingkat tinggi", "peta jalan", "usulkan", "evaluasi opsi", "bandingkan opsi", "bandingkan pendekatan"}},
 	{TypeBugfix, []string{"fix", "bug", "crash", "error", "exception", "fails", "failing", "broken", "regression", "incorrect", "wrong", "panic", "doesn't work", "does not work", "issue",
 		"perbaiki", "benerin", "betulkan", "gagal", "rusak", "tidak jalan", "gak jalan", "ga jalan", "nggak jalan", "tidak berfungsi"}},
 	{TypeRefactor, []string{"refactor", "restructure", "rename", "extract", "clean up", "cleanup", "simplify", "deduplicate", "reorganize", "split", "migrate",
@@ -205,9 +209,12 @@ var typeKeywords = []struct {
 
 var securityWords = []string{"security", "vulnerab", "auth", "login", "password", "credential", "secret", "token", "crypto",
 	"encrypt", "decrypt", "sanitiz", "injection", "xss", "csrf", "permission", "privilege", "access control", "oauth", "jwt",
-	"session cookie", "payment", "billing", "migration", "delete data", "drop table"}
+	"session cookie", "payment", "billing", "migration", "delete data", "drop table",
+	"keamanan", "kerentanan", "autentikasi", "otentikasi", "otorisasi", "kata sandi", "sandi", "kredensial", "rahasia",
+	"enkripsi", "dekripsi", "sanitasi", "injeksi", "hak akses", "izin akses", "pembayaran", "tagihan", "migrasi", "hapus data"}
 
-var bigWords = []string{"entire", "whole codebase", "all files", "across the", "every ", "rewrite", "redesign", "migrate", "overhaul", "end-to-end", "multi-module"}
+var bigWords = []string{"entire", "whole codebase", "all files", "across the", "every ", "rewrite", "redesign", "migrate", "overhaul", "end-to-end", "multi-module",
+	"seluruh", "semua file", "semua berkas", "semua modul", "setiap file", "setiap modul", "tulis ulang", "rombak", "desain ulang", "migrasi", "menyeluruh", "lintas modul", "ujung ke ujung"}
 
 // Classify analyses the task text and retrieval size locally (zero LLM calls).
 func Classify(task string, candidateFiles int) Classification {

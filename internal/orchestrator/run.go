@@ -402,7 +402,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		return rep, err
 	}
 	rep.Route = route
-	if !resumed && route.Model != "" {
+	if keepsModel(sess, resumed, route) {
 		sess.Model = route.Model
 	}
 	recordRouting(sess, decision, route)
@@ -452,7 +452,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	var planAtt []contextpack.Attachment
 	if decision.Collaborate && !opts.DryRun {
 		rep.Collaboration = &Collaboration{Partner: decision.Partner}
-		if plan := e.partnerPlan(ctx, rep, decision, sel, idx, workDir, g); plan != "" {
+		sr := supportRouting{opts: opts, statuses: statuses, class: decision.Classification, files: sel.CandidateFiles}
+		if plan := e.partnerPlan(ctx, rep, decision, sel, idx, workDir, g, sr); plan != "" {
 			rep.Collaboration.Planned = true
 			planAtt = []contextpack.Attachment{{Label: "Implementation plan drafted by " + decision.Partner +
 				" (check it against the code and deviate where the code says otherwise)", Content: plan}}
@@ -580,7 +581,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 						recordRouting(backupSess, decision, backupRoute)
 						sess, resumed, acct = backupSess, backupResumed, backupAcct
 						rep.Route = backupRoute
-						if !resumed && backupRoute.Model != "" {
+						if keepsModel(sess, resumed, backupRoute) {
 							sess.Model = backupRoute.Model
 						}
 						rep.Session = sess.ID
@@ -678,7 +679,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 
 	// Optional independent review of the final changes.
 	if decision.Review && len(rep.ChangedFiles) > 0 {
-		e.reviewRun(ctx, rep, decision, workDir, g)
+		e.reviewRun(ctx, rep, decision, workDir, g, supportRouting{opts: opts, statuses: statuses, class: reviewClass(decision.Classification), files: len(rep.ChangedFiles)})
 		if decision.Collaborate && rep.ReviewText != "" && ctx.Err() == nil {
 			e.collaborativeFix(ctx, rep, idx, sess, decision, workDir, g, snap, opts)
 		}
@@ -927,6 +928,26 @@ func (e *Engine) isolate(ctx context.Context, runID string) (string, string, *gi
 		return "", "", nil, err
 	}
 	return dir, branch, g, nil
+}
+
+// primaryRoute is the model decision of the implementing call, reused by
+// the calls that continue its conversation (fixes after verification or a
+// review) so they keep its model and effort; nil when it was made for
+// another provider.
+func primaryRoute(rep *RunReport, providerName string) *modelroute.Decision {
+	if rep.Route != nil && rep.Route.Provider == providerName {
+		return rep.Route
+	}
+	return nil
+}
+
+// keepsModel reports whether route's model becomes the conversation's
+// model: the first turn's automatic choice, or a later move up a tier.
+func keepsModel(sess *session.Session, resumed bool, route *modelroute.Decision) bool {
+	if route == nil || route.Model == "" {
+		return false
+	}
+	return !resumed || (sess.Model != "" && route.ModelSource == "auto")
 }
 
 type invokeArgs struct {

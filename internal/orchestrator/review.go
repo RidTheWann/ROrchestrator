@@ -70,7 +70,8 @@ func (e *Engine) Review(ctx context.Context, opts ReviewOptions) (*RunReport, er
 	}
 	e.Out.Stage("Review", "read-only review by "+reviewer)
 	text, err := e.review(ctx, rep, reviewer, "Review the current uncommitted changes in this repository for bugs, security problems, missing tests and maintainability issues.",
-		opts.Paths, opts.Base, e.Root, e.Git, e.Cfg.Context.BudgetTokens)
+		opts.Paths, opts.Base, e.Root, e.Git, e.Cfg.Context.BudgetTokens,
+		supportRouting{opts: RunOptions{Task: rep.Task}, statuses: statuses, class: rep.Decision.Classification, files: len(opts.Paths)})
 	rep.ReviewProvider = reviewer
 	if err != nil {
 		rep.Status = StatusProviderError

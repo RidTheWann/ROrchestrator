@@ -64,10 +64,15 @@ type Classification struct {
 }
 
 var (
-	extremeRe   = regexp.MustCompile(`(?i)\b(exhaustive(ly)?|in[- ]depth|deep[- ]dive|comprehensive (analysis|audit|review)|formal(ly)? (proof|verif)|prove that|extremely (complex|difficult)|root[- ]cause analysis across)\b`)
-	debugDeepRe = regexp.MustCompile(`(?i)\b(race condition|deadlock|memory leak|heisenbug|intermittent|flaky|data corruption|segfault|stack overflow|concurren(t|cy)|production incident)\b`)
-	investigate = regexp.MustCompile(`(?i)\b(investigate|diagnose|debug|why does|why is|root cause|figure out)\b`)
-	trivialRe   = regexp.MustCompile(`(?i)\b(typo|rename (a|the|this) (variable|function)|one[- ]line|small change|quick fix|bump (the )?version|update (the )?comment)\b`)
+	// English and Indonesian, like the provider router's classifier.
+	extremeRe = regexp.MustCompile(`(?i)\b(exhaustive(ly)?|in[- ]depth|deep[- ]dive|comprehensive (analysis|audit|review)|formal(ly)? (proof|verif)|prove that|extremely (complex|difficult)|root[- ]cause analysis across|` +
+		`mendalam|secara (menyeluruh|komprehensif)|(analisis|audit|tinjauan|review) (menyeluruh|komprehensif)|bukti formal|verifikasi formal|buktikan bahwa|sangat (kompleks|rumit|sulit)|analisis akar masalah di seluruh)\b`)
+	debugDeepRe = regexp.MustCompile(`(?i)\b(race condition|deadlock|memory leak|heisenbug|intermittent|flaky|data corruption|segfault|stack overflow|concurren(t|cy)|production incident|` +
+		`kebocoran memori|bocor memori|kondisi balapan|kebuntuan|kadang[- ]kadang (gagal|error|crash|hang)|sesekali (gagal|error|crash)|tidak menentu|data (rusak|korup)|korupsi data|konkurensi|insiden produksi)\b`)
+	investigate = regexp.MustCompile(`(?i)\b(investigate|diagnose|debug|why does|why is|root cause|figure out|` +
+		`selidiki|investigasi|diagnosa|diagnosis|cari tahu|cari penyebab|akar masalah|kenapa bisa)\b`)
+	trivialRe = regexp.MustCompile(`(?i)\b(typo|rename (a|the|this) (variable|function)|one[- ]line|small change|quick fix|bump (the )?version|update (the )?comment|` +
+		`salah ketik|satu baris|perubahan kecil|perbaikan cepat|naikkan versi|perbarui komentar)\b`)
 )
 
 // Classify classifies a task from its text and the provider router's

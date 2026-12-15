@@ -50,9 +50,9 @@ func Initialized(root string) bool {
 }
 
 // NewID returns a sortable, random identifier with a prefix, e.g.
-// "run-20260101-150405-a1b2c3".
+// "run-20260101-150405-a1b2c3d4e5f6".
 func NewID(prefix string) string {
-	b := make([]byte, 3)
+	b := make([]byte, 6) // 48 bits: IDs made in the same second must not collide
 	_, _ = rand.Read(b)
 	return fmt.Sprintf("%s-%s-%s", prefix, time.Now().UTC().Format("20060102-150405"), hex.EncodeToString(b))
 }

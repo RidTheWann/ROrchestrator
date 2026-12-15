@@ -75,7 +75,7 @@ func reviewVerdict(text string) string {
 
 // partnerPlan asks the partner, read-only and in a fresh session, for a
 // short implementation plan. It returns "" (with a warning) when none came.
-func (e *Engine) partnerPlan(ctx context.Context, rep *RunReport, d router.Decision, sel retrieval.Selection, idx *index.Index, workDir string, g *gitx.Git) string {
+func (e *Engine) partnerPlan(ctx context.Context, rep *RunReport, d router.Decision, sel retrieval.Selection, idx *index.Index, workDir string, g *gitx.Git, sr supportRouting) string {
 	e.Out.Stage("Collaborate", d.Partner+" drafts a plan for "+d.Primary)
 	task := "Another agent (" + d.Primary + ") will implement the task below. Write a short implementation plan for it: " +
 		"the files to change, the steps in order, and the risks and edge cases to handle. " +
@@ -87,8 +87,8 @@ func (e *Engine) partnerPlan(ctx context.Context, rep *RunReport, d router.Decis
 		snap, _ = g.TakeSnapshot(ctx)
 	}
 	sess := newSession(d.Partner, e.Root, e.fingerprint(), e.Branch, workDir)
-	inv := e.invoke(ctx, rep, invokeArgs{provider: d.Partner, role: contextpack.RoleAnswer, permission: provider.PermReadOnly,
-		pack: pack, sel: sel, sess: sess, workDir: workDir, timeout: e.Cfg.Execution.ReviewTimeout.Duration, step: 0})
+	inv := e.invoke(ctx, rep, e.routeSupport(ctx, sr, d.Partner).apply(invokeArgs{provider: d.Partner, role: contextpack.RoleAnswer, permission: provider.PermReadOnly,
+		pack: pack, sel: sel, sess: sess, workDir: workDir, timeout: e.Cfg.Execution.ReviewTimeout.Duration, step: 0}))
 	if snap != nil {
 		if ch, err := g.ChangedSince(ctx, snap); err == nil && len(ch) > 0 {
 			rep.warn(e, "the planning partner modified files despite read-only mode: "+strings.Join(ch, ", "))
@@ -137,7 +137,7 @@ func (e *Engine) collaborativeFix(ctx context.Context, rep *RunReport, idx *inde
 	})
 	inv := e.invoke(ctx, rep, invokeArgs{provider: d.Primary, role: contextpack.RoleFix, permission: d.Permission,
 		pack: pack, sel: sel, sess: sess, resumed: sess.ProviderSessionID != "", workDir: workDir,
-		timeout: e.Cfg.Execution.Timeout.Duration, step: len(rep.Invocations) + 1})
+		timeout: e.Cfg.Execution.Timeout.Duration, step: len(rep.Invocations) + 1, route: primaryRoute(rep, d.Primary)})
 	if inv.Status != "ok" {
 		if ctx.Err() == nil {
 			rep.warn(e, "collaboration: fixing the review findings failed: "+inv.Error)
