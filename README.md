@@ -454,7 +454,7 @@ Configuration merges in three layers (unknown keys are rejected and values are v
 3. Project config: `.rorch/config.toml`
 
 > [!TIP]
-> **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `quality.commands`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`. Any later edit revokes trust automatically.
+> **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `permissions.claude_disallowed_tools`, `quality.commands`, `quality.command_timeout`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`, however their names are capitalized. Any later edit revokes trust automatically.
 
 ### Permission Policies
 

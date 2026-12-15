@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -27,7 +28,9 @@ const ProjectDirName = ".rorch"
 var restrictedKeys = []string{
 	"permissions.policy",
 	"permissions.claude_allowed_tools",
+	"permissions.claude_disallowed_tools",
 	"quality.commands",
+	"quality.command_timeout",
 	"security",
 	"providers.claude.path",
 	"providers.claude.extra_args",
@@ -150,8 +153,15 @@ func Load(projectRoot string) (*Loaded, error) {
 			if err := toml.NewEncoder(&buf).Encode(raw); err != nil {
 				return nil, err
 			}
+			before := captureRestricted(cfg)
 			if err := decodeOnto(buf.Bytes(), cfg); err != nil {
 				return nil, fmt.Errorf("project config %s: %w", pp, err)
+			}
+			// Defense in depth: whatever spelling reached the decoder, an
+			// untrusted project config cannot change a restricted value.
+			if !trusted && !reflect.DeepEqual(before, captureRestricted(cfg)) {
+				before.restore(cfg)
+				l.Warnings = append(l.Warnings, fmt.Sprintf("ignored restricted settings from untrusted project config (run `rorch config trust` after reviewing %s)", pp))
 			}
 			l.ProjectLoaded = true
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -167,10 +177,17 @@ func Load(projectRoot string) (*Loaded, error) {
 // decodeOnto decodes TOML onto an existing config so unspecified keys keep
 // their current values. Unknown keys are rejected to catch typos.
 func decodeOnto(b []byte, cfg *Config) error {
+	prev := map[string]Provider{}
+	for name, p := range cfg.Providers {
+		if p != nil {
+			prev[name] = *p
+		}
+	}
 	md, err := toml.NewDecoder(bytes.NewReader(b)).Decode(cfg)
 	if err != nil {
 		return err
 	}
+	mergeProviders(cfg, prev, md)
 	if und := md.Undecoded(); len(und) > 0 {
 		keys := make([]string, 0, len(und))
 		for _, k := range und {
@@ -182,25 +199,132 @@ func decodeOnto(b []byte, cfg *Config) error {
 	return nil
 }
 
-func deleteKey(m map[string]any, dotted string) bool {
-	parts := strings.Split(dotted, ".")
-	cur := m
-	for i, p := range parts {
-		v, ok := cur[p]
-		if !ok {
-			return false
+// mergeProviders restores the fields of existing providers that the TOML
+// document did not set. The decoder replaces map values wholesale, so without
+// this `[providers.claude] model = "x"` would reset `enabled` to false.
+func mergeProviders(cfg *Config, prev map[string]Provider, md toml.MetaData) {
+	defined := func(name, field string) bool {
+		for _, k := range md.Keys() {
+			if len(k) == 3 && strings.EqualFold(k[0], "providers") && k[1] == name && strings.EqualFold(k[2], field) {
+				return true
+			}
 		}
-		if i == len(parts)-1 {
-			delete(cur, p)
-			return true
-		}
-		next, ok := v.(map[string]any)
-		if !ok {
-			return false
-		}
-		cur = next
+		return false
 	}
-	return false
+	for name, p := range cfg.Providers {
+		old, ok := prev[name]
+		if !ok || p == nil {
+			continue
+		}
+		merged := old
+		if defined(name, "enabled") {
+			merged.Enabled = p.Enabled
+		}
+		if defined(name, "path") {
+			merged.Path = p.Path
+		}
+		if defined(name, "model") {
+			merged.Model = p.Model
+		}
+		if defined(name, "extra_args") {
+			merged.ExtraArgs = p.ExtraArgs
+		}
+		*p = merged
+	}
+}
+
+// deleteKey removes a dotted key from a decoded TOML document, matching
+// every segment case-insensitively: the decoder maps keys onto struct fields
+// without regard to case, so `[Security]` must be treated like `[security]`.
+// It reports whether anything was removed.
+func deleteKey(m map[string]any, dotted string) bool {
+	return deleteParts(m, strings.Split(dotted, "."))
+}
+
+func deleteParts(m map[string]any, parts []string) bool {
+	removed := false
+	for k, v := range m {
+		if !strings.EqualFold(k, parts[0]) {
+			continue
+		}
+		if len(parts) == 1 {
+			delete(m, k)
+			removed = true
+			continue
+		}
+		if next, ok := v.(map[string]any); ok && deleteParts(next, parts[1:]) {
+			removed = true
+		}
+	}
+	return removed
+}
+
+// restrictedValues holds every setting an untrusted project config may not
+// change, so Load can detect and undo a change however it was spelled.
+type restrictedValues struct {
+	Policy        string
+	Allowed       []string
+	Disallowed    []string
+	Commands      Commands
+	Security      Security
+	Timeout       Duration
+	ProviderPaths map[string]string
+	ProviderArgs  map[string][]string
+}
+
+func cloneStrings(s []string) []string {
+	if s == nil {
+		return nil
+	}
+	return append([]string{}, s...)
+}
+
+func cloneArgv(cmds [][]string) [][]string {
+	if cmds == nil {
+		return nil
+	}
+	out := make([][]string, len(cmds))
+	for i, c := range cmds {
+		out[i] = cloneStrings(c)
+	}
+	return out
+}
+
+func captureRestricted(c *Config) restrictedValues {
+	r := restrictedValues{
+		Policy:     c.Permissions.Policy,
+		Allowed:    cloneStrings(c.Permissions.ClaudeAllowedTools),
+		Disallowed: cloneStrings(c.Permissions.ClaudeDisallowedTools),
+		Commands: Commands{Build: cloneArgv(c.Quality.Commands.Build), Test: cloneArgv(c.Quality.Commands.Test),
+			Lint: cloneArgv(c.Quality.Commands.Lint)},
+		Security:      c.Security,
+		Timeout:       c.Quality.CommandTimeout,
+		ProviderPaths: map[string]string{},
+		ProviderArgs:  map[string][]string{},
+	}
+	for name, p := range c.Providers {
+		if p != nil {
+			r.ProviderPaths[name] = p.Path
+			r.ProviderArgs[name] = cloneStrings(p.ExtraArgs)
+		}
+	}
+	return r
+}
+
+func (r restrictedValues) restore(c *Config) {
+	c.Permissions.Policy = r.Policy
+	c.Permissions.ClaudeAllowedTools = cloneStrings(r.Allowed)
+	c.Permissions.ClaudeDisallowedTools = cloneStrings(r.Disallowed)
+	c.Quality.Commands = Commands{Build: cloneArgv(r.Commands.Build), Test: cloneArgv(r.Commands.Test),
+		Lint: cloneArgv(r.Commands.Lint)}
+	c.Security = r.Security
+	c.Quality.CommandTimeout = r.Timeout
+	for name, p := range c.Providers {
+		if p != nil {
+			p.Path = r.ProviderPaths[name]
+			p.ExtraArgs = cloneStrings(r.ProviderArgs[name])
+		}
+	}
 }
 
 // Encode renders a configuration as TOML.
