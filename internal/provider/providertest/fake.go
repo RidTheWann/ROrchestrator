@@ -38,6 +38,7 @@ const ClaudeHelp = `Usage: claude [options] [command] [prompt]
 Options:
   --allowedTools, --allowed-tools <tools...>  Comma or space-separated list of tool names to allow
   --disallowedTools, --disallowed-tools <tools...>
+  --mcp-config <configs...>  Load MCP servers from JSON files or strings (space-separated)
   --input-format <format>  Input format (only works with --print): "text" (default), or "stream-json"
   --model <model>          Model for the current session.
   --effort <level>         Effort level for the current session
@@ -45,6 +46,7 @@ Options:
   --output-format <format> Output format (only works with --print): "text" (default), "json" (single result), or "stream-json" (realtime streaming)
   --permission-mode <mode> Permission mode to use for the session (choices: "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
   --permission-prompts <target>
+  --plugin-dir <path>      Load a plugin from a directory or .zip for this session only (repeatable: --plugin-dir A --plugin-dir B.zip) (default: [])
   -p, --print              Print response and exit (useful for pipes).
   -r, --resume [value]     Resume a conversation by session ID
   --verbose                Override verbose mode setting from config

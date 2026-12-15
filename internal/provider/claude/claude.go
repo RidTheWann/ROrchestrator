@@ -3,7 +3,7 @@
 // It uses only documented, detected flags: `-p/--print` with the prompt on
 // stdin, `--output-format stream-json` (with `--verbose`, which print mode
 // requires for stream-json), `--resume`, `--permission-mode`, `--allowedTools`,
-// `--disallowedTools` and `--model`. Authentication is delegated entirely to
+// `--disallowedTools`, `--mcp-config`, `--plugin-dir` and `--model`. Authentication is delegated entirely to
 // `claude auth status` / the CLI's own login.
 package claude
 
@@ -310,7 +310,21 @@ func BuildArgs(req provider.TaskRequest, caps provider.Capabilities) ([]string, 
 	if !caps.StreamJSON {
 		return nil, fmt.Errorf("%w: claude --output-format stream-json not detected", provider.ErrUnsupported)
 	}
-	args := []string{"-p", "--output-format", "stream-json"}
+	args := []string{"-p"}
+	if req.MCPConfig != "" {
+		if !caps.Has("--mcp-config") {
+			return nil, fmt.Errorf("%w: claude --mcp-config not detected", provider.ErrUnsupported)
+		}
+		// --mcp-config takes a variadic list, so another flag must follow it.
+		args = append(args, "--mcp-config", req.MCPConfig)
+	}
+	if len(req.PluginDirs) > 0 && !caps.Has("--plugin-dir") {
+		return nil, fmt.Errorf("%w: claude --plugin-dir not detected", provider.ErrUnsupported)
+	}
+	for _, d := range req.PluginDirs {
+		args = append(args, "--plugin-dir", d)
+	}
+	args = append(args, "--output-format", "stream-json")
 	if caps.Has("--verbose") {
 		args = append(args, "--verbose")
 	}

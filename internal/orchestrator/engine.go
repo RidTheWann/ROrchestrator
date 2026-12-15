@@ -76,6 +76,13 @@ type Engine struct {
 	initErrs map[string]error
 	// auth remembers confirmed sign-ins for the engine's lifetime.
 	auth authMemo
+	// PersonalClaude overrides the personal Claude Code configuration that
+	// isolated accounts inherit from (default: the one Claude Code uses
+	// outside ROrchestrator, see account.PersonalClaudeFrom).
+	PersonalClaude account.PersonalClaude
+	// mcpNotes remembers inheritance notices already shown, so each is
+	// shown once.
+	mcpNotes onceSet
 }
 
 // CachePolicy converts configuration settings into a local cache.Policy.

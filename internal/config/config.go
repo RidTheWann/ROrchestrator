@@ -221,9 +221,27 @@ type Accounts struct {
 	// AutoSelection lets a NEW conversation skip a preferred account that
 	// is disabled, verified as signed out, or verified as out of quota. It
 	// never switches the account of an existing conversation.
-	AutoSelection bool           `toml:"auto_selection"`
-	Quota         AccountQuota   `toml:"quota"`
-	Session       AccountSession `toml:"session"`
+	AutoSelection bool `toml:"auto_selection"`
+	// Inherit chooses what an isolated Claude Code account (its own
+	// CLAUDE_CONFIG_DIR) takes over from your personal Claude Code
+	// configuration for each run.
+	Inherit AccountInherit `toml:"inherit"`
+	Quota   AccountQuota   `toml:"quota"`
+	Session AccountSession `toml:"session"`
+}
+
+// AccountInherit selects what isolated Claude Code accounts inherit from the
+// personal Claude Code configuration (the one `claude` uses outside
+// ROrchestrator). The account's own configuration wins on a name clash, and
+// the personal configuration is only read.
+type AccountInherit struct {
+	// MCPServers: user-scope servers, and local-scope servers of the project.
+	MCPServers bool `toml:"mcp_servers"`
+	// Plugins: installed plugins enabled for the project (with their MCP
+	// servers, skills, commands, agents and hooks).
+	Plugins bool `toml:"plugins"`
+	// Skills: personal skills, commands and agents (as plugin "personal").
+	Skills bool `toml:"skills"`
 }
 
 // AccountQuota controls quota monitoring.
@@ -446,7 +464,7 @@ func Default() *Config {
 		Analytics: Analytics{Enabled: true},
 		Storage:   Storage{RetentionDays: 30, KeepFullLogs: true},
 		Security:  Security{AllowShellCommands: false, DetectInjection: true},
-		Accounts: Accounts{Enabled: true,
+		Accounts: Accounts{Enabled: true, Inherit: AccountInherit{MCPServers: true, Plugins: true, Skills: true},
 			Quota:   AccountQuota{Enabled: true, RefreshInterval: Duration{5 * time.Minute}, ShowStatusBar: true},
 			Session: AccountSession{PreserveAccountAffinity: true}},
 		Router: ModelRouting{Mode: RouteAuto,

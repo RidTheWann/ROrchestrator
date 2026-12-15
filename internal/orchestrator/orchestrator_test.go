@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,7 +79,12 @@ func setup(t *testing.T, scenario string) *env {
 }
 
 func (e *env) engine(t *testing.T) *Engine {
-	return New(context.Background(), e.root, e.cfg, NopReporter{})
+	eng := New(context.Background(), e.root, e.cfg, NopReporter{})
+	// Never inherit from the personal Claude Code configuration of the
+	// machine running the tests.
+	home := t.TempDir()
+	eng.PersonalClaude = account.PersonalClaude{ConfigDir: filepath.Join(home, ".claude"), StateFile: filepath.Join(home, ".claude.json")}
+	return eng
 }
 
 func TestRunImplementVerifiedSuccess(t *testing.T) {

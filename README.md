@@ -609,7 +609,7 @@ claude_disallowed_tools = [
   "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)",
   "Bash(git reset --hard:*)", "Bash(curl:*)", "Bash(wget:*)"
 ]
-# claude_allowed_tools = ["Bash(go test:*)"]  # restricted key in project config
+# claude_allowed_tools = ["Bash(go test:*)", "mcp__blender"]  # restricted key in project config; mcp__<server> allows an MCP server's tools
 
 [review]
 cross_review = "auto"            # auto (high-risk tasks) | always | off

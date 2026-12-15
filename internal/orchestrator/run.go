@@ -975,6 +975,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		Timeout: a.timeout, KillGrace: e.Cfg.Execution.KillGrace.Duration, ExtraArgs: pc.ExtraArgs,
 		AllowedTools: e.Cfg.Permissions.ClaudeAllowedTools, DisallowedTools: e.Cfg.Permissions.ClaudeDisallowedTools,
 	}
+	e.inheritPersonal(ctx, p, a.provider, a.acct, a.workDir, &req)
 	if a.resumed {
 		req.SessionID = a.sess.ProviderSessionID
 	}

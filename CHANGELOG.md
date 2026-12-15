@@ -3,6 +3,31 @@
 All notable changes to ROrchestrator are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); dates are release dates (UTC).
 
+## [Unreleased]
+
+### Added
+
+- **Isolated Claude accounts inherit your personal Claude Code setup.** An
+  account with its own `CLAUDE_CONFIG_DIR` used to see none of the MCP
+  servers, plugins and skills you set up for `claude` outside ROrchestrator.
+  Each run now passes them on with Claude Code's per-session flags, reading
+  the personal configuration only:
+  - MCP servers of user scope and of the project's local scope, as
+    `--mcp-config <profile>/ro-inherited/mcp.json` (owner-only; not in
+    read-only runs).
+  - Installed plugins enabled for the project, as `--plugin-dir`, with their
+    MCP servers, skills, commands, agents and hooks.
+  - Personal `skills/`, `commands/` and `agents/`, copied into a plugin named
+    `personal` (refreshed only when a file changed).
+  The account's own servers and plugins win on a name clash. Each run says
+  once what was inherited, and warns when MCP tools would be denied because
+  a headless run cannot ask for approval, with the
+  `permissions.claude_allowed_tools` entry that allows them. Configure with
+  `[accounts.inherit]` `mcp_servers`, `plugins`, `skills` (all on by
+  default). Native logins and Antigravity already use their own
+  configuration and are unchanged. See
+  [docs/accounts.md](docs/accounts.md#what-an-isolated-account-inherits).
+
 ## [1.0.0] — 2026-12-15
 
 First stable release. Configuration files, session records, caches and
