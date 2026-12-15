@@ -344,10 +344,10 @@ func enabledIn(path, plugin string) (enabled, ok bool) {
 
 // InheritedPlugins returns the install directories of the plugins installed
 // in the personal configuration that are enabled for this run and not
-// installed in the profile itself, with their names (sorted by name). A
-// plugin counts as enabled as Claude Code decides it: the most specific of
-// the project's .claude/settings.local.json, .claude/settings.json and the
-// personal settings.json that names it. Project- and local-scope
+// installed in the profile itself (profile "" means none), with their names
+// (sorted by name). A plugin counts as enabled as Claude Code decides it:
+// the most specific of the project's .claude/settings.local.json,
+// .claude/settings.json and the personal settings.json that names it. Project- and local-scope
 // installations count only in their own project.
 func InheritedPlugins(personalConfig, profile string, projectDirs []string) ([]string, []string, error) {
 	if samePath(personalConfig, profile) {
@@ -357,9 +357,11 @@ func InheritedPlugins(personalConfig, profile string, projectDirs []string) ([]s
 	if err != nil || len(personal) == 0 {
 		return nil, nil, err
 	}
-	own, err := readInstalledPlugins(profile)
-	if err != nil {
-		return nil, nil, err
+	own := map[string][]pluginInstall{}
+	if profile != "" {
+		if own, err = readInstalledPlugins(profile); err != nil {
+			return nil, nil, err
+		}
 	}
 	var dirs, names []string
 	for _, name := range sortedKeys(personal) {

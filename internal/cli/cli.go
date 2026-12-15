@@ -84,7 +84,7 @@ func commands() []command {
 		{"doctor", "Check dependencies, provider CLIs, versions and configuration", (*App).cmdDoctor},
 		{"auth", "Show native provider authentication status (auth status)", (*App).cmdAuth},
 		{"providers", "List AI providers and detected capabilities", (*App).cmdProviders},
-		{"accounts", "Manage provider accounts (add, login, status, use, remove, doctor)", (*App).cmdAccounts},
+		{"accounts", "Manage provider accounts (add, login, status, use, remove, doctor, sync-agy)", (*App).cmdAccounts},
 		{"quota", "Show plan quota and usage bars reported by the native CLIs", (*App).cmdQuota},
 		{"models", "Show models, thinking-effort support and the model router mode", (*App).cmdModels},
 		{"run", "Run a task with automatic routing", (*App).cmdRun},
@@ -509,6 +509,8 @@ var groupHelp = map[string]string{
                                               Unregister; --delete-profile also deletes the profile
                                               directory and the sign-in stored in it
   RO accounts doctor [--json]                 Diagnose profiles, permissions and CLI support
+  RO accounts sync-agy [--dry-run] [--yes]    Add your personal Claude Code MCP servers, plugins and
+                                              skills that agy lacks to agy's own configuration
 
 Accounts are stored in the user configuration directory, never in a project.
 ROrchestrator stores no credentials: each Claude account signs in with Claude

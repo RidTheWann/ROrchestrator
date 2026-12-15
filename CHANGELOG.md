@@ -24,9 +24,19 @@ All notable changes to ROrchestrator are listed here. Versions follow
   a headless run cannot ask for approval, with the
   `permissions.claude_allowed_tools` entry that allows them. Configure with
   `[accounts.inherit]` `mcp_servers`, `plugins`, `skills` (all on by
-  default). Native logins and Antigravity already use their own
-  configuration and are unchanged. See
+  default). Native Claude logins already use the personal configuration and
+  are unchanged. See
   [docs/accounts.md](docs/accounts.md#what-an-isolated-account-inherits).
+- **`RO accounts sync-agy`** gives the Antigravity CLI the same setup. agy
+  has no per-session flag for MCP servers or plugins, so this command adds
+  what agy lacks to agy's own configuration with agy's own commands, after
+  showing the plan (`--dry-run` to only look, `--yes` without a terminal):
+  `agy mcp add` for each missing personal MCP server (stdio and http; values
+  of environment variables and headers are never printed), `agy plugin
+  import claude` for missing enabled plugins, and `agy plugin import` of a
+  `personal` plugin with your skills, commands and agents. Servers and
+  plugins agy already has are never changed; nothing changes when
+  `agy mcp list` or `agy plugin list --json` fails.
 
 ## [1.0.0] — 2026-12-15
 

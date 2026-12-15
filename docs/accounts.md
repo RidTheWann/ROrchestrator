@@ -85,9 +85,41 @@ passes it on with Claude Code's per-session flags:
 
   Tools of a plugin's MCP servers are named `mcp__plugin_<plugin>_<server>__<tool>`.
 - Turn any part off under `[accounts.inherit]` (see Configuration).
-- Accounts on Claude Code's native login, and Antigravity (always its native
-  login), already run with their own configuration, so they inherit nothing:
-  `agy` loads its own MCP servers, skills and plugins as `agy mcp list` shows.
+- Accounts on Claude Code's native login already run with the personal
+  configuration, so they inherit nothing.
+
+### Giving agy your Claude Code setup: `RO accounts sync-agy`
+
+Antigravity always runs with its own native configuration, so in ROrchestrator
+`agy` already loads the MCP servers, plugins and skills that `agy mcp list` and
+`agy plugin list` show. agy has no per-session flag for extra MCP servers or
+plugins, so your Claude Code setup cannot be handed to it for one run the way
+it is for isolated Claude accounts. Instead, `RO accounts sync-agy` adds what
+agy lacks to agy's own configuration, once, with agy's own commands:
+
+| What | agy command |
+|---|---|
+| Each personal MCP server agy has no server of that name for (user scope, and local scope of the current project) | `agy mcp add [--env K=V]… [--header "K: V"]… [--type http] <name> -- <command> [args…]` |
+| Enabled Claude Code plugins agy lacks | `agy plugin import claude` (agy's own importer) |
+| Personal skills, commands and agents | `agy plugin import <config>/accounts/antigravity/ro-inherited/personal-plugin` (plugin `personal`) |
+
+```bash
+RO accounts sync-agy --dry-run   # show the plan, change nothing
+RO accounts sync-agy             # show the plan, ask, then run it (--yes when not on a terminal)
+```
+
+- First it runs `agy mcp list` and `agy plugin list --json`; if either fails,
+  nothing is changed. A server or plugin agy already has (same name, any
+  letter case) is never changed.
+- Environment values and headers are passed to `agy mcp add`, which stores
+  them in agy's configuration, but are never printed (`***`).
+- agy supports stdio and http MCP servers only; `sse` servers are skipped.
+- `agy plugin import claude` is agy's own importer: what it imports is up to
+  agy, and it may import more than the plugins that are enabled.
+- The `[accounts.inherit]` switches apply here too.
+- Run it again after you add something to Claude Code. A `personal` plugin agy
+  already has is not imported again; to refresh it, uninstall it in agy
+  (`agy plugin uninstall personal`) and sync again.
 
 ## Antigravity: one native account
 
@@ -162,7 +194,7 @@ default_claude = "claude-max-1"
 default_antigravity = "default"   # only "" or "default"
 auto_selection = false
 
-[accounts.inherit]                 # isolated Claude accounts, see "What an isolated account inherits"
+[accounts.inherit]                 # isolated Claude accounts and `RO accounts sync-agy`
 mcp_servers = true
 plugins = true
 skills = true                      # skills, commands and agents

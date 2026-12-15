@@ -19,6 +19,7 @@ prints data accepts `--json`.
 | `RO accounts rename <id> <name>` · `plan <id> <label>` · `model <id> <model\|->` | Edit metadata |
 | `RO accounts remove <id> [--delete-profile] [--yes]` | Unregister an account (its sessions become orphaned) |
 | `RO accounts doctor` | Check profiles, permissions and CLI support |
+| `RO accounts sync-agy [--dry-run] [--yes]` | Add the MCP servers, plugins and skills of your personal Claude Code setup that agy lacks to agy's own configuration, after showing the plan |
 
 Global flags:
 - `RO --agent claude|antigravity "<task>"` (explicit provider override; also `RO run --agent ...`)

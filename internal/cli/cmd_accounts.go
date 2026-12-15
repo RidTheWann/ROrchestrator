@@ -109,6 +109,8 @@ func (a *App) cmdAccounts(ctx context.Context, args []string) error {
 		return a.accountsRemove(ctx, args)
 	case "doctor":
 		return a.accountsDoctor(ctx, args)
+	case "sync-agy":
+		return a.accountsSyncAgy(ctx, args)
 	}
 	return usagef("unknown accounts subcommand %q (see `%s accounts --help`)", sub, a.binaryName())
 }
