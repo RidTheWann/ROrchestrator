@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
+	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
 )
 
 const maxUndoFileBytes = 2 << 20 // 2 MiB cap per pre-dirty file backup
@@ -26,10 +27,35 @@ type undoFileAction struct {
 	removeNew    bool   // file was created during the turn -> remove it
 	restoreBytes []byte // file had pre-existing edits -> write exact bytes back
 	hasBytes     bool
-	gitCheckout  bool // tracked clean file -> git checkout HEAD -- path
+	gitCheckout  bool   // tracked clean file -> git checkout HEAD -- path
+	restoreFile  string // backup copy to write back (no git)
+	restoreLink  string // symbolic link target to recreate (no git)
+}
+
+// undoFromArenaBackup builds an undo for an arena apply from the backup the
+// engine took before applying (copy isolation, no git needed).
+func undoFromArenaBackup(root, task string, bk *orchestrator.ArenaBackup) *turnUndo {
+	if bk == nil || len(bk.Files) == 0 {
+		return nil
+	}
+	u := &turnUndo{root: root, task: task}
+	for _, f := range bk.Files {
+		switch {
+		case !f.Existed:
+			u.actions = append(u.actions, undoFileAction{path: f.Path, removeNew: true})
+		case f.Link != "":
+			u.actions = append(u.actions, undoFileAction{path: f.Path, restoreLink: f.Link})
+		default:
+			u.actions = append(u.actions, undoFileAction{path: f.Path, restoreFile: filepath.Join(bk.Dir, filepath.FromSlash(f.Path))})
+		}
+	}
+	return u
 }
 
 type turnUndo struct {
+	// root is set for an undo that needs no git (an arena apply in a
+	// project without a repository); head is then unused.
+	root    string
 	head    string
 	task    string
 	actions []undoFileAction
@@ -123,13 +149,17 @@ func buildTurnUndo(ctx context.Context, g *gitx.Git, pre *preTurnState, task str
 }
 
 func applyTurnUndo(ctx context.Context, g *gitx.Git, u *turnUndo) (restored []string, removed []string, err error) {
-	if g == nil || u == nil {
+	if u == nil || (g == nil && u.root == "") {
 		return nil, nil, fmt.Errorf("nothing to undo")
 	}
-	if curHead := g.Head(ctx); curHead != u.head {
-		return nil, nil, fmt.Errorf("HEAD changed since the last turn; refusing to undo automatically")
+	root := u.root
+	if root == "" {
+		if curHead := g.Head(ctx); curHead != u.head {
+			return nil, nil, fmt.Errorf("HEAD changed since the last turn; refusing to undo automatically")
+		}
+		root = g.Root
 	}
-	rootAbs, err := filepath.Abs(g.Root)
+	rootAbs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -155,11 +185,40 @@ func applyTurnUndo(ctx context.Context, g *gitx.Git, u *turnUndo) (restored []st
 				return restored, removed, fmt.Errorf("restore %s: %w", act.path, werr)
 			}
 			restored = append(restored, act.path)
+		case act.restoreFile != "":
+			data, rerr := os.ReadFile(act.restoreFile)
+			if rerr != nil {
+				return restored, removed, fmt.Errorf("restore %s: %w", act.path, rerr)
+			}
+			mode := os.FileMode(0o644)
+			if fi, serr := os.Stat(act.restoreFile); serr == nil {
+				mode = fi.Mode().Perm()
+			}
+			if merr := os.MkdirAll(filepath.Dir(clean), 0o755); merr != nil {
+				return restored, removed, fmt.Errorf("restore %s: %w", act.path, merr)
+			}
+			_ = removeIfLink(clean)
+			if werr := os.WriteFile(clean, data, mode); werr != nil {
+				return restored, removed, fmt.Errorf("restore %s: %w", act.path, werr)
+			}
+			restored = append(restored, act.path)
+		case act.restoreLink != "":
+			if merr := os.MkdirAll(filepath.Dir(clean), 0o755); merr != nil {
+				return restored, removed, fmt.Errorf("restore %s: %w", act.path, merr)
+			}
+			_ = os.Remove(clean)
+			if lerr := os.Symlink(act.restoreLink, clean); lerr != nil {
+				return restored, removed, fmt.Errorf("restore %s: %w", act.path, lerr)
+			}
+			restored = append(restored, act.path)
 		case act.gitCheckout:
 			checkoutPaths = append(checkoutPaths, act.path)
 		}
 	}
 
+	if len(checkoutPaths) > 0 && g == nil {
+		return restored, removed, fmt.Errorf("git is needed to restore %s", strings.Join(checkoutPaths, ", "))
+	}
 	if len(checkoutPaths) > 0 {
 		args := append([]string{"checkout", "HEAD", "--"}, checkoutPaths...)
 		if _, cerr := g.Run(ctx, args...); cerr != nil {
@@ -168,4 +227,13 @@ func applyTurnUndo(ctx context.Context, g *gitx.Git, u *turnUndo) (restored []st
 		restored = append(restored, checkoutPaths...)
 	}
 	return restored, removed, nil
+}
+
+// removeIfLink removes p when it is a symbolic link, so a restore writes a
+// regular file instead of writing through the link.
+func removeIfLink(p string) error {
+	if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return os.Remove(p)
+	}
+	return nil
 }

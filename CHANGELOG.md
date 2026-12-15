@@ -105,6 +105,20 @@ All notable changes to ROrchestrator are listed here. Versions follow
 - **Checkpoints linked to sessions.** A checkpoint records the session it was
   taken during (provider, account, model, effort, task, run, changed files,
   verification). `checkpoint list` shows a SESSION column.
+- **Dual-Agent Arena without git worktrees.** `RO compete --isolation copy`
+  (or `--copy`, `/compete --copy`) runs each agent in a private copy of the
+  project folder, so the arena works in projects without git (local games,
+  prototypes) and with uncommitted changes. `arena.isolation = "auto"` (the
+  default) keeps git worktrees in a git repository with a commit and uses
+  copies otherwise.
+  - Copies live in the user state directory, outside the project. VCS,
+    dependency and cache folders and secret files are not copied; links
+    leaving the project are skipped; each copy is limited by
+    `arena.copy_max_mb`.
+  - Changes come from SHA-256 snapshots, and diffs from a built-in unified diff
+    (`internal/workspace`).
+  - Applying refuses files edited since the arena started and backs up the
+    files it replaces, so `/undo` works without git.
 - Docs: `docs/models.md`, `docs/adapters.md`, `docs/sessions.md`,
   `docs/context-transfer.md`.
 

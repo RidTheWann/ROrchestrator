@@ -51,7 +51,7 @@ _rorch_complete() {
         models)     COMPREPLY=( $(compgen -W "--provider --refresh --cached --capabilities --details --json" -- "$cur") ) ;;
         cache)      COMPREPLY=( $(compgen -W "stats inspect prune clear" -- "$cur") ) ;;
         checkpoint) COMPREPLY=( $(compgen -W "create list restore" -- "$cur") ) ;;
-        compete)    COMPREPLY=( $(compgen -W "--apply --no-verify --json" -- "$cur") ) ;;
+        compete)    COMPREPLY=( $(compgen -W "--apply --no-verify --isolation --copy --json" -- "$cur") ) ;;
         plan)       COMPREPLY=( $(compgen -W "--agent --critique --json" -- "$cur") ) ;;
         context)    COMPREPLY=( $(compgen -W "inspect explain" -- "$cur") ) ;;
         config)     COMPREPLY=( $(compgen -W "show path get set trust" -- "$cur") ) ;;

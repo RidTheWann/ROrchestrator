@@ -31,7 +31,7 @@ var slashCommands = []struct {
 }{
 	{"/help", "Show available interactive commands and shortcuts"},
 	{"/status", "Show provider, project, cache, and active session status"},
-	{"/compete", "Dual-Agent Arena: run Claude Code vs Antigravity in parallel worktrees"},
+	{"/compete", "Dual-Agent Arena: Claude Code vs Antigravity in parallel worktrees or folder copies (/compete [--copy] <task>)"},
 	{"/apply", "Apply an Arena competitor's changes (/apply best|claude|antigravity)"},
 	{"/plan", "Draft a read-only plan (/plan [--critique] <task>)"},
 	{"/execute", "Execute the approved /plan from this session (alias: /approve)"},
@@ -68,7 +68,7 @@ var slashCommands = []struct {
 func SlashCommandCompletions(prefix string) []string {
 	candidates := []string{
 		"/help", "/exit", "/quit", "/clear", "/status",
-		"/compete ", "/arena ", "/apply best", "/apply claude", "/apply antigravity",
+		"/compete ", "/compete --copy ", "/arena ", "/apply best", "/apply claude", "/apply antigravity",
 		"/plan ", "/plan --critique ", "/execute", "/approve",
 		"/diff", "/review", "/review --cross", "/undo",
 		"/checkpoint", "/checkpoint list", "/checkpoint restore ", "/restore ",
@@ -927,9 +927,22 @@ func (r *REPL) cmdUpdate(ctx context.Context) {
 }
 
 func (r *REPL) cmdCompete(parentCtx context.Context, args []string) {
+	isolation := ""
+	for len(args) > 0 && strings.HasPrefix(args[0], "--") {
+		switch args[0] {
+		case "--copy":
+			isolation = config.ArenaCopy
+		case "--worktree":
+			isolation = config.ArenaWorktree
+		default:
+			r.out.Error(fmt.Sprintf("unknown /compete option %q (use --copy or --worktree)", args[0]))
+			return
+		}
+		args = args[1:]
+	}
 	task := strings.TrimSpace(strings.Join(args, " "))
 	if task == "" {
-		r.out.Error("usage: /compete <task description>")
+		r.out.Error("usage: /compete [--copy|--worktree] <task description>")
 		return
 	}
 	// Clean up any previous un-applied arena worktrees before starting a new arena.
@@ -962,6 +975,7 @@ func (r *REPL) cmdCompete(parentCtx context.Context, args []string) {
 		Task:           task,
 		KeepWorktrees:  true,
 		ModelOverrides: cloneStringMap(r.modelOverrides),
+		Isolation:      isolation,
 	})
 	tr.Flush()
 	if err != nil {
@@ -980,6 +994,9 @@ func (r *REPL) cmdCompete(parentCtx context.Context, args []string) {
 	r.lastArena = rep
 	r.out.Println()
 	r.out.Section(fmt.Sprintf("Dual-Agent Arena Scorecard (%s)", rep.Duration.Round(100*time.Millisecond)))
+	if rep.Isolation != "" {
+		r.out.Println(r.out.Dim("Isolation: " + orchestrator.IsolationLabel(rep.Isolation)))
+	}
 	rows := [][]string{{"PROVIDER", "STATUS", "SCORE", "CHECKS", "FILES", "DIFF", "DURATION"}}
 	for _, c := range rep.Candidates {
 		checks := "—"
@@ -1050,6 +1067,8 @@ func (r *REPL) cmdApply(ctx context.Context, args []string) {
 		return
 	}
 	if u := buildTurnUndo(context.Background(), r.engine.Git, preTurn, r.lastArena.Task, chosen.ChangedFiles); u != nil {
+		r.lastUndo = u
+	} else if u := undoFromArenaBackup(r.root, r.lastArena.Task, r.lastArena.Backup); u != nil {
 		r.lastUndo = u
 	}
 	r.engine.CleanupCompete(context.Background(), r.lastArena)

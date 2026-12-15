@@ -74,6 +74,36 @@ See [models.md](models.md).
 
 See [sessions.md](sessions.md) and [context-transfer.md](context-transfer.md).
 
+## Dual-Agent Arena — `RO compete`
+
+`RO compete [--apply best|claude|antigravity] [--no-verify] [--isolation auto|worktree|copy] [--copy] "<task>"`
+
+Both providers solve the same task in parallel, each in its own isolated
+directory, and are scored by the project's own checks.
+
+| Isolation | When | How |
+|---|---|---|
+| `worktree` | Git repository with at least one commit and a clean working tree | One git worktree and `rorch/*` branch per agent |
+| `copy` | No git needed (local games, prototypes, any folder); also works with uncommitted changes | A private copy of the project folder per agent, in the user state directory (outside the project, so git commands an agent runs cannot reach your repository) |
+| `auto` *(default, `arena.isolation`)* | | `worktree` in a git repository with a commit, otherwise `copy` |
+
+Copy mode details:
+
+- Changes are found by comparing SHA-256 content snapshots, and diffs are
+  produced without git.
+- `.git`, `.rorch`, dependency and cache folders (`node_modules`, `.venv`,
+  `__pycache__`, ...) and secret files (`.env`, keys) are not copied.
+- Symbolic links are copied as links. Links pointing outside the project are
+  skipped and reported.
+- Each copy is limited to `arena.copy_max_mb` (default 2048 MiB).
+- Applying a candidate refuses files you edited after the arena started.
+  Before applying, the project files it replaces are saved to
+  `<state dir>/arena/<arena-id>-backup`, so `/undo` works without git.
+- Sandboxes are removed after the arena (or after `/apply`). Leftovers older
+  than seven days are removed by the next arena.
+
+Interactive: `/compete [--copy|--worktree] <task>`, then `/apply best|claude|antigravity`, `/undo`.
+
 ## Providers and adapters
 
 `RO providers --adapters` lists the registered adapters and the optional adapter

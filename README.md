@@ -31,7 +31,7 @@ Launch `RO` inside any Git repository to type natural-language coding tasks inte
 
 | Capability | What it does |
 |---|---|
-| **Dual-Agent Arena (`RO compete`)** | Runs **Claude Code AND Antigravity in parallel** inside isolated Git worktrees, verifies both with your project's own build/lint/test suite, ranks them objectively, and lets you apply the winner with one command (`/apply best`). |
+| **Dual-Agent Arena (`RO compete`)** | Runs **Claude Code AND Antigravity in parallel** inside isolated Git worktrees (or, for projects without git such as local games, private copies of the project folder), verifies both with your project's own build/lint/test suite, ranks them objectively, and lets you apply the winner with one command (`/apply best`). |
 | **Plan + Cross-Provider Critique (`RO plan --critique`)** | Drafts a read-only architecture plan with one provider, has the **other provider critique it for blind spots**, and executes the approved plan with `/execute`—before a single line of code is edited. |
 | **Unified Project Rules (`RO.md` / `AGENTS.md` / `CLAUDE.md`)** | Automatically discovers project instruction files and injects them into the deterministic stable prompt prefix for **both** Claude Code and Antigravity (secret-redacted & injection-scanned). |
 | **Time-Travel Checkpoints (`/checkpoint`, `/restore`)** | Lightweight named workspace snapshots under `.rorch/checkpoints/` (plus single-turn `/undo`) so you can experiment aggressively and roll back in milliseconds without rewriting Git history. |
@@ -71,6 +71,7 @@ RO "Fix the off-by-one bug in pagination"
 RO --agent claude "Refactor the session manager"          # explicit provider override
 RO --agent antigravity "Propose a plugin architecture"    # explicit provider override
 RO compete "Add rate limiting middleware" --apply best    # Claude vs Antigravity head-to-head
+RO compete --copy "Add a double-jump to the player"       # same, on folder copies (no git needed)
 RO plan --critique "Migrate auth to JWT rotation"         # read-only plan + 2nd-provider critique
 RO "Explain the retry logic" --dry-run                    # inspect [RO PROVIDER ROUTER] + [RO ROUTER] with zero model calls
 ```
@@ -137,7 +138,7 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 |---|---|
 | `/help` | Show interactive commands and keyboard shortcuts |
 | `/status` | Show project, provider availability/auth, cache status, and active sessions |
-| `/compete <task>` *(alias `/arena`)* | Run Claude Code vs Antigravity in parallel worktrees and score both objectively |
+| `/compete [--copy\|--worktree] <task>` *(alias `/arena`)* | Run Claude Code vs Antigravity in parallel and score both objectively: in git worktrees, or in copies of the project folder when there is no git repository (`--copy` forces copies) |
 | `/apply [best\|claude\|antigravity]` | Apply an Arena competitor's changes into your working tree. `best` applies the winner only if its checks passed (name the candidate to apply it anyway); files you edited after the arena started are never overwritten |
 | `/plan [--critique] <task>` | Draft a read-only plan (with optional second-provider critique) |
 | `/execute` *(alias `/approve`)* | Execute the approved `/plan` from the current session |
@@ -468,6 +469,7 @@ internal/metrics          3-category analytics (provider-reported, locally measu
 internal/security         secret exclusion/redaction, prompt-injection fencing, command policy
 internal/config           layered TOML configuration, validation, hash-bound project trust
 internal/gitx             git snapshots, diffs, and isolated worktrees
+internal/workspace        git-free project copies, content snapshots and unified diffs (Arena copy isolation)
 internal/procexec         no-shell argv execution, timeouts, process-group kill, bounded output
 internal/fsutil, store, tokens, version
 ```
@@ -592,6 +594,10 @@ interrupted_after = "0s"         # 0 = execution.timeout + 5m (executions on oth
 timeout = "30m"
 review_timeout = "10m"
 isolation = "none"               # none | worktree
+
+[arena]                          # Dual-Agent Arena (RO compete, /compete)
+isolation = "auto"               # auto (worktree in a git repo with a commit, else a copy) | worktree | copy
+copy_max_mb = 2048               # size limit per sandbox copy in copy mode
 
 [permissions]
 policy = "edit"                  # read-only | edit | full
@@ -730,6 +736,7 @@ Notes:
 - **Antigravity accounts**: single native account by design; no multi-account, switching or keyring handling.
 - **Model capabilities**: only what the CLIs report. Claude Code has no model list command, so its models are shown only as documented examples (unverified) or as observed in local runs, and most capabilities of most models are `unknown`. `coding` is not reported by any supported CLI.
 - **Adapters**: new adapters are compiled in; account, quota and some interactive shortcuts still name the two built-in providers (see [docs/adapters.md](docs/adapters.md)).
+- **Arena copy isolation** (no git): dependency and cache folders (`node_modules`, `.venv`, ...) and secret files such as `.env` are not copied into the sandboxes, so checks that need them can fail in the arena. Symbolic links that point outside the project are not copied.
 - **Session recovery on Windows**: crashed-process detection uses `OpenProcess`/`GetExitCodeProcess`; it is cross-compiled and vetted but not covered by the automated tests, which run on Linux.
 - **Claude quota**: only rate-limit events Claude Code emits during runs; otherwise `N/A` with a link to https://claude.ai/settings/usage.
 - **Status line**: printed above the composer before each prompt (not a fixed bottom bar); PgUp/PgDn use the terminal's own scrollback.

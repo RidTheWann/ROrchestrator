@@ -50,6 +50,7 @@ type Config struct {
 	REPL         REPL                 `toml:"repl"`
 	Session      Session              `toml:"session"`
 	Execution    Execution            `toml:"execution"`
+	Arena        Arena                `toml:"arena"`
 	Permissions  Permissions          `toml:"permissions"`
 	Review       Review               `toml:"review"`
 	Quality      Quality              `toml:"quality"`
@@ -339,6 +340,21 @@ type Execution struct {
 	Isolation     string   `toml:"isolation"` // none|worktree
 }
 
+// Arena isolation modes ([arena] isolation).
+const (
+	ArenaAuto     = "auto"     // a git worktree in a git repository with a commit, otherwise a copy
+	ArenaWorktree = "worktree" // always a git worktree
+	ArenaCopy     = "copy"     // always a copy of the project directory (no git needed)
+)
+
+// Arena settings for the Dual-Agent Arena (RO compete, /compete).
+type Arena struct {
+	// Isolation chooses how each competitor is isolated: auto | worktree | copy.
+	Isolation string `toml:"isolation"`
+	// CopyMaxMB bounds the files copied into each sandbox in copy mode.
+	CopyMaxMB int `toml:"copy_max_mb"`
+}
+
 // Permissions control what agents may do.
 type Permissions struct {
 	Policy                string   `toml:"policy"`
@@ -417,6 +433,7 @@ func Default() *Config {
 		REPL:      REPL{PersistHistory: false, MaxHistory: 500, ShowChatHeader: true, ShowStatusBar: true},
 		Session:   Session{AutoReuse: false, ReuseWindow: Duration{2 * time.Hour}, MaxSessions: 200, TransferBudgetTokens: 1200},
 		Execution: Execution{Timeout: Duration{30 * time.Minute}, ReviewTimeout: Duration{10 * time.Minute}, KillGrace: Duration{10 * time.Second}, Isolation: "none"},
+		Arena:     Arena{Isolation: ArenaAuto, CopyMaxMB: 2048},
 		Permissions: Permissions{
 			Policy: PolicyEdit,
 			ClaudeDisallowedTools: []string{
@@ -504,6 +521,10 @@ func (c *Config) Validate() error {
 	oneOf("review.cross_review", c.Review.CrossReview, "off", "auto", "always")
 	oneOf("review.reviewer", c.Review.Reviewer, "auto", "claude", "antigravity")
 	oneOf("execution.isolation", c.Execution.Isolation, "none", "worktree")
+	oneOf("arena.isolation", c.Arena.Isolation, ArenaAuto, ArenaWorktree, ArenaCopy)
+	if c.Arena.CopyMaxMB < 1 || c.Arena.CopyMaxMB > 1<<20 {
+		errs = append(errs, "arena.copy_max_mb must be between 1 and 1048576")
+	}
 	if c.Context.BudgetTokens < 500 || c.Context.BudgetTokens > 400000 {
 		errs = append(errs, "context.budget_tokens must be between 500 and 400000")
 	}

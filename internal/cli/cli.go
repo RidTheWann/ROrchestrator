@@ -88,7 +88,7 @@ func commands() []command {
 		{"quota", "Show plan quota and usage bars reported by the native CLIs", (*App).cmdQuota},
 		{"models", "Show models, thinking-effort support and the model router mode", (*App).cmdModels},
 		{"run", "Run a task with automatic routing", (*App).cmdRun},
-		{"compete", "Run Claude Code vs Antigravity in parallel worktrees and score both", (*App).cmdCompete},
+		{"compete", "Run Claude Code vs Antigravity in parallel isolated worktrees or folder copies and score both", (*App).cmdCompete},
 		{"plan", "Draft a read-only implementation plan (with optional --critique)", (*App).cmdPlan},
 		{"review", "Review current project changes (read-only)", (*App).cmdReview},
 		{"checkpoint", "Create, list, or restore named workspace checkpoints", (*App).cmdCheckpoint},

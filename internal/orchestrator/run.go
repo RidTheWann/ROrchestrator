@@ -342,7 +342,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	g := e.Git
 	workDir := e.Root
 	resumeDir := ""
-	if resumed && sess.WorkDir != "" && filepath.Clean(sess.WorkDir) != filepath.Clean(e.Root) {
+	if resumed && sess.WorkDir != "" && filepath.Clean(sess.WorkDir) != filepath.Clean(e.Root) && !inArenaSandbox(sess.WorkDir) {
 		if fi, err := os.Stat(sess.WorkDir); err == nil && fi.IsDir() {
 			resumeDir = sess.WorkDir
 		}
