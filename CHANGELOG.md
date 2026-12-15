@@ -5,6 +5,13 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ## [Unreleased]
 
+## [1.3.1] — 2026-12-15
+
+A headless run that agy (or Claude Code) could not finish because an
+action was denied now fails with the reason and the way to allow it,
+instead of being reported as done. Configuration, sessions, caches and
+`--json` output from 1.3.0 keep working unchanged.
+
 ### Fixed
 
 - **A run blocked by a denied action is no longer reported as done.** When
@@ -13,8 +20,9 @@ All notable changes to ROrchestrator are listed here. Versions follow
   listing a folder), the run fails with that reason. RO keeps agy's whole
   advice (it was cut off before its example allow rule) and says how to
   allow the action: `/mode auto` (for agy only where its terminal sandbox
-  is available: on Windows, Windows 11 24H2 with the August 2026 update), `/mode bypass` (for agy, Antigravity's Turbo preset), or
-  an allow rule in the CLI's own settings.
+  is available: on Windows, Windows 11 24H2 with the August 2026 update),
+  `/mode bypass` (for agy, Antigravity's Turbo preset), or an allow rule in
+  the CLI's own settings.
 
 ## [1.3.0] — 2026-12-15
 
