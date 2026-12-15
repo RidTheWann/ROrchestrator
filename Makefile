@@ -1,4 +1,4 @@
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.8.0)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.9.0)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 PKG     := github.com/RidTheWann/ROrchestrator/internal/version
 LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT)

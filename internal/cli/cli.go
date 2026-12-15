@@ -64,6 +64,8 @@ type App struct {
 	verbose bool
 	// account is the global --account selection (RO --account ID "task").
 	account string
+	// agent is the global --agent selection (RO --agent claude|antigravity "task").
+	agent string
 }
 
 type command struct {
@@ -130,6 +132,7 @@ func (a *App) Run(args []string) int {
 	fs.BoolVar(&a.quiet, "quiet", a.quiet, "")
 	fs.BoolVar(&a.quiet, "q", a.quiet, "")
 	fs.StringVar(&a.account, "account", "", "")
+	fs.StringVar(&a.agent, "agent", "", "")
 	fs.BoolVar(&a.verbose, "verbose", false, "")
 	fs.BoolVar(&a.verbose, "v", false, "")
 	showVersion := fs.Bool("version", false, "")
@@ -252,15 +255,19 @@ func (a *App) cmdInteractive(ctx context.Context, args []string) error {
 	if a.StdinReader != nil {
 		in = a.StdinReader
 	}
+	if a.agent != "" && a.agent != "claude" && a.agent != "antigravity" {
+		return usagef("--agent must be claude or antigravity")
+	}
 	r := repl.New(ctx, repl.Options{
-		Root:      root,
-		Cfg:       cfg.Config,
-		Stdin:     in,
-		Stdout:    a.Stdout,
-		Stderr:    a.Stderr,
-		ColorMode: a.color,
-		Quiet:     a.quiet,
-		Verbose:   a.verbose,
+		Root:            root,
+		Cfg:             cfg.Config,
+		Stdin:           in,
+		Stdout:          a.Stdout,
+		Stderr:          a.Stderr,
+		ColorMode:       a.color,
+		Quiet:           a.quiet,
+		Verbose:         a.verbose,
+		InitialProvider: a.agent,
 		DoctorFunc: func(dctx context.Context) error {
 			return a.cmdDoctor(dctx, nil)
 		},
@@ -325,6 +332,7 @@ func (a *App) printUsage(w io.Writer) {
 	fmt.Fprintf(w, `
 Global flags:
   -C, --project DIR   Project directory (default: git root of the current directory)
+  --agent NAME        Force provider: claude | antigravity (overrides automatic routing)
   --account ID        Run with a specific registered account (see '%[1]s accounts')
   --json              Machine-readable JSON output where supported
   --no-color          Disable colours (also honours NO_COLOR)
@@ -335,6 +343,8 @@ Global flags:
 Examples:
   RO
   RO "fix the failing login test"
+  RO --agent claude "add pagination to the users endpoint"
+  RO --agent antigravity "explain how the cache works"
   RO doctor --json
   RO --account claude-max-2 "refactor the auth module"
   RO accounts add claude

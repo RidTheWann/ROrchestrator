@@ -1,7 +1,7 @@
-# Command reference (v0.8 additions)
+# Command reference (v0.8 / v0.9 additions)
 
 The full command list is printed by `RO help`, and each command has `--help`.
-This page covers the commands and options added in v0.8. Every command that
+This page covers the commands and options added in v0.8 and v0.9. Every command that
 prints data accepts `--json`.
 
 ## Accounts — `RO accounts`
@@ -20,7 +20,9 @@ prints data accepts `--json`.
 | `RO accounts remove <id> [--delete-profile] [--yes]` | Unregister an account (its sessions become orphaned) |
 | `RO accounts doctor` | Check profiles, permissions and CLI support |
 
-Global flag: `RO --account <id> "<task>"` (also `RO run --account <id>`).
+Global flags:
+- `RO --agent claude|antigravity "<task>"` (explicit provider override; also `RO run --agent ...`)
+- `RO --account <id> "<task>"` (also `RO run --account <id>`)
 
 See [accounts.md](accounts.md).
 
@@ -43,12 +45,13 @@ last-checked time, and added or removed models.
 
 | Option | Description |
 |---|---|
+| `--agent NAME` | Force provider (`claude` or `antigravity`); works globally (`RO --agent claude "<task>"`) or on `run`/`review`/`plan` |
 | `--model ID` | Model for this run (needs `--agent` or `--account` so the provider is known). Checked against the cached Antigravity model list when one exists |
 | `--effort LEVEL` | `low` · `medium` · `high` · `xhigh` · `max`. Lowered to the nearest supported level when needed |
 | `--routing MODE` | `manual` · `auto` · `model-auto` · `effort-auto` for this run |
 | `--account ID` | Run with a registered account |
 
-`--dry-run` shows the `[RO ROUTER]` decision without calling a provider.
+`--dry-run` (and `-v`/`--verbose`) shows both the `[RO PROVIDER ROUTER]` provider decision report (eligibility, scores, reasons, alternatives, decision sources) and the `[RO ROUTER]` model/effort decision without calling a provider on `--dry-run`.
 
 ## Statistics
 
@@ -61,6 +64,8 @@ no subscription percentage or cost is derived from them.
 
 | Command | Description |
 |---|---|
+| `/provider` | Show providers, status, auth, reported quota, model, and active provider routing strategy |
+| `/provider auto\|claude\|antigravity` | Switch between Intelligent Auto provider routing and an explicit provider (separate native session histories preserved) |
 | `/account` | Accounts used by this interactive session |
 | `/account list` · `/accounts` | Registered accounts and the Antigravity panel |
 | `/account use <id>` | Use the account for new conversations (the current conversation stays on its account) |

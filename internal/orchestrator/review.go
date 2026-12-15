@@ -28,46 +28,46 @@ func (e *Engine) Review(ctx context.Context, opts ReviewOptions) (*RunReport, er
 		return rep, errors.New("review requires a git repository")
 	}
 	statuses := e.DetectProviders(ctx, true)
-	var usable []string
-	for _, s := range statuses {
-		if s.Availability().Usable() {
-			usable = append(usable, s.Name)
-		}
+	if err := ctx.Err(); err != nil {
+		rep.Status = StatusCanceled
+		rep.FailureCategory = FailureCanceled
+		return rep, err
 	}
-	if len(usable) == 0 {
-		return rep, fmt.Errorf("%w: no installed and authenticated provider (run `rorch doctor`)", router.ErrNoProvider)
+	avail := e.routerAvailability(statuses, router.TypeReview)
+	last := ""
+	if opts.CrossMode {
+		last = e.lastImplementer()
 	}
-	reviewer := ""
-	switch {
-	case opts.Agent != "":
-		for _, u := range usable {
-			if u == opts.Agent {
-				reviewer = u
-			}
-		}
-		if reviewer == "" {
-			return rep, fmt.Errorf("%w: %s is not usable", router.ErrNoProvider, opts.Agent)
-		}
-	case opts.CrossMode:
-		last := e.lastImplementer()
-		for _, u := range usable {
-			if u != last {
-				reviewer = u
-				break
-			}
-		}
-		if reviewer == "" {
-			return rep, fmt.Errorf("cross-agent review needs a provider other than %s, but none is usable", last)
-		}
-		if last != "" {
-			e.Out.Info(fmt.Sprintf("last changes were made with %s; reviewing with %s", last, reviewer))
-		}
-	default:
-		reviewer = usable[0]
+	revDec, err := router.SelectReviewer(router.ReviewerInput{
+		Primary:                   last,
+		Explicit:                  opts.Agent,
+		RequireDifferent:          opts.CrossMode,
+		AllowSameProviderFallback: !opts.CrossMode,
+		Providers:                 avail,
+		Config:                    e.Cfg,
+	})
+	if err != nil {
+		return rep, err
 	}
-	rep.Decision = router.Decision{Classification: router.Classification{Type: router.TypeReview, Complexity: router.Medium, Risk: router.Low},
-		Role: "review", Permission: "read-only", Primary: reviewer, BudgetTokens: e.Cfg.Context.BudgetTokens}
+	reviewer := revDec.Reviewer
+	if opts.CrossMode && last != "" {
+		e.Out.Info(fmt.Sprintf("last changes were made with %s; reviewing with %s", last, reviewer))
+	}
+	rep.Decision = router.Decision{
+		Classification: router.Classification{Type: router.TypeReview, Complexity: router.Medium, Risk: router.Low, Profile: router.ProfileNormal},
+		Role:           "review",
+		Permission:     "read-only",
+		Primary:        reviewer,
+		Review:         true,
+		Reviewer:       reviewer,
+		BudgetTokens:   e.Cfg.Context.BudgetTokens,
+		Reasons:        []string{revDec.Reason},
+		ProviderReport: revDec.Report,
+	}
 	rep.LogDir = e.RunLogDir(rep.RunID)
+	if revDec.Report != nil {
+		e.Out.Stage("Provider Router", revDec.Report.OneLine())
+	}
 	e.Out.Stage("Review", "read-only review by "+reviewer)
 	text, err := e.review(ctx, rep, reviewer, "Review the current uncommitted changes in this repository for bugs, security problems, missing tests and maintainability issues.",
 		opts.Paths, opts.Base, e.Root, e.Git, e.Cfg.Context.BudgetTokens)

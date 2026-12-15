@@ -1,8 +1,15 @@
 // Package router classifies tasks and decides how to execute them: which
 // provider, which role and permission level, how much context to retrieve,
-// and whether an independent review is warranted. The default strategy uses
-// exactly one provider call per task; a second (review) call is added only
-// when risk or explicit configuration justifies it.
+// and whether an independent review is warranted.
+//
+// Architectural separation:
+//   - Package router (Provider Router) decides WHICH provider handles a task
+//     and WHICH reviewer provider runs independent review.
+//   - Package modelroute (Model Router) decides WHICH model and thinking
+//     effort are used inside the selected provider.
+//
+// All routing decisions are deterministic, explainable, and locally computed
+// with zero extra model calls.
 package router
 
 import (
@@ -35,51 +42,124 @@ const (
 	High   = "high"
 )
 
+// Task profiles (aligned with config.DefaultTaskProfiles).
+const (
+	ProfileSimple   = "simple"
+	ProfileNormal   = "normal"
+	ProfileComplex  = "complex"
+	ProfileCritical = "critical"
+	ProfileExtreme  = "extreme"
+)
+
+// Quota states reported by supported native CLIs (decoupled from package quota).
+const (
+	QuotaUnknown     = ""
+	QuotaAvailable   = "AVAILABLE"
+	QuotaLow         = "LOW"
+	QuotaExhausted   = "EXHAUSTED"
+	QuotaStale       = "STALE"
+	QuotaUnsupported = "UNSUPPORTED"
+)
+
+// Candidate eligibility status labels.
+const (
+	StatusEligible   = "ELIGIBLE"
+	StatusIneligible = "INELIGIBLE"
+)
+
 // Classification describes a task.
 type Classification struct {
-	Type       string   `json:"type"`
-	Complexity string   `json:"complexity"`
-	Risk       string   `json:"risk"`
-	Signals    []string `json:"signals"`
+	Type              string   `json:"type"`
+	Complexity        string   `json:"complexity"`
+	Risk              string   `json:"risk"`
+	Profile           string   `json:"profile,omitempty"`
+	SecuritySensitive bool     `json:"security_sensitive,omitempty"`
+	Signals           []string `json:"signals"`
 }
 
-// Availability of a provider at routing time.
+// ProviderHistory summarizes strictly local, observed execution history for
+// one provider. It is only consulted when observations meet the configured
+// minimum threshold.
+type ProviderHistory struct {
+	Observations        int    `json:"observations"`
+	Successes           int    `json:"successes"`
+	Errors              int    `json:"errors"`
+	VerifiedRuns        int    `json:"verified_runs,omitempty"`
+	VerificationPasses  int    `json:"verification_passes,omitempty"`
+	VerificationFails   int    `json:"verification_fails,omitempty"`
+	AvgDurationMS       int64  `json:"avg_duration_ms,omitempty"`
+	RecentFailureStreak int    `json:"recent_failure_streak,omitempty"`
+	LastErrorCategory   string `json:"last_error_category,omitempty"`
+}
+
+// Availability describes the detected, verified state of one provider at
+// routing time. Unknown authentication or unknown capabilities are never
+// interpreted as confirmed availability.
 type Availability struct {
-	Name      string
-	Installed bool
-	Auth      provider.AuthState
-	Enabled   bool
+	Name         string                      `json:"name"`
+	Installed    bool                        `json:"installed"`
+	Auth         provider.AuthState          `json:"auth"`
+	Enabled      bool                        `json:"enabled"`
+	AuthDetail   string                      `json:"auth_detail,omitempty"`
+	Capabilities *provider.CapabilityProfile `json:"capabilities,omitempty"`
+	QuotaLevel   string                      `json:"quota_level,omitempty"`
+	QuotaDetail  string                      `json:"quota_detail,omitempty"`
+	BlockingErr  string                      `json:"blocking_err,omitempty"`
+	History      *ProviderHistory            `json:"history,omitempty"`
 }
 
-// Usable reports whether the provider can be invoked.
+// Usable reports whether the provider has confirmed availability for basic
+// headless execution: enabled, installed, verified as authenticated, no
+// blocking condition, and confirmed headless capability.
 func (a Availability) Usable() bool {
-	return a.Enabled && a.Installed && !a.Auth.Blocking()
+	if !a.Enabled || !a.Installed || a.Auth != provider.AuthOK || a.BlockingErr != "" {
+		return false
+	}
+	if a.Capabilities == nil || !a.Capabilities.Detected || !a.Capabilities.Headless {
+		return false
+	}
+	return true
 }
 
-// Input to routing.
+// TaskRequirements specifies explicit execution capabilities needed for a run.
+type TaskRequirements struct {
+	// Permission overrides the role-derived permission level when non-empty.
+	Permission        string
+	RequireResume     bool
+	RequireModelFlag  bool
+	RequireEffortFlag bool
+	ExtraCapabilities []string
+}
+
+// Input to provider routing.
 type Input struct {
 	Task string
-	// Mode overrides config routing (from --agent / --mode flags).
+	// Mode overrides config routing (from --mode flags).
 	Mode string
 	// Agent is an explicit provider choice (--agent).
 	Agent string
+	// SessionProvider pins routing to the provider that owns an existing
+	// session being resumed (--session). Never silently switched.
+	SessionProvider string
 	// CandidateFiles is the number of relevant files found by retrieval.
 	CandidateFiles int
 	Providers      []Availability
 	Config         *config.Config
+	Requirements   TaskRequirements
 }
 
-// Decision is the routing outcome.
+// Decision is the provider-routing outcome.
 type Decision struct {
 	Classification
-	Role         string   `json:"role"`
-	Permission   string   `json:"permission"`
-	Primary      string   `json:"primary"`
-	Review       bool     `json:"review"`
-	Reviewer     string   `json:"reviewer,omitempty"`
-	BudgetTokens int      `json:"budget_tokens"`
-	MaxFiles     int      `json:"max_files"`
-	Reasons      []string `json:"reasons"`
+	Role           string                  `json:"role"`
+	Permission     string                  `json:"permission"`
+	Primary        string                  `json:"primary"`
+	Review         bool                    `json:"review"`
+	Reviewer       string                  `json:"reviewer,omitempty"`
+	BudgetTokens   int                     `json:"budget_tokens"`
+	MaxFiles       int                     `json:"max_files"`
+	Reasons        []string                `json:"reasons"`
+	ProviderReport *ProviderDecisionReport `json:"provider_report,omitempty"`
 }
 
 var (
@@ -88,6 +168,8 @@ var (
 	// that look like verbs ("Where is Add implemented?").
 	strongQuestion = regexp.MustCompile(`(?i)^\s*(what|why|where|which|who|when|explain|describe|summari[sz]e|how (does|do|is|are|can|did|would)|is there|are there|does|do)\b`)
 	actionWords    = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|fix|change|modify|update|remove|delete|rename|refactor|migrate|replace|introduce|support|convert|upgrade|optimi[sz]e)\b`)
+	deepDebugRe    = regexp.MustCompile(`(?i)\b(race condition|deadlock|memory leak|heisenbug|intermittent|flaky|data corruption|segfault|stack overflow|concurren(t|cy)|production incident|root[- ]cause)\b`)
+	extremeScopeRe = regexp.MustCompile(`(?i)\b(exhaustive(ly)?|in[- ]depth|deep[- ]dive|comprehensive (analysis|audit|review)|formal(ly)? (proof|verif)|prove that|extremely (complex|difficult)|root[- ]cause analysis across)\b`)
 )
 
 var typeKeywords = []struct {
@@ -109,7 +191,7 @@ var securityWords = []string{"security", "vulnerab", "auth", "login", "password"
 
 var bigWords = []string{"entire", "whole codebase", "all files", "across the", "every ", "rewrite", "redesign", "migrate", "overhaul", "end-to-end", "multi-module"}
 
-// Classify analyses the task text and retrieval size.
+// Classify analyses the task text and retrieval size locally (zero LLM calls).
 func Classify(task string, candidateFiles int) Classification {
 	l := strings.ToLower(task)
 	c := Classification{Type: TypeFeature}
@@ -163,6 +245,7 @@ func Classify(task string, candidateFiles int) Classification {
 	// Risk.
 	if w := firstContained(l, securityWords); w != "" && c.Type != TypeQuestion && c.Type != TypeDocs {
 		c.Risk = High
+		c.SecuritySensitive = true
 		c.Signals = append(c.Signals, fmt.Sprintf("security-sensitive keyword %q", w))
 	} else {
 		switch c.Type {
@@ -180,7 +263,31 @@ func Classify(task string, candidateFiles int) Classification {
 			}
 		}
 	}
+	c.Profile = deriveProfile(task, c)
 	return c
+}
+
+func deriveProfile(task string, c Classification) string {
+	switch {
+	case extremeScopeRe.MatchString(task):
+		return ProfileExtreme
+	case c.Type == TypeArchitecture:
+		return ProfileCritical
+	case c.Risk == High && c.Complexity == High:
+		return ProfileCritical
+	case c.Complexity == High:
+		return ProfileComplex
+	case c.Type == TypeBugfix && deepDebugRe.MatchString(task):
+		return ProfileComplex
+	case c.Type == TypeRefactor && c.Complexity != Low:
+		return ProfileComplex
+	case c.SecuritySensitive:
+		return ProfileComplex
+	case (c.Type == TypeQuestion || c.Type == TypeDocs) && c.Complexity == Low:
+		return ProfileSimple
+	default:
+		return ProfileNormal
+	}
 }
 
 func firstContained(s string, words []string) string {
@@ -212,10 +319,10 @@ func isWordChar(b byte) bool {
 	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
 }
 
-// ErrNoProvider is returned when no usable provider exists.
+// ErrNoProvider is returned when no eligible provider exists.
 var ErrNoProvider = errors.New("no usable provider")
 
-// Route classifies the task and builds the execution decision.
+// Route classifies the task and runs the Intelligent Provider Decision Engine.
 func Route(in Input) (Decision, error) {
 	cfg := in.Config
 	if cfg == nil {
@@ -241,6 +348,9 @@ func Route(in Input) (Decision, error) {
 			d.Reasons = append(d.Reasons, "permissions.policy=read-only: the agent cannot modify files")
 		}
 	}
+	if in.Requirements.Permission != "" && d.Role == contextpack.RoleImplement {
+		d.Permission = in.Requirements.Permission
+	}
 
 	// Context budget scales with complexity: simple tasks get less context.
 	full := cfg.Context.BudgetTokens
@@ -253,48 +363,18 @@ func Route(in Input) (Decision, error) {
 		d.BudgetTokens, d.MaxFiles = full, cfg.Context.MaxFiles
 	}
 	d.Reasons = append(d.Reasons, fmt.Sprintf("%s complexity → context budget ≈%d tokens (estimate), up to %d files", d.Complexity, d.BudgetTokens, d.MaxFiles))
-
-	usable := map[string]bool{}
-	var order []string
-	for _, p := range in.Providers {
-		if p.Usable() {
-			usable[p.Name] = true
-		}
-	}
-	for _, name := range []string{"claude", "antigravity"} {
-		if usable[name] {
-			order = append(order, name)
-		}
+	if d.SecuritySensitive {
+		d.Reasons = append(d.Reasons, "security-sensitive task: strict provider eligibility and verification checks apply")
 	}
 
-	pick := func(name, why string) error {
-		if !usable[name] {
-			return fmt.Errorf("%w: %s is not installed, enabled and authenticated (run `rorch doctor`)", ErrNoProvider, name)
-		}
-		d.Primary = name
-		d.Reasons = append(d.Reasons, why)
-		return nil
+	// Intelligent Provider Decision Engine.
+	report, err := selectProvider(in, d.Classification, d.Permission, mode, cfg)
+	d.ProviderReport = report
+	if err != nil {
+		return d, err
 	}
-	switch {
-	case in.Agent != "":
-		if err := pick(in.Agent, "provider chosen explicitly with --agent"); err != nil {
-			return d, err
-		}
-	case mode == config.ModeClaude || mode == config.ModeAntigravity:
-		if err := pick(mode, "routing mode "+mode); err != nil {
-			return d, err
-		}
-	case mode == config.ModeManual:
-		return d, fmt.Errorf("routing mode is manual: choose a provider with --agent claude|antigravity")
-	default:
-		if dp := cfg.General.DefaultProvider; dp != "auto" && usable[dp] {
-			_ = pick(dp, "general.default_provider="+dp)
-		} else if len(order) > 0 {
-			_ = pick(order[0], "auto: first usable provider ("+strings.Join(order, ", ")+")")
-		} else {
-			return d, fmt.Errorf("%w: install and sign in to Claude Code (`claude`) or Antigravity (`agy`); run `rorch doctor`", ErrNoProvider)
-		}
-	}
+	d.Primary = report.SelectedProvider
+	d.Reasons = append(d.Reasons, report.SelectionReasons...)
 
 	// Independent review decision.
 	switch {
@@ -308,28 +388,31 @@ func Route(in Input) (Decision, error) {
 		d.Reasons = append(d.Reasons, "high-risk change → independent read-only review")
 	}
 	if d.Review {
-		d.Reviewer = chooseReviewer(cfg.Review.Reviewer, d.Primary, order)
-		if d.Reviewer == d.Primary {
-			d.Reasons = append(d.Reasons, "reviewer uses the same provider in a fresh, read-only session (no other provider usable)")
-		}
-	}
-	return d, nil
-}
-
-func chooseReviewer(pref, primary string, order []string) string {
-	if pref != "auto" {
-		for _, o := range order {
-			if o == pref {
-				return pref
+		revDec, revErr := SelectReviewer(ReviewerInput{
+			Primary:                   d.Primary,
+			Providers:                 in.Providers,
+			Config:                    cfg,
+			AllowSameProviderFallback: true,
+		})
+		if revErr != nil {
+			// No provider supports read-only review: disable review honestly with reason.
+			d.Review = false
+			note := "independent review skipped: " + revErr.Error()
+			d.Reasons = append(d.Reasons, note)
+			if d.ProviderReport != nil {
+				d.ProviderReport.ReviewNote = note
+			}
+		} else {
+			d.Reviewer = revDec.Reviewer
+			if revDec.Reason != "" {
+				d.Reasons = append(d.Reasons, revDec.Reason)
+				if d.ProviderReport != nil {
+					d.ProviderReport.ReviewNote = revDec.Reason
+				}
 			}
 		}
 	}
-	for _, o := range order {
-		if o != primary {
-			return o
-		}
-	}
-	return primary
+	return d, nil
 }
 
 func maxInt(a, b int) int {

@@ -361,8 +361,11 @@ func (t *TaskReporter) Stage(name, detail string) {
 		t.stage = strings.ToUpper(name[:1]) + strings.ToLower(name[1:])
 	}
 	tag := "[" + strings.ToUpper(name) + "]"
-	if strings.EqualFold(name, "router") {
+	switch {
+	case strings.EqualFold(name, "router"):
 		tag = "[RO ROUTER]"
+	case strings.EqualFold(name, "provider router"):
+		tag = "[RO PROVIDER ROUTER]"
 	}
 	t.out.Println(t.out.Cyan(tag) + " " + detail)
 }
@@ -450,7 +453,11 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 	r.out.Println(strings.Join(parts, " · "))
 
 	if rep.FailoverFrom != "" {
-		r.out.Println("  " + r.out.Yellow(fmt.Sprintf("Failover: %s → %s", rep.FailoverFrom, rep.Decision.Primary)))
+		msg := fmt.Sprintf("Failover: %s → %s", rep.FailoverFrom, rep.Decision.Primary)
+		if rep.FailoverReason != "" {
+			msg += " (" + rep.FailoverReason + ")"
+		}
+		r.out.Println("  " + r.out.Yellow(msg))
 	}
 	if len(rep.ChangedFiles) > 0 {
 		files := rep.ChangedFiles

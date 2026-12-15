@@ -58,15 +58,10 @@ func (e *Engine) Plan(ctx context.Context, opts PlanOptions) (*PlanReport, error
 
 	e.Out.Stage("Providers", "detecting native CLIs")
 	statuses := e.DetectProviders(ctx, true)
-	var avail []router.Availability
-	var usable []string
-	for _, s := range statuses {
-		av := s.Availability()
-		avail = append(avail, av)
-		if av.Usable() {
-			usable = append(usable, s.Name)
-		}
+	if err := ctx.Err(); err != nil {
+		return rep, err
 	}
+	avail := e.routerAvailability(statuses, router.TypeArchitecture)
 
 	e.Out.Stage("Context", "retrieving relevant context")
 	q := e.query(opts.Task, e.Cfg.Context.BudgetTokens, e.Cfg.Context.MaxFiles, nil)
@@ -79,12 +74,16 @@ func (e *Engine) Plan(ctx context.Context, opts PlanOptions) (*PlanReport, error
 		CandidateFiles: sel.CandidateFiles,
 		Providers:      avail,
 		Config:         e.Cfg,
+		Requirements:   router.TaskRequirements{Permission: provider.PermReadOnly},
 	})
 	if err != nil {
 		return rep, err
 	}
 	planner := decision.Primary
 	rep.Planner = planner
+	if decision.ProviderReport != nil {
+		e.Out.Stage("Provider Router", decision.ProviderReport.OneLine())
+	}
 
 	conventions, dynMemory := e.memorySectionsFor(opts.Task)
 	summary := e.projectSummary(idx)
@@ -113,6 +112,7 @@ func (e *Engine) Plan(ctx context.Context, opts PlanOptions) (*PlanReport, error
 	inv := e.invoke(ctx, runRep, invokeArgs{
 		provider:   planner,
 		role:       contextpack.RoleAnswer,
+		taskType:   router.TypeArchitecture,
 		permission: provider.PermReadOnly,
 		model:      opts.ModelOverrides[planner],
 		pack:       planPack,
@@ -131,18 +131,19 @@ func (e *Engine) Plan(ctx context.Context, opts PlanOptions) (*PlanReport, error
 
 	// Optional second-provider critique of the plan.
 	if opts.Critique {
-		critic := ""
-		for _, u := range usable {
-			if u != planner {
-				critic = u
-				break
-			}
-		}
-		if critic == "" {
-			w := fmt.Sprintf("cross-provider plan critique skipped: no second signed-in provider besides %s", planner)
+		critDec, critErr := router.SelectReviewer(router.ReviewerInput{
+			Primary:                   planner,
+			RequireDifferent:          true,
+			AllowSameProviderFallback: false,
+			Providers:                 avail,
+			Config:                    e.Cfg,
+		})
+		if critErr != nil {
+			w := fmt.Sprintf("cross-provider plan critique skipped: %s", critErr)
 			rep.Warnings = append(rep.Warnings, w)
 			e.Out.Warn(w)
 		} else {
+			critic := critDec.Reviewer
 			rep.Critic = critic
 			critTask := fmt.Sprintf(
 				"Critique the proposed implementation plan below for task %q WITHOUT modifying any files. "+

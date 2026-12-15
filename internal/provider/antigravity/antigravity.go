@@ -114,6 +114,25 @@ func ParseCapabilities(help string) provider.Capabilities {
 	return c
 }
 
+// AssessCapabilities maps Antigravity CLI's detected flags into a
+// provider-neutral CapabilityProfile.
+func (a *Adapter) AssessCapabilities(caps provider.Capabilities) provider.CapabilityProfile {
+	detected := len(caps.Flags) > 0 || caps.StreamJSON
+	headless := caps.StreamJSON && (caps.StreamJSONInput || caps.Has("-p") || caps.Has("--print") || caps.Has("--prompt"))
+	return provider.CapabilityProfile{
+		Detected:       detected,
+		Headless:       headless,
+		StreamJSON:     caps.StreamJSON,
+		ReadOnly:       headless && caps.HasMode("plan"),
+		Edit:           headless,
+		FullAccess:     headless && caps.Has("--dangerously-skip-permissions"),
+		Resume:         caps.Resume,
+		ModelSelection: caps.Has("--model"),
+		Effort:         caps.Has("--effort"),
+		ModelDiscovery: caps.ModelsCommand,
+	}
+}
+
 // AuthStatus implements provider.Provider using `agy login --status`.
 func (a *Adapter) AuthStatus(ctx context.Context) (provider.AuthStatus, error) {
 	p, err := a.path()

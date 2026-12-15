@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
 	"github.com/RidTheWann/ROrchestrator/internal/index"
+	"github.com/RidTheWann/ROrchestrator/internal/metrics"
 	"github.com/RidTheWann/ROrchestrator/internal/modelroute"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/antigravity"
@@ -114,13 +116,17 @@ func DefaultProviders(cfg *config.Config) map[string]provider.Provider {
 
 // ProviderStatus is the detected state of one provider.
 type ProviderStatus struct {
-	Name         string                `json:"name"`
-	DisplayName  string                `json:"display_name"`
-	Enabled      bool                  `json:"enabled"`
-	Installed    bool                  `json:"installed"`
-	Installation provider.Installation `json:"installation"`
-	Auth         provider.AuthStatus   `json:"auth"`
-	Error        string                `json:"error,omitempty"`
+	Name         string                     `json:"name"`
+	DisplayName  string                     `json:"display_name"`
+	Enabled      bool                       `json:"enabled"`
+	Installed    bool                       `json:"installed"`
+	Installation provider.Installation      `json:"installation"`
+	CapProfile   provider.CapabilityProfile `json:"capability_profile"`
+	Auth         provider.AuthStatus        `json:"auth"`
+	QuotaLevel   string                     `json:"quota_level,omitempty"`
+	QuotaDetail  string                     `json:"quota_detail,omitempty"`
+	Error        string                     `json:"error,omitempty"`
+	BlockingErr  string                     `json:"blocking_err,omitempty"`
 	// Account is the account whose authentication was checked ("" = the
 	// provider's native login without a registered account).
 	Account      string `json:"account,omitempty"`
@@ -128,9 +134,148 @@ type ProviderStatus struct {
 	PlanLabel    string `json:"plan_label,omitempty"`
 }
 
-// Status returns the router availability view.
+// Availability returns the provider router's availability view for this status.
 func (s ProviderStatus) Availability() router.Availability {
-	return router.Availability{Name: s.Name, Installed: s.Installed, Auth: s.Auth.State, Enabled: s.Enabled}
+	av := router.Availability{
+		Name:        s.Name,
+		Installed:   s.Installed,
+		Auth:        s.Auth.State,
+		AuthDetail:  s.Auth.Detail,
+		Enabled:     s.Enabled,
+		QuotaLevel:  s.QuotaLevel,
+		QuotaDetail: s.QuotaDetail,
+		BlockingErr: s.BlockingErr,
+	}
+	if s.Installed {
+		cp := s.CapProfile
+		av.Capabilities = &cp
+	}
+	return av
+}
+
+// assessCapabilities delegates to the adapter when it implements
+// provider.CapabilityAssessor, keeping CLI-specific logic inside adapters.
+func assessCapabilities(p provider.Provider, caps provider.Capabilities) provider.CapabilityProfile {
+	if a, ok := p.(provider.CapabilityAssessor); ok {
+		return a.AssessCapabilities(caps)
+	}
+	return provider.BasicCapabilityProfile(caps)
+}
+
+// providerQuotaState computes provider-level quota state strictly from cached,
+// CLI-reported snapshots without making extra network calls or estimating from
+// token counts. For multi-pool providers (Antigravity), the provider is
+// EXHAUSTED only when every fresh reported pool is exhausted; partial pool
+// exhaustion is reported as LOW so model-level quota routing can still pick an
+// available pool. Unknown or stale snapshots remain UNKNOWN / STALE.
+func (e *Engine) providerQuotaState(providerName string, acc *account.Account) (string, string) {
+	if e.Quota == nil || !e.Cfg.ProviderConfig(providerName).QuotaAwareRouting {
+		return router.QuotaUnknown, ""
+	}
+	view := e.Quota.Cached(quota.Target{Provider: providerName, Account: acc})
+	if len(view.Snapshots) == 0 {
+		return router.QuotaUnknown, ""
+	}
+
+	var freshModelPools, exhaustedModelPools, lowModelPools int
+	var freshGlobal, exhaustedGlobal, lowGlobal int
+	var staleCount int
+	var exhaustedGroups []string
+
+	for _, s := range view.Snapshots {
+		lvl := s.Level()
+		if lvl == quota.LevelStale {
+			staleCount++
+			continue
+		}
+		if lvl == quota.LevelUnknown {
+			continue
+		}
+		if s.LimitType == quota.LimitModel {
+			freshModelPools++
+			switch lvl {
+			case quota.LevelExhausted:
+				exhaustedModelPools++
+				exhaustedGroups = append(exhaustedGroups, s.ResourceGroup)
+			case quota.LevelLow:
+				lowModelPools++
+			}
+		} else {
+			// Window-based limits (e.g. Claude five_hour / seven_day).
+			isModelWindow := strings.HasPrefix(s.ResourceGroup, "seven_day_") && s.ResourceGroup != "seven_day_overage_included"
+			if isModelWindow {
+				freshModelPools++
+				if lvl == quota.LevelExhausted {
+					exhaustedModelPools++
+					exhaustedGroups = append(exhaustedGroups, s.ResourceGroup)
+				} else if lvl == quota.LevelLow {
+					lowModelPools++
+				}
+			} else {
+				freshGlobal++
+				if lvl == quota.LevelExhausted {
+					exhaustedGlobal++
+					exhaustedGroups = append(exhaustedGroups, s.ResourceGroup)
+				} else if lvl == quota.LevelLow {
+					lowGlobal++
+				}
+			}
+		}
+	}
+
+	if exhaustedGlobal > 0 {
+		return router.QuotaExhausted, fmt.Sprintf("window exhausted: %s", strings.Join(exhaustedGroups, ", "))
+	}
+	if freshModelPools > 0 && exhaustedModelPools == freshModelPools {
+		return router.QuotaExhausted, fmt.Sprintf("all reported pools exhausted: %s", strings.Join(exhaustedGroups, ", "))
+	}
+	if exhaustedModelPools > 0 {
+		return router.QuotaLow, fmt.Sprintf("some pools exhausted (%s); other pools available", strings.Join(exhaustedGroups, ", "))
+	}
+	if lowGlobal > 0 || lowModelPools > 0 {
+		return router.QuotaLow, "reported remaining quota is low"
+	}
+	if freshGlobal > 0 || freshModelPools > 0 {
+		return router.QuotaAvailable, ""
+	}
+	if staleCount > 0 {
+		return router.QuotaStale, ""
+	}
+	return router.QuotaUnknown, ""
+}
+
+// routerAvailability builds the full router.Availability slice from detected
+// provider statuses, attaching local historical metrics when enabled.
+func (e *Engine) routerAvailability(statuses []ProviderStatus, taskType string) []router.Availability {
+	var perfMap map[string]metrics.ProviderPerf
+	if e.Cfg != nil && e.Cfg.Analytics.Enabled && e.Cfg.Router.ProviderSelection.History.Enabled && e.Root != "" {
+		recs, _ := metrics.Load(e.Root)
+		outcomes, _ := metrics.LoadOutcomes(e.Root)
+		var since time.Time
+		if w := e.Cfg.Router.ProviderSelection.History.Window.Duration; w > 0 {
+			since = time.Now().UTC().Add(-w)
+		}
+		perfMap = metrics.AggregateProviderPerformance(recs, outcomes, since, time.Now().UTC(), taskType)
+	}
+	avail := make([]router.Availability, 0, len(statuses))
+	for _, s := range statuses {
+		av := s.Availability()
+		if perf, ok := perfMap[s.Name]; ok && perf.Observations > 0 {
+			av.History = &router.ProviderHistory{
+				Observations:        perf.Observations,
+				Successes:           perf.Successes,
+				Errors:              perf.Errors,
+				VerifiedRuns:        perf.VerifiedRuns,
+				VerificationPasses:  perf.VerificationPasses,
+				VerificationFails:   perf.VerificationFails,
+				AvgDurationMS:       perf.AvgDurationMS,
+				RecentFailureStreak: perf.RecentFailureStreak,
+				LastErrorCategory:   perf.LastErrorCategory,
+			}
+		}
+		avail = append(avail, av)
+	}
+	return avail
 }
 
 // DetectProviders detects installation and auth state of all providers
@@ -169,12 +314,14 @@ func (e *Engine) DetectProvidersFor(ctx context.Context, checkAuth bool, opts Ru
 				return
 			}
 			st.Installed, st.Installation = true, inst
+			st.CapProfile = assessCapabilities(p, inst.Capabilities)
 			acc, _, aerr := e.SelectAccount(opts, n)
 			if acc != nil {
 				st.Account, st.AccountLabel, st.PlanLabel = acc.ID, acc.Label(), acc.PlanLabel
 			}
 			if aerr != nil {
 				st.Error = aerr.Error()
+				st.BlockingErr = aerr.Error()
 				st.Auth = provider.AuthStatus{State: provider.AuthUnavailable, Detail: aerr.Error()}
 				out[i] = st
 				return
@@ -182,6 +329,7 @@ func (e *Engine) DetectProvidersFor(ctx context.Context, checkAuth bool, opts Ru
 			if checkAuth && st.Enabled {
 				st.Auth = e.checkAccountAuth(dctx, p, acc)
 			}
+			st.QuotaLevel, st.QuotaDetail = e.providerQuotaState(n, acc)
 			out[i] = st
 		}(i, n)
 	}

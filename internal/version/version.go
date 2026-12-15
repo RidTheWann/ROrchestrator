@@ -13,7 +13,7 @@ import (
 
 // These variables are set via -ldflags at build time.
 var (
-	Version = "0.8.0"
+	Version = "0.9.0"
 	Commit  = ""
 	Date    = ""
 )

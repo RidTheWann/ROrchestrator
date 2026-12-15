@@ -148,6 +148,92 @@ func (c Capabilities) HasMode(m string) bool {
 	return false
 }
 
+// CapabilityProfile is a provider-neutral summary of what an installed CLI can
+// actually execute. Adapters populate it from their detected CLI flags so
+// generic routing logic stays independent of individual CLI implementations.
+type CapabilityProfile struct {
+	// Detected is true only when CLI capability detection actually ran and
+	// observed the CLI's supported features. A zero profile (Detected == false)
+	// represents an unknown capability state and must never be treated as
+	// confirmed availability.
+	Detected       bool `json:"detected"`
+	Headless       bool `json:"headless"`
+	StreamJSON     bool `json:"stream_json"`
+	ReadOnly       bool `json:"read_only"`
+	Edit           bool `json:"edit"`
+	FullAccess     bool `json:"full_access"`
+	Resume         bool `json:"resume"`
+	ModelSelection bool `json:"model_selection"`
+	Effort         bool `json:"effort"`
+	ModelDiscovery bool `json:"model_discovery"`
+}
+
+// SupportsPermission reports whether the profile supports executing with the
+// given permission level (PermReadOnly, PermEdit, PermFull).
+func (p CapabilityProfile) SupportsPermission(perm string) bool {
+	switch perm {
+	case PermReadOnly:
+		return p.ReadOnly
+	case PermFull:
+		return p.FullAccess
+	case PermEdit, "":
+		return p.Edit
+	default:
+		return false
+	}
+}
+
+// HasCapability reports whether a named capability is confirmed supported.
+func (p CapabilityProfile) HasCapability(name string) bool {
+	switch name {
+	case "headless":
+		return p.Headless
+	case "stream_json":
+		return p.StreamJSON
+	case "read_only":
+		return p.ReadOnly
+	case "edit":
+		return p.Edit
+	case "full_access":
+		return p.FullAccess
+	case "resume":
+		return p.Resume
+	case "model_selection":
+		return p.ModelSelection
+	case "effort":
+		return p.Effort
+	case "model_discovery":
+		return p.ModelDiscovery
+	default:
+		return false
+	}
+}
+
+// CapabilityAssessor is optionally implemented by provider adapters to map
+// their CLI-specific detected flags into a provider-neutral CapabilityProfile.
+type CapabilityAssessor interface {
+	AssessCapabilities(caps Capabilities) CapabilityProfile
+}
+
+// BasicCapabilityProfile derives a conservative CapabilityProfile when an
+// adapter does not implement CapabilityAssessor directly.
+func BasicCapabilityProfile(caps Capabilities) CapabilityProfile {
+	detected := len(caps.Flags) > 0 || caps.StreamJSON
+	headless := caps.StreamJSON
+	return CapabilityProfile{
+		Detected:       detected,
+		Headless:       headless,
+		StreamJSON:     caps.StreamJSON,
+		ReadOnly:       headless && (caps.HasMode("plan") || caps.HasMode("dontAsk")),
+		Edit:           headless,
+		FullAccess:     headless && (caps.HasMode("bypassPermissions") || caps.Has("--dangerously-skip-permissions")),
+		Resume:         caps.Resume,
+		ModelSelection: caps.Has("--model"),
+		Effort:         caps.Has("--effort"),
+		ModelDiscovery: caps.ModelsCommand,
+	}
+}
+
 // TaskRequest is a single provider invocation.
 type TaskRequest struct {
 	Prompt    string
