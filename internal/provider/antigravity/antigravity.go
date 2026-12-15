@@ -511,7 +511,8 @@ func permissionNotices(stderr string) []string {
 	for _, l := range strings.Split(stderr, "\n") {
 		ll := strings.ToLower(l)
 		if strings.Contains(ll, "permission") && (strings.Contains(ll, "denied") || strings.Contains(ll, "not granted") || strings.Contains(ll, "requires approval")) {
-			out = append(out, provider.Truncate(strings.TrimSpace(l), 200))
+			// Long enough to keep agy's own advice (an example allow rule).
+			out = append(out, provider.Truncate(strings.TrimSpace(l), 600))
 		}
 	}
 	return out

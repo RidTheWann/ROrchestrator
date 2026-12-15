@@ -512,9 +512,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	rep.ProviderSession = sess.ProviderSessionID
 	if inv.Result != nil {
 		rep.Result = inv.Result.Text
-		for _, d := range inv.Result.PermissionDenials {
-			rep.warn(e, "provider denied an action that needed approval: "+d)
-		}
+		e.reportDenials(rep, &inv, decision.Primary, decision.Permission)
 	}
 	if inv.Status != "ok" {
 		if ctx.Err() == nil {
@@ -601,9 +599,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 						rep.ProviderSession = sess.ProviderSessionID
 						if inv.Result != nil {
 							rep.Result = inv.Result.Text
-							for _, d := range inv.Result.PermissionDenials {
-								rep.warn(e, "provider denied an action that needed approval: "+d)
-							}
+							e.reportDenials(rep, &inv, backup, decision.Permission)
 						}
 					}
 				}
@@ -928,6 +924,69 @@ func (e *Engine) isolate(ctx context.Context, runID string) (string, string, *gi
 		return "", "", nil, err
 	}
 	return dir, branch, g, nil
+}
+
+// reportDenials warns about each action the provider denied because a
+// headless run cannot ask for approval, and says how to allow it. A call
+// that produced nothing because of a denial is a failure, not a success:
+// the task was not done.
+func (e *Engine) reportDenials(rep *RunReport, inv *Invocation, providerName, permission string) {
+	denials := inv.Result.PermissionDenials
+	if len(denials) == 0 {
+		return
+	}
+	for _, d := range denials {
+		rep.warn(e, "provider denied an action that needed approval: "+d)
+	}
+	if hint := approvalHint(providerName, permission); hint != "" {
+		rep.warn(e, hint)
+	}
+	if inv.Status == "ok" && strings.TrimSpace(inv.Result.Text) == "" {
+		inv.Status = "error"
+		inv.err = fmt.Errorf("%w: %s stopped without a result because an action it needed was denied (see the warnings above)", provider.ErrExecution, providerName)
+		inv.Error = inv.err.Error()
+		inv.FailureCategory = FailureTaskExecution
+		if n := len(rep.Invocations); n > 0 && rep.Invocations[n-1].Provider == inv.Provider {
+			rep.Invocations[n-1] = *inv
+		}
+	}
+}
+
+// approvalHint says how to let providerName run what a headless run in
+// this permission mode cannot approve ("" when nothing would help).
+func approvalHint(providerName, permission string) string {
+	if provider.IsBypass(permission) || permission == provider.PermReadOnly {
+		return ""
+	}
+	auto := ""
+	switch providerName {
+	case "antigravity":
+		if permission != provider.PermAuto {
+			auto = "`/mode auto` (Shift+Tab) lets agy approve safe commands itself where agy's terminal sandbox is available " +
+				"(personal accounts; on Windows agy 1.4.4+ and Windows 11 24H2 with the August 2026 update; without it agy falls back to asking); "
+		}
+		return "agy cannot ask for approval in a headless run, so it denies commands in `" + modeName(permission) + "` mode: " + auto +
+			"`/mode bypass` runs agy like Antigravity's Turbo preset (--dangerously-skip-permissions: every command without asking, only your agy deny rules apply); " +
+			"or allow specific commands for good under permissions.allow in ~/.gemini/antigravity-cli/settings.json " +
+			"(on Windows a rule must match the whole command line: command(regex:Get-ChildItem( .*)?))"
+	case "claude":
+		if permission != provider.PermAuto {
+			auto = "`/mode auto` (Shift+Tab) lets Claude Code approve safe actions itself; "
+		}
+		return "Claude Code cannot ask for approval in a headless run: " + auto +
+			"`/mode bypass` allows everything except [permissions] claude_disallowed_tools; or pre-approve the tool with [permissions] claude_allowed_tools"
+	}
+	if permission != provider.PermAuto {
+		auto = "`/mode auto` lets the CLI approve safe actions itself; "
+	}
+	return providerName + " cannot ask for approval in a headless run: " + auto + "`/mode bypass` skips its permission checks"
+}
+
+func modeName(permission string) string {
+	if permission == provider.PermEdit || permission == "" {
+		return "manual"
+	}
+	return permission
 }
 
 // primaryRoute is the model decision of the implementing call, reused by

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/providertest"
 )
 
@@ -132,5 +133,44 @@ func TestCollaborationCallsAreModelRouted(t *testing.T) {
 	}
 	if implModel == "" || fixModel != implModel || fixEffort != implEffort {
 		t.Fatalf("fix left the implementation's model/effort: impl %q/%q fix %q/%q", implModel, implEffort, fixModel, fixEffort)
+	}
+}
+
+// agy in manual mode cannot run a command it needs: the run fails (it did
+// nothing), keeps agy's whole advice and says how to allow the command.
+func TestDeniedActionWithoutResultFails(t *testing.T) {
+	e := setup(t, "denied")
+	rep, err := e.engine(t).Run(context.Background(), RunOptions{Task: "list the files in this folder and add a README", Agent: "antigravity"})
+	if err == nil || rep.Status != StatusProviderError || rep.FailureCategory != FailureTaskExecution {
+		t.Fatalf("status %s (%s), err %v", rep.Status, rep.FailureCategory, err)
+	}
+	if !strings.Contains(err.Error(), "an action it needed was denied") {
+		t.Fatalf("err %v", err)
+	}
+	all := strings.Join(rep.Warnings, "\n")
+	for _, want := range []string{"e.g. command(Get-ChildItem)", "/mode auto", "permissions.allow in ~/.gemini/antigravity-cli/settings.json", "command(regex:"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("warnings miss %q:\n%s", want, all)
+		}
+	}
+	if n := len(rep.Invocations); n == 0 || rep.Invocations[n-1].Status != "error" {
+		t.Fatalf("invocation not marked failed: %+v", rep.Invocations)
+	}
+}
+
+func TestApprovalHint(t *testing.T) {
+	if h := approvalHint("antigravity", provider.PermEdit); !strings.Contains(h, "`manual` mode") || !strings.Contains(h, "/mode auto") || !strings.Contains(h, "Turbo") {
+		t.Fatalf("manual: %q", h)
+	}
+	if h := approvalHint("antigravity", provider.PermAuto); strings.Contains(h, "/mode auto") || !strings.Contains(h, "--dangerously-skip-permissions") {
+		t.Fatalf("agy auto: %q", h)
+	}
+	if h := approvalHint("claude", provider.PermAuto); strings.Contains(h, "/mode auto") || !strings.Contains(h, "/mode bypass") {
+		t.Fatalf("auto: %q", h)
+	}
+	for _, p := range []string{provider.PermFull, provider.PermUltra, provider.PermReadOnly} {
+		if h := approvalHint("antigravity", p); h != "" {
+			t.Fatalf("%s: %q", p, h)
+		}
 	}
 }

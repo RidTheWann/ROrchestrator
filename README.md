@@ -83,7 +83,7 @@ RO "Explain the retry logic" --dry-run                    # inspect [RO PROVIDER
 Running `RO` (or `rorch interactive`) inside a repository opens the interactive terminal assistant:
 
 ```text
-╭─ RO 1.3.0 ─────────────────────────────────────────────────╮
+╭─ RO 1.3.1 ─────────────────────────────────────────────────╮
 │ ~/Projects/example                                         │
 │ ● claude  work (Max)   ◆ agy  Connected                    │
 │ cache on (42 entries) · routing AUTO                       │
@@ -541,6 +541,8 @@ New in v0.9.5: `[arena]` (`isolation`, `copy_max_mb`) and `[session] retention_d
 | `bypass` (`full`) | `--permission-mode bypassPermissions`; `claude_disallowed_tools` still apply *(requires confirmation or `--yes`)* | `--dangerously-skip-permissions` *(requires confirmation or `--yes`)* |
 | `ultra` | `--permission-mode bypassPermissions` with **no** disallowed tools: `rm -rf`, `sudo`, `git push`, `curl`, ... are allowed *(requires confirmation or `--yes`)* | `--dangerously-skip-permissions` *(requires confirmation or `--yes`)* |
 
+For agy, `bypass` and `ultra` are the same: `--dangerously-skip-permissions` is the CLI form of Antigravity's **Turbo** preset (every command runs without asking; only your own agy deny rules apply). agy's `auto` mode needs its terminal sandbox and a personal account (on Windows: agy 1.4.4+ and Windows 11 24H2 with the August 2026 update); where that is missing, agy warns and runs in its `default` mode, which denies commands in a headless run. To allow specific commands in any mode, add rules under `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`, for example `"command(git)"`; on Windows a rule must match the whole command line, so use a regex such as `"command(regex:Get-ChildItem( .*)?)"`. Deny rules always win.
+
 In interactive mode, `/mode bypass` or `/mode ultra` is the confirmation; Shift+Tab then cycles through it too. Questions and reviews always run read-only, whatever the mode. Use `bypass` and `ultra` only in a project you can restore (git, `/undo`, `/checkpoint`).
 
 <details>
@@ -712,6 +714,7 @@ All data stays local with `0600` file permissions. `RO init` creates `.rorch/.gi
 |---|---|
 | `RO: command not found` | **Windows**: open a new PowerShell / Windows Terminal window so `%LOCALAPPDATA%\Programs\ROrchestrator\bin` loads in `PATH`. **Linux/macOS**: ensure `$HOME/.local/bin` is in `PATH` and note uppercase `RO` on case-sensitive filesystems. |
 | Provider shows `Not installed` or `Not signed in` | Install and sign in with the native CLI (`claude` or `agy login`), then verify with `RO doctor` (or `/doctor` inside `RO`). |
+| `provider denied an action that needed approval` (for example agy: `a tool required the "command" permission that headless mode cannot prompt for`) | A headless run cannot ask you for approval, and the default `manual` mode lets the agent edit files but not run commands. Switch with `/mode auto` (Shift+Tab) or `--permission auto` so the CLI approves safe actions itself (for agy only where its terminal sandbox is available), use `/mode bypass` (for agy: the Turbo preset), or allow the command for good: agy reads `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`, Claude Code `[permissions] claude_allowed_tools`. A run that produced nothing because of a denial is reported as failed. |
 | Terminal styling looks off on an older terminal | Set `NO_COLOR=1` to disable ANSI colors, or `TERM=dumb` to use plain-text mode. |
 | Want to verify what will be sent before spending tokens | Run `RO "<task>" --dry-run --show-prompt` or `RO context explain "<task>"`. |
 | `provider CLI crashed` / `the Bun runtime inside the CLI crashed` | The provider's own program crashed (not ROrchestrator). Run it directly (`claude --version`, then `claude -p "hi"`) to reproduce, and update or reinstall it. In `auto` mode the task fails over to the other provider when the workspace is unchanged. Under `proot` on Android (Termux), prefer running the CLI natively in Termux. |
