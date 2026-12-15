@@ -344,15 +344,27 @@ func selectProvider(in Input, c Classification, perm, mode string, cfg *config.C
 			Explicit:        false,
 		}, cfg)
 		if ev.Eligible {
-			usedHist, histNote := scoreCandidate(&ev, a, c, cfg, strategy, priority, minObs)
-			if usedHist {
-				historyUsed = true
-			} else if histNote != "" {
-				insufficientHist = append(insufficientHist, name+": "+histNote)
-			}
 			eligibleIdx = append(eligibleIdx, len(evals))
 		}
 		evals = append(evals, ev)
+	}
+	// A history bonus only compares providers that all have enough local
+	// runs: otherwise the provider used first would keep every task just
+	// because the other one was never observed. Penalties always apply.
+	compareHist := true
+	for _, i := range eligibleIdx {
+		if h := availByName[evals[i].Provider].History; h == nil || h.Observations < minObs {
+			compareHist = false
+		}
+	}
+	for _, i := range eligibleIdx {
+		name := evals[i].Provider
+		usedHist, histNote := scoreCandidate(&evals[i], availByName[name], c, cfg, strategy, priority, minObs, compareHist)
+		if usedHist {
+			historyUsed = true
+		} else if histNote != "" {
+			insufficientHist = append(insufficientHist, name+": "+histNote)
+		}
 	}
 	report.Candidates = evals
 
@@ -381,7 +393,7 @@ func selectProvider(in Input, c Classification, perm, mode string, cfg *config.C
 	}
 
 	if strategy == config.ProviderStrategyIntelligent && ps.Balance {
-		balanceLoad(evals, eligibleIdx, availByName)
+		balanceLoad(evals, eligibleIdx, availByName, c, ps.TaskPreferences)
 	}
 
 	// Rank eligible candidates deterministically:
@@ -541,7 +553,9 @@ func evaluateCandidate(a Availability, opts evalOptions, cfg *config.Config) Can
 // scoreCandidate computes a transparent, deterministic preference score for an
 // eligible candidate. Returns whether historical data was applied and an
 // optional note when history was insufficient.
-func scoreCandidate(ev *CandidateEval, a Availability, c Classification, cfg *config.Config, strategy string, priority []string, minObs int) (bool, string) {
+// With compareHist false (another eligible provider lacks enough local
+// runs) only historical penalties are applied, never bonuses.
+func scoreCandidate(ev *CandidateEval, a Availability, c Classification, cfg *config.Config, strategy string, priority []string, minObs int, compareHist bool) (bool, string) {
 	ev.ScoreApplied = true
 	add := func(source string, delta int, reason string) {
 		ev.Score += delta
@@ -680,8 +694,21 @@ func scoreCandidate(ev *CandidateEval, a Availability, c Classification, cfg *co
 		histDelta = -15
 		histFactors = append(histFactors, ScoreFactor{Source: "history", Delta: diff, Reason: "historical penalty capped at -15"})
 	}
+	if !compareHist && histDelta > 0 {
+		// Keep only the penalties: the other provider has no comparable record.
+		var kept []ScoreFactor
+		for _, f := range histFactors {
+			if f.Delta < 0 {
+				kept = append(kept, f)
+			}
+		}
+		histFactors = kept
+	}
 	for _, f := range histFactors {
 		add(f.Source, f.Delta, f.Reason)
+	}
+	if !compareHist && len(histFactors) == 0 {
+		return false, fmt.Sprintf("bonus withheld until every provider has %d+ runs", minObs)
 	}
 	return true, ""
 }
@@ -701,14 +728,20 @@ var balancedDefaults = map[string]string{
 	TypeArchitecture: "claude",
 }
 
-// balancedPreference returns the balanced-routing key and provider for c,
-// or "" when the user configured a preference for it or none applies.
-func balancedPreference(c Classification, prefs map[string]string) (string, string) {
+// balanceKeys are the classification keys balanced routing looks up, most
+// specific first.
+func balanceKeys(c Classification) []string {
 	keys := []string{c.Profile, c.Type}
 	if c.SecuritySensitive {
 		keys = append([]string{"security"}, keys...)
 	}
-	for _, k := range keys {
+	return keys
+}
+
+// balancedPreference returns the balanced-routing key and provider for c,
+// or "" when the user configured a preference for it or none applies.
+func balancedPreference(c Classification, prefs map[string]string) (string, string) {
+	for _, k := range balanceKeys(c) {
 		if _, set := prefs[k]; set {
 			return "", ""
 		}
@@ -719,25 +752,58 @@ func balancedPreference(c Classification, prefs map[string]string) (string, stri
 	return "", ""
 }
 
+// neutralTask reports whether neither the user nor balanced routing
+// prefers a provider for c (for example an ordinary feature or bugfix).
+func neutralTask(c Classification, prefs map[string]string) bool {
+	for _, k := range balanceKeys(c) {
+		if _, set := prefs[k]; set {
+			return false
+		}
+		if _, ok := balancedDefaults[k]; ok {
+			return false
+		}
+	}
+	return true
+}
+
 // Load balancing: when one eligible provider handled more than
 // loadShareLimit of the recent runs (at least loadMinRuns of them), every
-// other eligible provider gets loadBonus.
+// other eligible provider gets loadBonus. A neutral task (no preference
+// for any provider) also goes to the provider with the fewest recent runs:
+// it gets neutralBonus, enough to outweigh the priority order but not a
+// history penalty or low quota.
 const (
 	loadMinRuns    = 6
 	loadShareLimit = 0.6
 	loadBonus      = 6
+	neutralBonus   = 8
 )
 
-func balanceLoad(evals []CandidateEval, eligible []int, avail map[string]Availability) {
+func balanceLoad(evals []CandidateEval, eligible []int, avail map[string]Availability, c Classification, prefs map[string]string) {
 	if len(eligible) < 2 {
 		return
 	}
 	total, top, leader := 0, 0, ""
+	least := -1
 	for _, i := range eligible {
 		n := avail[evals[i].Provider].RecentRuns
 		total += n
 		if n > top {
 			top, leader = n, evals[i].Provider
+		}
+		if least < 0 || n < least {
+			least = n
+		}
+	}
+	if top > least && neutralTask(c, prefs) {
+		for _, i := range eligible {
+			ev := &evals[i]
+			if avail[ev.Provider].RecentRuns != least {
+				continue
+			}
+			ev.Score += neutralBonus
+			ev.ScoreBreakdown = append(ev.ScoreBreakdown, ScoreFactor{Source: "balance", Delta: neutralBonus,
+				Reason: fmt.Sprintf("balanced routing: %s tasks have no preferred provider; %s has the fewest recent runs (%d vs %d)", c.Type, ev.Provider, least, top)})
 		}
 	}
 	if total < loadMinRuns || float64(top) <= loadShareLimit*float64(total) {

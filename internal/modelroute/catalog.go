@@ -195,13 +195,46 @@ func TierOf(id, name string, pins map[string]string) string {
 		}
 		return false
 	}
-	if has("flash", "lite", "mini", "nano", "haiku", "fast", "small", "instant") {
+	// The model family decides first; a variant suffix (thinking, high,
+	// low) only moves a model within what its family allows: a flash model
+	// stays fast however hard it thinks, a sonnet model stays balanced, and
+	// the low-effort variant of a top model is balanced.
+	switch {
+	case has("flash", "lite", "mini", "nano", "haiku", "fast", "small", "instant"):
 		return config.TierFast
-	}
-	if has("opus", "ultra", "thinking", "reasoning", "reason", "deep", "pro", "high", "max") {
+	case has("opus", "ultra", "pro"):
+		if has("low", "minimal") {
+			return config.TierBalanced
+		}
+		return config.TierReasoning
+	case has("sonnet"):
+		return config.TierBalanced
+	case has("thinking", "reasoning", "reason", "deep", "high", "xhigh", "max"):
 		return config.TierReasoning
 	}
 	return config.TierBalanced
+}
+
+// variantEffort returns the effort level a model identifier names as its
+// variant ("gemini-3-pro-high" → high, "...-thinking" → high), or "" when
+// it names none.
+func variantEffort(id string) string {
+	level := ""
+	for _, t := range strings.FieldsFunc(strings.ToLower(id), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		switch t {
+		case "minimal":
+			level = "low"
+		case "low", "medium", "high", "xhigh", "max":
+			level = t
+		case "thinking":
+			if level == "" {
+				level = "high"
+			}
+		}
+	}
+	return level
 }
 
 // ErrNoModels is returned when discovery found no usable model list.

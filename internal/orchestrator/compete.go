@@ -224,6 +224,16 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 		}
 	}
 
+	// Every competitor gets the model and effort the task calls for in its
+	// provider, decided here (sequentially, with visible output) rather
+	// than in the parallel runs.
+	arenaRouting := supportRouting{opts: RunOptions{Task: opts.Task, ModelOverrides: opts.ModelOverrides}, statuses: statuses,
+		class: router.Classify(opts.Task, sel.CandidateFiles), files: sel.CandidateFiles}
+	routes := map[string]routedCall{}
+	for _, prov := range targets {
+		routes[prov] = e.routeSupport(ctx, arenaRouting, prov)
+	}
+
 	var slots []arenaSlot
 	if iso == config.ArenaCopy {
 		e.Out.Stage("Arena", "copying the project into a private sandbox per agent (no git needed)")
@@ -269,7 +279,7 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 		wg.Add(1)
 		go func(i int, s arenaSlot) {
 			defer wg.Done()
-			results[i] = e.runCompetitor(ctx, rep.ArenaID, s, opts, sel, summary, conventions, dynMemory, verifyNames, &outMu)
+			results[i] = e.runCompetitor(ctx, rep.ArenaID, s, opts, routes[s.provider], sel, summary, conventions, dynMemory, verifyNames, &outMu)
 		}(i, s)
 	}
 	wg.Wait()
@@ -326,6 +336,7 @@ func (e *Engine) runCompetitor(
 	arenaID string,
 	slot arenaSlot,
 	opts CompeteOptions,
+	routed routedCall,
 	sel retrieval.Selection,
 	summary string,
 	conventions, dynMemory []contextpack.MemoryItem,
@@ -377,7 +388,7 @@ func (e *Engine) runCompetitor(
 		Compress:       e.Cfg.Optimization.Compression,
 	})
 	sess := session.New(prov, e.Root, e.fingerprint(), branch, workDir)
-	inv := sub.invoke(ctx, subRep, invokeArgs{
+	inv := sub.invoke(ctx, subRep, routed.apply(invokeArgs{
 		provider:   prov,
 		role:       contextpack.RoleImplement,
 		permission: e.Cfg.Permissions.Policy,
@@ -388,7 +399,7 @@ func (e *Engine) runCompetitor(
 		workDir:    workDir,
 		timeout:    e.Cfg.Execution.Timeout.Duration,
 		step:       1,
-	})
+	}))
 	cand.Reported = subRep.Reported
 	if inv.Result != nil {
 		cand.Summary = strings.TrimSpace(inv.Result.Text)

@@ -101,3 +101,36 @@ func TestCollaborationApprovedNeedsNoFix(t *testing.T) {
 		}
 	}
 }
+
+// Supporting calls choose their model like the main call: the partner's
+// plan and review are routed in antigravity, and the fix continues the
+// implementation's conversation with its model and effort.
+func TestCollaborationCallsAreModelRouted(t *testing.T) {
+	e := setup(t, "edit")
+	e.cfg.Router.Collaboration = "always"
+	e.cfg.Quality.Enabled = false
+	t.Setenv("FAKE_AGY_RESPONSE", "Plan or review text.\nVERDICT: CHANGES\n")
+	rep, err := e.engine(t).Run(context.Background(), RunOptions{Task: "Add a helper to the calc package"})
+	if err != nil || rep.Route == nil {
+		t.Fatalf("%v (warnings %v)", err, rep.Warnings)
+	}
+	var planModel, reviewModel, implModel, implEffort, fixModel, fixEffort string
+	for _, r := range taskCalls(t, e.rec) {
+		switch {
+		case strings.Contains(r.Stdin, "Write a short implementation plan"):
+			planModel = flagValue(r.Args, "--model")
+		case strings.Contains(r.Stdin, "Independently review the changes"):
+			reviewModel = flagValue(r.Args, "--model")
+		case strings.Contains(r.Stdin, "Review by antigravity"):
+			fixModel, fixEffort = flagValue(r.Args, "--model"), flagValue(r.Args, "--effort")
+		case strings.Contains(r.Stdin, "Implementation plan drafted by antigravity"):
+			implModel, implEffort = flagValue(r.Args, "--model"), flagValue(r.Args, "--effort")
+		}
+	}
+	if planModel == "" || reviewModel == "" {
+		t.Fatalf("partner calls not routed: plan %q review %q", planModel, reviewModel)
+	}
+	if implModel == "" || fixModel != implModel || fixEffort != implEffort {
+		t.Fatalf("fix left the implementation's model/effort: impl %q/%q fix %q/%q", implModel, implEffort, fixModel, fixEffort)
+	}
+}

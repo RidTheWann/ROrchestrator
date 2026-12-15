@@ -109,7 +109,9 @@ func (e *Engine) Plan(ctx context.Context, opts PlanOptions) (*PlanReport, error
 	runRep := &RunReport{RunID: rep.RunID, Task: opts.Task, WorkDir: e.Root, LogDir: e.RunLogDir(rep.RunID)}
 	sess := session.New(planner, e.Root, e.fingerprint(), e.Branch, e.Root)
 	e.Out.Stage("Plan", fmt.Sprintf("drafting read-only plan with %s", planner))
-	inv := e.invoke(ctx, runRep, invokeArgs{
+	planRouting := supportRouting{opts: RunOptions{Task: opts.Task, ModelOverrides: opts.ModelOverrides}, statuses: statuses,
+		class: decision.Classification, files: sel.CandidateFiles}
+	inv := e.invoke(ctx, runRep, e.routeSupport(ctx, planRouting, planner).apply(invokeArgs{
 		provider:   planner,
 		role:       contextpack.RoleAnswer,
 		taskType:   router.TypeArchitecture,
@@ -121,7 +123,7 @@ func (e *Engine) Plan(ctx context.Context, opts PlanOptions) (*PlanReport, error
 		workDir:    e.Root,
 		timeout:    e.Cfg.Execution.ReviewTimeout.Duration,
 		step:       1,
-	})
+	}))
 	if inv.Status != "ok" {
 		return rep, fmt.Errorf("%s plan failed: %w", planner, inv.Err())
 	}
@@ -164,7 +166,9 @@ func (e *Engine) Plan(ctx context.Context, opts PlanOptions) (*PlanReport, error
 			})
 			criticSess := session.New(critic, e.Root, e.fingerprint(), e.Branch, e.Root)
 			e.Out.Stage("Critique", fmt.Sprintf("reviewing plan with %s (read-only)", critic))
-			cinv := e.invoke(ctx, runRep, invokeArgs{
+			critRouting := planRouting
+			critRouting.class = reviewClass(decision.Classification)
+			cinv := e.invoke(ctx, runRep, e.routeSupport(ctx, critRouting, critic).apply(invokeArgs{
 				provider:   critic,
 				role:       contextpack.RoleReview,
 				permission: provider.PermReadOnly,
@@ -175,7 +179,7 @@ func (e *Engine) Plan(ctx context.Context, opts PlanOptions) (*PlanReport, error
 				workDir:    e.Root,
 				timeout:    e.Cfg.Execution.ReviewTimeout.Duration,
 				step:       2,
-			})
+			}))
 			if cinv.Status == "ok" && cinv.Result != nil {
 				rep.Critique = strings.TrimSpace(cinv.Result.Text)
 			} else if cinv.Status != "ok" {

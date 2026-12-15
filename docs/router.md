@@ -85,6 +85,7 @@ In `intelligent` strategy, each eligible provider's score is a transparent sum o
 | Configured `general.default_provider` | `+20` | Preserves backward-compatible precedence when set to `claude` or `antigravity`. |
 | Balanced routing default (`provider_selection.balance`) | `+25` | Built-in split used only for keys you did not set in `task_preferences`: `question`, `docs` and `test` go to `antigravity`; `security`, `architecture`, `complex`, `critical` and `extreme` go to `claude`. |
 | Load balance | `+6` | When one provider handled more than 60% of the last 20 local runs (at least 6 runs), the others get `+6` so work spreads out. |
+| Neutral-task balance | `+8` | A task with no preference from you or from balanced routing (an ordinary feature, bugfix, small refactor or review) goes to the provider with the fewest of the last 20 local runs. Enough to beat the priority order, not a history penalty or low quota. |
 | Configured `priority` order | `+10`, `+8`, ... | Deterministic fallback and tie-breaker (`["claude", "antigravity"]` by default). |
 | Reported `LOW` quota | `-15` | Applied only when `providers.<name>.quota_aware_routing = true`. `AVAILABLE`, `UNKNOWN`, `STALE`, and `UNSUPPORTED` are strictly neutral (`0`). |
 | Local historical reliability | `-15` to `+10` | Applied **only** when `history.enabled = true` **and** local non-canceled observations `>= history.min_observations` (default `5`). |
@@ -100,6 +101,7 @@ When `analytics.enabled = true` and `router.provider_selection.history.enabled =
 - User-canceled runs are excluded.
 - No external telemetry, no fabricated benchmarks, no prompt/data upload.
 - When a provider has fewer than `history.min_observations` (default `5`) local runs, historical signals are **not applied**, and the `[RO PROVIDER ROUTER]` report explicitly states that local observations are insufficient.
+- History **bonuses** compare providers, so they apply only when every eligible provider has enough local runs. Otherwise the provider used first would keep winning just because the other was never observed. Penalties (low success rate, failure streaks) always apply.
 - When sufficient observations exist, cumulative adjustments are clamped to `[-15, +10]` to prevent noisy flapping:
   - High execution success rate (`>= 90%`): `+5`; reduced (`< 75%`): `-5`; low (`< 50%`): `-10`.
   - High verification pass rate (`>= 85%`, requiring `>= min_observations` verified runs): `+5`; low (`< 60%`): `-5`.
@@ -190,24 +192,25 @@ Tasks are classified with local rules: task type, complexity, risk, scope and ke
 | System architecture | critical | reasoning | xhigh |
 | Extremely complex / in-depth analysis | extreme | reasoning | max |
 
-Rules understand English and Indonesian (`jelaskan`, `apa itu`, `kenapa` ask; `buatkan`, `tambahkan`, `bikin` build; `perbaiki` fixes; `rapikan` refactors). Small talk — a greeting or thanks such as `halo`, `hi`, `terima kasih` — is a simple question: read-only, the fastest model, low effort.
+Rules understand English and Indonesian (`jelaskan`, `apa itu`, `kenapa` ask; `buatkan`, `tambahkan`, `bikin` build; `perbaiki` fixes; `rapikan` refactors; `tinjau` reviews; `rancang`, `arsitektur` design). Indonesian scope, risk and depth words count too: `seluruh`, `tulis ulang`, `rombak` widen the scope; `keamanan`, `kata sandi`, `autentikasi`, `pembayaran`, `migrasi` mark a high-risk area; `kebocoran memori`, `akar masalah` mean deep debugging; `mendalam`, `analisis menyeluruh` ask for an extreme-depth analysis. Small talk — a greeting or thanks such as `halo`, `hi`, `terima kasih` — is a simple question: read-only, the fastest model, low effort.
 
 A high-risk area (auth, credentials, payments, migrations, ...) raises the profile one step. When classification confidence is low, the request is treated as **ambiguous**: the default model and `router.thinking_effort.default` are used.
 
 ### Model selection
 
 - **Capability registry**: the Model Router reads model facts from the model capability registry (`internal/modelcap`, see [models.md](models.md)). The registry stores what the CLIs report, with tri-state capabilities (`supported` / `unsupported` / `unknown`). It never routes; the routing rules below decide.
-- **Antigravity**: candidates are only the models `agy models` lists for the signed-in account. The list is cached per identity in `<state dir>/models.json` (`router.model_selection.discovery_ttl`, default `6h`). Added and removed models are reported. No model is ever invented. Within the chosen tier, a model that reports the recommended effort level is preferred.
-- **Claude Code**: has no command that lists models, so the router uses the aliases its `--model` help documents: `haiku` for the fast tier and `sonnet` for the balanced tier. The reasoning tier keeps Claude Code's default model, the best one your plan offers. Pin a tier yourself to change it (`[router.models.claude] reasoning = "opus"`), or set it to `""` to keep the default model for that tier. Choosing a model in `providers.claude.model` or for the account turns the aliases off.
+- **Antigravity**: candidates are only the models `agy models` lists for the signed-in account. The list is cached per identity in `<state dir>/models.json` (`router.model_selection.discovery_ttl`, default `6h`). Added and removed models are reported. No model is ever invented. Within the chosen tier, a model that reports the recommended effort level is preferred; next, a model whose identifier names the closest effort variant (`-high` or `-thinking` for a critical task, `-low` for a light one). Tiers come from your pins, else a heuristic on the identifier where the family decides first: `flash`/`lite`/`haiku` are fast whatever their variant, `sonnet` is balanced (also `-thinking`), `pro`/`opus`/`ultra` are reasoning except their `-low` variant (balanced).
+- **Claude Code**: has no command that lists models, so the router uses the aliases its `--model` help documents: `haiku` for the fast tier, `sonnet` for the balanced tier and `opus` for the reasoning tier (complex, critical and extreme tasks). Pin a tier yourself to change it (`[router.models.claude] reasoning = "claude-opus-4-5"`), or set it to `""` to keep Claude Code's default model for that tier (for a plan without Opus). Choosing a model in `providers.claude.model` or for the account turns the aliases off.
 - **Quota-aware** (`providers.<name>.quota_aware_routing`, default on): a model whose quota group was *reported* as exhausted by `agy usage --json` is skipped.
-- **Conversations keep their model.** A resumed conversation continues with the model it used unless you explicitly override it.
+- **Conversations keep their model, or move up.** A resumed conversation continues with the model it used unless you explicitly override it, or automatic model selection finds that the new task needs a higher tier than that model has: a conversation that started with `halo` on the fast model moves to the balanced or reasoning model for the hard task that follows, with a note. A conversation never moves down a tier.
+- **Every call is routed.** Not only the main call: the collaboration partner's plan, reviews (`RO run` cross-review, `RO review`), `RO plan` and its critique, and each Arena competitor get the model and effort their task calls for. Fixes after verification or a review continue the implementation's conversation with its model and effort.
 - **Evidence.** `[RO ROUTER]` prints `Evidence :` lines naming the facts used: which command listed the model and when, whether the tier was pinned or is a heuristic routing hint, and where support for the chosen effort is documented (the model's reported levels or the CLI's `--effort` help).
 
 ### Effort
 
 - Levels are `low`, `medium`, `high`, `xhigh`, `max`. ROrchestrator sends `--effort` only when the installed CLI documents the flag.
 - An unsupported level is lowered to the nearest supported one (or raised to the lowest supported level when nothing lower exists), and the router notes it.
-- Antigravity effort levels can differ per model, so automatic effort is sent only when `agy models` reports the chosen model's levels.
+- Antigravity effort levels can differ per model, so automatic effort is sent only when `agy models` reports the chosen model's levels. When it prints a plain list (no levels), the effort is carried by the model variant instead: see the variant ordering above.
 
 ### Model router modes and overrides
 

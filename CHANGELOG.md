@@ -5,6 +5,40 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ## [Unreleased]
 
+### Changed
+
+- **Neutral tasks are shared.** An ordinary feature, bugfix, small refactor
+  or review (no preference from you or balanced routing) goes to the
+  provider with the fewest recent runs (`+8`), instead of always starting
+  at `claude`.
+- **History bonuses need comparable records.** A provider's good local
+  record only earns a bonus once every eligible provider has
+  `min_observations` runs, so the provider used first no longer keeps all
+  work because the other was never observed. Penalties still apply.
+- **Claude's reasoning tier uses `opus`.** Complex, critical and extreme
+  tasks run with `--model opus` instead of the plan's default model;
+  `[router.models.claude] reasoning = ""` keeps the default.
+- **A conversation moves up a model tier for a heavier task** (never down),
+  with a note: small talk on the fast model no longer pins the session to
+  it until `/new`.
+- **Model tiers from identifiers** look at the family first: `sonnet`
+  variants are balanced (also `-thinking`), `pro`/`opus` `-low` variants
+  are balanced, `flash` variants stay fast. Within a tier the variant
+  closest to the recommended effort (`-high`, `-low`) is preferred.
+
+### Fixed
+
+- **Supporting calls are model-routed.** The collaboration partner's plan,
+  reviews, `RO plan` and its critique, and Arena competitors used the
+  configured model with no effort; fixes after verification or review
+  could switch the conversation's model. They now get a routed model and
+  effort, and fixes keep the implementation's.
+- **Indonesian prompts** are classified fully: review (`tinjau`),
+  architecture (`rancang`, `arsitektur`), security (`keamanan`,
+  `kata sandi`, `autentikasi`, `pembayaran`), scope (`seluruh`,
+  `tulis ulang`), deep debugging (`kebocoran memori`, `akar masalah`) and
+  extreme depth (`mendalam`, `analisis menyeluruh`).
+
 ## [1.2.0] — 2026-12-15
 
 The input box stays on screen while a task runs, Claude Code and agy share

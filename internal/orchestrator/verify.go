@@ -118,7 +118,7 @@ func (e *Engine) verifyAndFix(ctx context.Context, rep *RunReport, idx *index.In
 		})
 		inv := e.invoke(ctx, rep, invokeArgs{provider: d.Primary, role: contextpack.RoleFix, permission: d.Permission,
 			pack: pack, sel: sel, sess: sess, resumed: sess.ProviderSessionID != "", workDir: workDir,
-			timeout: e.Cfg.Execution.Timeout.Duration, step: attempt + 1, filtered: ver.FilteredTokensSaved()})
+			timeout: e.Cfg.Execution.Timeout.Duration, step: attempt + 1, filtered: ver.FilteredTokensSaved(), route: primaryRoute(rep, d.Primary)})
 		if inv.Status != "ok" {
 			rep.warn(e, "fix attempt failed: "+inv.Error)
 			break
@@ -205,7 +205,7 @@ func (e *Engine) reportChecks(r quality.Report) {
 }
 
 // reviewRun performs the independent read-only review after a run.
-func (e *Engine) reviewRun(ctx context.Context, rep *RunReport, d router.Decision, workDir string, g *gitx.Git) {
+func (e *Engine) reviewRun(ctx context.Context, rep *RunReport, d router.Decision, workDir string, g *gitx.Git, sr supportRouting) {
 	if g == nil {
 		rep.warn(e, "review skipped: not a git repository")
 		return
@@ -215,7 +215,7 @@ func (e *Engine) reviewRun(ctx context.Context, rep *RunReport, d router.Decisio
 	if d.Collaborate {
 		task += "\n" + verdictInstruction
 	}
-	text, err := e.review(ctx, rep, d.Reviewer, task, rep.ChangedFiles, "", workDir, g, d.BudgetTokens)
+	text, err := e.review(ctx, rep, d.Reviewer, task, rep.ChangedFiles, "", workDir, g, d.BudgetTokens, sr)
 	rep.ReviewProvider = d.Reviewer
 	if err != nil {
 		rep.warn(e, "review failed: "+err.Error())
@@ -226,7 +226,7 @@ func (e *Engine) reviewRun(ctx context.Context, rep *RunReport, d router.Decisio
 
 // review builds a diff-based review prompt and runs it read-only in a fresh
 // provider session. It warns if the reviewer modified files anyway.
-func (e *Engine) review(ctx context.Context, rep *RunReport, reviewer, task string, paths []string, base, workDir string, g *gitx.Git, budget int) (string, error) {
+func (e *Engine) review(ctx context.Context, rep *RunReport, reviewer, task string, paths []string, base, workDir string, g *gitx.Git, budget int, sr supportRouting) (string, error) {
 	diff, err := g.Diff(ctx, base, paths)
 	if err != nil {
 		return "", err
@@ -253,8 +253,8 @@ func (e *Engine) review(ctx context.Context, rep *RunReport, reviewer, task stri
 	snap, _ := g.TakeSnapshot(ctx)
 	fp := e.fingerprint()
 	sess := newSession(reviewer, e.Root, fp, e.Branch, workDir)
-	inv := e.invoke(ctx, rep, invokeArgs{provider: reviewer, role: contextpack.RoleReview, permission: provider.PermReadOnly,
-		pack: pack, sel: sel, sess: sess, workDir: workDir, timeout: e.Cfg.Execution.ReviewTimeout.Duration, step: len(rep.Invocations) + 1})
+	inv := e.invoke(ctx, rep, e.routeSupport(ctx, sr, reviewer).apply(invokeArgs{provider: reviewer, role: contextpack.RoleReview, permission: provider.PermReadOnly,
+		pack: pack, sel: sel, sess: sess, workDir: workDir, timeout: e.Cfg.Execution.ReviewTimeout.Duration, step: len(rep.Invocations) + 1}))
 	if snap != nil {
 		if ch, err := g.ChangedSince(ctx, snap); err == nil && len(ch) > 0 {
 			rep.warn(e, "the reviewer modified files despite read-only mode: "+strings.Join(ch, ", "))

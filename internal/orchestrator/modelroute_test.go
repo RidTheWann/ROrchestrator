@@ -237,15 +237,50 @@ func TestRouterModelChangeKeepsSession(t *testing.T) {
 	if len(s.Turns) < 2 || s.Turns[0].Model != "sonnet" || s.Turns[len(s.Turns)-1].Model != "opus" {
 		t.Fatalf("turn models not stored: %+v", s.Turns)
 	}
-	// Without an override the resumed conversation keeps its model.
-	s, _ = session.Open(e.root).Get(rep1.Session)
+	// Without an override a heavier task moves the conversation up a tier,
+	// visibly...
 	rep3, err := eng.Run(context.Background(), RunOptions{Task: "design the system architecture for calc", Agent: "claude", SessionID: rep1.Session})
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls = taskCalls(t, e.rec)
-	if m := flagValue(calls[len(calls)-1].Args, "--model"); m != s.Model || rep3.Route.ModelSource != "session" {
-		t.Fatalf("resumed conversation switched model silently: %q (session model %q, route %+v)", m, s.Model, rep3.Route)
+	last = calls[len(calls)-1].Args
+	if flagValue(last, "--resume") == "" || flagValue(last, "--model") != "opus" || rep3.Route.ModelSource != "auto" ||
+		!strings.Contains(strings.Join(rep3.Route.Notes, "\n"), "moves up from sonnet") {
+		t.Fatalf("heavier task did not move the conversation up: %v (route %+v)", last, rep3.Route)
+	}
+	// ...and a lighter one never moves it down.
+	rep4, err := eng.Run(context.Background(), RunOptions{Task: "What does Add in calc.go return?", Agent: "claude", SessionID: rep1.Session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls = taskCalls(t, e.rec)
+	if m := flagValue(calls[len(calls)-1].Args, "--model"); m != "opus" || rep4.Route.ModelSource != "session" {
+		t.Fatalf("resumed conversation moved down: %q (route %+v)", m, rep4.Route)
+	}
+}
+
+func TestSmallTalkDoesNotPinConversationToFastModel(t *testing.T) {
+	e := setup(t, "success")
+	e.cfg.Review.CrossReview = "off"
+	eng := e.engine(t)
+	rep1, err := eng.Run(context.Background(), RunOptions{Task: "halo", Agent: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep1.Route.Model != "haiku" {
+		t.Fatalf("small talk model %q", rep1.Route.Model)
+	}
+	rep2, err := eng.Run(context.Background(), RunOptions{Task: "Add a Sub function to calc.go next to Add", Agent: "claude", SessionID: rep1.Session, NoVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep2.Session != rep1.Session || rep2.Route.Model != "sonnet" {
+		t.Fatalf("follow-up change: session %s/%s model %q", rep1.Session, rep2.Session, rep2.Route.Model)
+	}
+	s, _ := session.Open(e.root).Get(rep1.Session)
+	if s.Model != "sonnet" {
+		t.Fatalf("conversation model not updated: %q", s.Model)
 	}
 }
 

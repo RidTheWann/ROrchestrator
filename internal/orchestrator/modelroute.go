@@ -145,7 +145,8 @@ func (e *Engine) routeModel(ctx context.Context, opts RunOptions, decision route
 	if sess != nil {
 		in.SessionModel = sess.Model
 	}
-	if modelAuto && in.Override == "" && !(resumed && in.SessionModel != "") {
+	if modelAuto && in.Override == "" {
+		// Also for a resumed conversation: its model may move up a tier.
 		cat, err := e.ModelCatalog(ctx, providerName, a, caps, !opts.DryRun, false)
 		if err != nil {
 			e.Out.Warn(fmt.Sprintf("model discovery for %s failed: %s", providerName, err))
@@ -164,7 +165,7 @@ func (e *Engine) routeModel(ctx context.Context, opts RunOptions, decision route
 	if err != nil {
 		return nil, err
 	}
-	if resumed && sess != nil && sess.Model != "" && d.Model != "" && d.Model != sess.Model {
+	if resumed && sess != nil && sess.Model != "" && d.Model != "" && d.Model != sess.Model && d.ModelSource == "override" {
 		d.Notes = append(d.Notes, fmt.Sprintf("model changes from %s to %s in this conversation", sess.Model, d.Model))
 	}
 	e.Out.Stage("Router", routerLine(d))
@@ -189,11 +190,13 @@ func routerLine(d modelroute.Decision) string {
 
 // builtinTierAliases are the model aliases a CLI documents for its own
 // latest models, used for tiers the user did not pin when the CLI cannot
-// list the account's models. Claude Code's --model takes "haiku" and
-// "sonnet" on every plan; the reasoning tier keeps the CLI's default model
-// (the best one the plan offers).
+// list the account's models. Claude Code's --model takes "haiku", "sonnet"
+// and "opus" for the latest model of each family, so complex, critical and
+// extreme tasks get Opus instead of whatever the plan's default model is.
+// A plan without Opus can keep the CLI default for that tier with
+// [router.models.claude] reasoning = "".
 var builtinTierAliases = map[string]map[string]string{
-	"claude": {config.TierFast: "haiku", config.TierBalanced: "sonnet"},
+	"claude": {config.TierFast: "haiku", config.TierBalanced: "sonnet", config.TierReasoning: "opus"},
 }
 
 // tierPins returns the model pinned to each tier for providerName: the
@@ -226,4 +229,61 @@ func ValidRoutingMode(s string) bool {
 		return true
 	}
 	return false
+}
+
+// supportRouting is what a supporting call (a plan, a critique, a review, a
+// collaboration partner's plan, an arena competitor) needs to choose its
+// model and effort like the main call does: the run's options and detected
+// providers, and the classification the call is routed for.
+type supportRouting struct {
+	opts     RunOptions
+	statuses []ProviderStatus
+	class    router.Classification
+	files    int
+}
+
+// routedCall is the model decision of a supporting call and the account it
+// was made for. With ok false the call keeps the configured model.
+type routedCall struct {
+	route *modelroute.Decision
+	acct  *account.Account
+	ok    bool
+}
+
+// apply makes a's call use the decision and its account.
+func (rc routedCall) apply(a invokeArgs) invokeArgs {
+	if rc.ok {
+		a.route, a.acct, a.acctSet = rc.route, rc.acct, true
+	}
+	return a
+}
+
+// routeSupport routes the model and effort of a supporting call in a fresh
+// session of providerName. When routing fails it warns and the call keeps
+// the configured model.
+func (e *Engine) routeSupport(ctx context.Context, sr supportRouting, providerName string) routedCall {
+	if len(sr.statuses) == 0 {
+		return routedCall{}
+	}
+	acct, _, err := e.SelectAccount(sr.opts, providerName)
+	if err != nil {
+		return routedCall{} // the call itself reports the account problem
+	}
+	d, err := e.routeModel(ctx, sr.opts, router.Decision{Classification: sr.class}, providerName, sr.statuses, nil, false, acct, sr.files)
+	if err != nil {
+		e.Out.Warn(fmt.Sprintf("model routing for %s failed (%s); it uses its configured model", providerName, err))
+		return routedCall{}
+	}
+	return routedCall{route: d, acct: acct, ok: true}
+}
+
+// reviewClass is the classification a review of a change classified as c
+// is routed with: a code review, as risky as the change.
+func reviewClass(c router.Classification) router.Classification {
+	r := c
+	r.Type = router.TypeReview
+	if r.Profile == router.ProfileSimple {
+		r.Profile = router.ProfileNormal
+	}
+	return r
 }
