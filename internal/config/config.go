@@ -52,6 +52,7 @@ type Config struct {
 	Execution    Execution            `toml:"execution"`
 	Arena        Arena                `toml:"arena"`
 	Permissions  Permissions          `toml:"permissions"`
+	Computer     Computer             `toml:"computer"`
 	Review       Review               `toml:"review"`
 	Quality      Quality              `toml:"quality"`
 	Analytics    Analytics            `toml:"analytics"`
@@ -378,6 +379,20 @@ type Permissions struct {
 	Policy                string   `toml:"policy"`
 	ClaudeAllowedTools    []string `toml:"claude_allowed_tools"`
 	ClaudeDisallowedTools []string `toml:"claude_disallowed_tools"`
+	// AllowPersonalTools pre-approves, in Claude Code runs that edit, the
+	// tools you set up yourself: your MCP servers (user scope and local scope
+	// of the project), the MCP servers of your enabled plugins, and skills.
+	// A headless run cannot ask, so without it they are denied. Servers from
+	// a repository's .mcp.json are never included.
+	AllowPersonalTools bool `toml:"allow_personal_tools"`
+}
+
+// Computer controls tools that operate outside the project.
+type Computer struct {
+	// Browser starts Claude Code with Claude in Chrome (--chrome), so it can
+	// open pages, click, type and read them in your Chrome. Needs the Claude
+	// in Chrome extension. Not used by read-only runs.
+	Browser bool `toml:"browser"`
 }
 
 // Review settings.
@@ -453,7 +468,8 @@ func Default() *Config {
 		Execution: Execution{Timeout: Duration{30 * time.Minute}, ReviewTimeout: Duration{10 * time.Minute}, KillGrace: Duration{10 * time.Second}, Isolation: "none"},
 		Arena:     Arena{Isolation: ArenaAuto, CopyMaxMB: 2048},
 		Permissions: Permissions{
-			Policy: PolicyEdit,
+			Policy:             PolicyEdit,
+			AllowPersonalTools: true,
 			ClaudeDisallowedTools: []string{
 				"Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)", "Bash(git reset --hard:*)",
 				"Bash(curl:*)", "Bash(wget:*)",

@@ -298,9 +298,56 @@ func (e *Engine) inheritPersonal(ctx context.Context, p provider.Provider, provi
 				rules[i] = fmt.Sprintf("%q", "mcp__"+n)
 			}
 			e.inheritWarn("approve:"+strings.Join(need, ","), fmt.Sprintf(
-				"tools of MCP server(s) %s need approval, which a headless run cannot ask for, so Claude Code will deny them; to allow them, add to your user config: [permissions] claude_allowed_tools = [%s]",
+				"tools of MCP server(s) %s need approval, which a headless run cannot ask for, so Claude Code will deny them; to allow them, set in your user config: [permissions] allow_personal_tools = true (or claude_allowed_tools = [%s])",
 				strings.Join(need, ", "), strings.Join(rules, ", ")))
 		}
+	}
+}
+
+// allowPersonalTools pre-approves, for a Claude Code run that edits, the
+// tools the user set up themselves (see account.PersonalToolRules): a
+// headless run cannot ask for permission, so they would be denied. Read-only
+// runs keep their fixed tool list, and full-permission runs need nothing.
+func (e *Engine) allowPersonalTools(providerName string, a *account.Account, workDir string, req *provider.TaskRequest) {
+	if providerName != "claude" || e.Cfg == nil || !e.Cfg.Permissions.AllowPersonalTools {
+		return
+	}
+	if req.Permission == provider.PermReadOnly || req.Permission == provider.PermFull {
+		return
+	}
+	personal := e.PersonalClaude
+	if personal.ConfigDir == "" {
+		var err error
+		if personal, err = account.PersonalClaudeFrom(os.Environ()); err != nil {
+			return
+		}
+	}
+	profile := ""
+	if a != nil && a.Isolation == account.IsolationConfigDir && e.Accounts != nil {
+		profile, _ = e.Accounts.ProfileDir(a)
+	}
+	rules := account.PersonalToolRules(personal, profile, []string{e.Root, workDir})
+	have := map[string]bool{}
+	merged := make([]string, 0, len(req.AllowedTools)+len(rules))
+	for _, r := range req.AllowedTools {
+		have[r] = true
+		merged = append(merged, r)
+	}
+	added := 0
+	for _, r := range rules {
+		if !have[r] {
+			have[r] = true
+			merged = append(merged, r)
+			added++
+		}
+	}
+	req.AllowedTools = merged
+	if added > 0 && e.mcpNotes.first("allowed:"+accountID(a)) {
+		what := "your skills"
+		if servers := len(rules) - 1; servers > 0 { // all but the Skill rule
+			what = fmt.Sprintf("your %d MCP server(s) and skills", servers)
+		}
+		e.Out.Info("Claude Code may use " + what + " without asking (permissions.allow_personal_tools)")
 	}
 }
 

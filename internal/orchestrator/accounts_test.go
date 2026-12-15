@@ -309,8 +309,26 @@ func TestIsolatedAccountInheritsPersonalClaudeConfig(t *testing.T) {
 	if len(out.infos) == 0 || !strings.Contains(strings.Join(out.infos, "\n"), "MCP blender; plugins tools@mkt; 1 skills") {
 		t.Errorf("no inheritance notice: %v", out.infos)
 	}
-	if w := strings.Join(out.warns, "\n"); !strings.Contains(w, `claude_allowed_tools = ["mcp__blender"]`) {
+	// The user's own MCP server and skills are pre-approved by default.
+	if !strings.Contains(args, "mcp__blender") || !strings.Contains(args, ",Skill") {
+		t.Errorf("args %q do not pre-approve the personal tools", args)
+	}
+	if len(out.warns) != 0 {
+		t.Errorf("unexpected warnings: %v", out.warns)
+	}
+
+	// Without allow_personal_tools the run says how to allow them.
+	e.cfg.Permissions.AllowPersonalTools = false
+	engOff := e.engine(t)
+	engOff.Out, engOff.PersonalClaude = out, personal
+	if _, err := engOff.Run(context.Background(), RunOptions{Task: "Add a third helper to the calc package"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := strings.Join(out.warns, "\n"); !strings.Contains(w, `claude_allowed_tools = ["mcp__blender"]`) || !strings.Contains(w, "allow_personal_tools = true") {
 		t.Errorf("no approval hint: %v", out.warns)
+	}
+	if args := strings.Join(taskRecord(t, e.rec).Args, " "); strings.Contains(args, "mcp__blender") {
+		t.Errorf("allow_personal_tools off but args %q", args)
 	}
 
 	// With the server's tools allowed there is no hint; with inheritance
