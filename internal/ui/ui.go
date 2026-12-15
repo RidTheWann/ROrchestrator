@@ -63,6 +63,8 @@ const (
 	green  = "\x1b[32m"
 	yellow = "\x1b[33m"
 	cyan   = "\x1b[36m"
+	orange = "\x1b[38;5;208m"
+	blue   = "\x1b[38;5;75m"
 )
 
 func (p *Printer) style(code, s string) string {
@@ -79,6 +81,33 @@ func (p *Printer) Green(s string) string  { return p.style(green, s) }
 func (p *Printer) Red(s string) string    { return p.style(red, s) }
 func (p *Printer) Yellow(s string) string { return p.style(yellow, s) }
 func (p *Printer) Cyan(s string) string   { return p.style(cyan, s) }
+
+// Orange and Blue are the provider colors of interactive mode (256-color).
+func (p *Printer) Orange(s string) string { return p.style(orange, s) }
+func (p *Printer) Blue(s string) string   { return p.style(blue, s) }
+
+// ProviderColor colors s with a provider's color (claude orange, agy blue).
+func (p *Printer) ProviderColor(name, s string) string {
+	switch name {
+	case "claude":
+		return p.Orange(s)
+	case "antigravity", "agy":
+		return p.Blue(s)
+	}
+	return p.Bold(s)
+}
+
+// ProviderMark is a provider's colored identity mark (● claude, ◆ agy).
+func (p *Printer) ProviderMark(name string) string {
+	g := p.G()
+	switch name {
+	case "claude":
+		return p.ProviderColor(name, g.Claude)
+	case "antigravity", "agy":
+		return p.ProviderColor(name, g.Agy)
+	}
+	return g.Dot
+}
 
 // Badge renders a status word coloured by meaning.
 func (p *Printer) Badge(s string) string {

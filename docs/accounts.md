@@ -49,6 +49,78 @@ How it works:
   (Claude Code 2.1.268+), ROrchestrator checks that it is the account's own directory.
 - Plan labels (`--plan Max`) are informational and never verified.
 
+### What an isolated account inherits
+
+Because an isolated account has its own `CLAUDE_CONFIG_DIR`, Claude Code would
+not see what you set up in your personal Claude Code configuration (the one
+`claude` uses outside ROrchestrator: `CLAUDE_CONFIG_DIR` if you set it,
+otherwise `~/.claude` and `~/.claude.json`). For each run, ROrchestrator
+passes it on with Claude Code's per-session flags:
+
+| What | From | Passed with |
+|---|---|---|
+| MCP servers | user scope (`claude mcp add -s user`), and local scope of this project (`claude mcp add`) in `.claude.json` | `--mcp-config <profile>/ro-inherited/mcp.json` |
+| Plugins | `plugins/installed_plugins.json`, when enabled for this project (`settings.json`, or the project's `.claude/settings.json` / `.claude/settings.local.json`) | `--plugin-dir <install path>` for each plugin, which brings its MCP servers, skills, commands, agents and hooks |
+| Skills, commands, agents | `skills/`, `commands/`, `agents/` | a copy in `<profile>/ro-inherited/personal-plugin`, loaded as plugin `personal` (so a skill `hello` is `personal:hello`) |
+
+- The personal configuration is only read, never changed. Project `.mcp.json`
+  servers are not involved: Claude Code reads them from the project itself.
+- What the account has itself wins: a server or plugin with the same name in
+  the account's own profile is not passed on.
+- `mcp.json` is owner-only because server definitions can hold API keys. The
+  skills copy is refreshed only when a source file changed; symbolic links
+  (for example a skill linked to a checkout) are followed.
+- Read-only runs get no MCP servers: their tools could not be used there.
+- Hooks and permissions from your personal `settings.json` are **not**
+  inherited, and an MCP server that signs in with OAuth must be signed in
+  again for the account.
+- A headless run cannot ask you to approve a tool, so Claude Code denies MCP
+  tools that are not pre-approved. ROrchestrator says which servers that
+  affects; allow them in your user config:
+
+  ```toml
+  [permissions]
+  claude_allowed_tools = ["mcp__blender", "mcp__Roblox_Studio", "mcp__exa"]
+  ```
+
+  Tools of a plugin's MCP servers are named `mcp__plugin_<plugin>_<server>__<tool>`.
+- Turn any part off under `[accounts.inherit]` (see Configuration).
+- Accounts on Claude Code's native login already run with the personal
+  configuration, so they inherit nothing.
+
+### Giving agy your Claude Code setup: `RO accounts sync-agy`
+
+Antigravity always runs with its own native configuration, so in ROrchestrator
+`agy` already loads the MCP servers, plugins and skills that `agy mcp list` and
+`agy plugin list` show. agy has no per-session flag for extra MCP servers or
+plugins, so your Claude Code setup cannot be handed to it for one run the way
+it is for isolated Claude accounts. Instead, `RO accounts sync-agy` adds what
+agy lacks to agy's own configuration, once, with agy's own commands:
+
+| What | agy command |
+|---|---|
+| Each personal MCP server agy has no server of that name for (user scope, and local scope of the current project) | `agy mcp add [--env K=V]… [--header "K: V"]… [--type http] <name> -- <command> [args…]` |
+| Enabled Claude Code plugins agy lacks | `agy plugin import claude` (agy's own importer) |
+| Personal skills, commands and agents | `agy plugin import <config>/accounts/antigravity/ro-inherited/personal-plugin` (plugin `personal`) |
+
+```bash
+RO accounts sync-agy --dry-run   # show the plan, change nothing
+RO accounts sync-agy             # show the plan, ask, then run it (--yes when not on a terminal)
+```
+
+- First it runs `agy mcp list` and `agy plugin list --json`; if either fails,
+  nothing is changed. A server or plugin agy already has (same name, any
+  letter case) is never changed.
+- Environment values and headers are passed to `agy mcp add`, which stores
+  them in agy's configuration, but are never printed (`***`).
+- agy supports stdio and http MCP servers only; `sse` servers are skipped.
+- `agy plugin import claude` is agy's own importer: what it imports is up to
+  agy, and it may import more than the plugins that are enabled.
+- The `[accounts.inherit]` switches apply here too.
+- Run it again after you add something to Claude Code. A `personal` plugin agy
+  already has is not imported again; to refresh it, uninstall it in agy
+  (`agy plugin uninstall personal`) and sync again.
+
 ## Antigravity: one native account
 
 The Antigravity CLI manages its own Google sign-in. ROrchestrator supports
@@ -121,6 +193,11 @@ enabled = true
 default_claude = "claude-max-1"
 default_antigravity = "default"   # only "" or "default"
 auto_selection = false
+
+[accounts.inherit]                 # isolated Claude accounts and `RO accounts sync-agy`
+mcp_servers = true
+plugins = true
+skills = true                      # skills, commands and agents
 
 [accounts.quota]
 enabled = true

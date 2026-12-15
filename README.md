@@ -83,23 +83,24 @@ RO "Explain the retry logic" --dry-run                    # inspect [RO PROVIDER
 Running `RO` (or `rorch interactive`) inside a repository opens the interactive terminal assistant:
 
 ```text
-+----------------------------------------------------+
-|                   RORCHESTRATOR                    |
-|                AI Coding Assistant                 |
-+----------------------------------------------------+
-| Version      : v1.0.0                              |
-| Claude Code  : Connected                           |
-| Antigravity  : Connected                           |
-| Cache Engine : Active (42 entries)                 |
-+----------------------------------------------------+
-| Project      : ~/Projects/example                  |
-| Provider     : AUTO                                |
-| Session      : Ready                               |
-| Routing      : AUTO (model & effort)               |
-+----------------------------------------------------+
-Type a coding task, or /help for commands. Ctrl+D or /exit to quit.
+╭─ RO 1.1.0 ─────────────────────────────────────────────────╮
+│ ~/Projects/example                                         │
+│ ● claude  work (Max)   ◆ agy  Connected                    │
+│ cache on (42 entries) · routing AUTO                       │
+╰────────────────────────────────────────────────────────────╯
+  Type a task, /help for commands, Ctrl+D or /exit to quit.
 
-/RO > /compete Add refresh token rotation to auth middleware
+> add a retry to the HTTP client
+✻ Gathering context… · 2s · Ctrl+C to stop
+● claude · work · sonnet · high
+  I'll add a bounded retry with backoff…
+  ⏺ Edit(internal/http/client.go)
+✓ Done · claude (implement) · 1m0s · $0.0719 · session s-20261215-1…
+
+╭────────────────────────────────────────────────────────────╮
+│ > /compete Add refresh token rotation to auth middleware   │
+╰────────────────────────────────────────────────────────────╯
+  AUTO · claude:work(Max) · antigravity · Model auto · … · /help
 [ARENA] detecting providers and building shared context
 [COMPETE] running antigravity vs claude in parallel isolated worktrees
 ...
@@ -114,15 +115,16 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 
 ### Key Interactive Features
 
-- **Intelligent Provider Router (v0.9):** Deterministic, explainable, locally computed provider selection (`[RO PROVIDER ROUTER]`) kept strictly separate from model and thinking-effort selection (`[RO ROUTER]`). Enforces hard eligibility checks (verified auth, detected capabilities, session ownership, reported quota exhaustion), supports configurable per-task preferences and optional local historical reliability, and lets you override anytime with `RO --agent claude|antigravity "<task>"` or `/provider auto|claude|antigravity`. See [docs/router.md](docs/router.md).
+- **Intelligent Provider Router (v0.9):** Deterministic, explainable, locally computed provider selection (the `Provider Router` stage) kept strictly separate from model and thinking-effort selection (the `Router` stage). Enforces hard eligibility checks (verified auth, detected capabilities, session ownership, reported quota exhaustion), supports configurable per-task preferences and optional local historical reliability, and lets you override anytime with `RO --agent claude|antigravity "<task>"` or `/provider auto|claude|antigravity`. See [docs/router.md](docs/router.md).
 - **Model capability intelligence (v0.9.5):** a local registry of what each CLI reports about its models (tri-state capabilities: supported / unsupported / unknown; unknown is never guessed), with a cached, TTL-bound discovery that keeps a failed discovery distinct from an unavailable model. `RO models --capabilities`, `RO models --details <model>` and `/models`. See [docs/models.md](docs/models.md).
 - **Session intelligence and context transfer (v0.9.5):** versioned, checksummed, lock-protected session records with status (`active`, `running`, `interrupted`, `native_missing`, `archived`), crash recovery, decisions and pending work, checkpoint links, and explicit cross-provider or cross-account transfer through a compact context package (native sessions are never transferred). See [docs/sessions.md](docs/sessions.md) and [docs/context-transfer.md](docs/context-transfer.md).
 - **Adapter architecture (v0.9.5):** provider CLIs are compiled-in adapters registered in one place with optional capability interfaces; no code is loaded at run time. See [docs/adapters.md](docs/adapters.md).
-- **Accounts, quota and model routing (v0.8):** several Claude Code accounts with `/account use <id>` (Antigravity: one native account), `/quota` dashboards from what the CLIs report, and per-task model and thinking-effort selection shown as an `[RO ROUTER]` decision. You can always override with `/model` and `/effort`. A status line above the composer shows provider · accounts · model · effort · routing · quota · branch. See [docs/accounts.md](docs/accounts.md), [docs/quota.md](docs/quota.md) and [docs/router.md](docs/router.md).
-- **Composer**: typing `/` opens a command menu, `Ctrl+R` searches history, `Ctrl+G` opens `$EDITOR`, and `Esc` discards the input. Responses render as an `RO` block with Markdown, code fences and diffs that stay readable without color.
+- **Accounts, quota and model routing (v0.8):** several Claude Code accounts with `/account use <id>` (Antigravity: one native account), `/quota` dashboards from what the CLIs report, and per-task model and thinking-effort selection shown as a `Router` decision. You can always override with `/model` and `/effort`. A status line under the input box shows provider · accounts · model · effort · routing · quota · branch. See [docs/accounts.md](docs/accounts.md), [docs/quota.md](docs/quota.md) and [docs/router.md](docs/router.md).
+- **Composer (v1.1)**: input sits in a rounded box with the status line under it, like Claude Code; a sent prompt stays on screen as `> text`. Typing `/` opens a command menu, `Ctrl+R` searches history, `Ctrl+G` opens `$EDITOR`, and `Esc` discards the input.
+- **Responses (v1.1)**: each response starts with a header marked and colored per provider (`● claude` in orange, `◆ agy` in blue) with account, model and effort; tool calls show as `⏺ Edit(path)` and failed ones as `⎿ error`; preparation stages collapse into one `✻` activity line (`--verbose` prints each). Markdown, code fences and diffs stay readable without color, and `RO_ASCII=1` swaps every mark for an ASCII one.
 
 - **Dual-Agent Arena & Plan+Critique**: Pit Claude Code and Antigravity head-to-head with `/compete <task>` + `/apply best`, or draft & cross-critique plans read-only with `/plan --critique <task>` + `/execute`.
-- **Per-Provider Session Continuity**: Follow-up prompts automatically resume the matching native Claude Code (`--resume`) or Antigravity (`--conversation`) session. Switching providers via `/provider` updates the prompt badge (`/RO (claude) > ` / `/RO (agy) > `) and maintains separate histories per provider.
+- **Per-Provider Session Continuity**: Follow-up prompts automatically resume the matching native Claude Code (`--resume`) or Antigravity (`--conversation`) session. Switching providers via `/provider` updates the status line (`CLAUDE · …`; piped input keeps the `/RO (claude) > ` badge) and maintains separate histories per provider.
 - **Automatic Provider Failover**: In `auto` routing mode (`general.auto_failover = true`), if the primary provider hits a rate limit or temporary unavailability, or its CLI program crashes (v1.0), before modifying files (never on auth/execution/verification failures or resumed sessions), ROrchestrator automatically fails over to the highest-ranked eligible backup provider with a clean session.
 - **Crash diagnosis (v1.0)**: when a provider CLI itself crashes (a Bun or Node.js runtime crash report, a Go panic, or termination by `SIGABRT`/`SIGSEGV`/...), the error says so in one line, for example `the Bun runtime inside the CLI crashed: panic: ...`, instead of a generic execution error, and names the other provider to use meanwhile. Exit code `5`.
 - **Time breakdown (v1.0)**: the task summary shows where the time went (`Time:` in interactive mode, `Time spent` in `RO run`): `index · providers · prepare · agent · other`, where `agent` is the provider CLI itself. `--json` reports it as `timings` (nanoseconds, like `duration`).
@@ -132,7 +134,7 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
   - Arrows, `Home`/`End` (`Ctrl+A`/`Ctrl+E`), `Alt+B`/`Alt+F` word jump, `Ctrl+U`/`K`/`W` edit keys, and `Up`/`Down` history.
   - Press `Tab` to autocomplete slash commands, saved `/session resume <id>` IDs, and **`@file` project paths** anywhere inside a prompt (secret files are automatically excluded).
   - Multiline prompts via trailing `\`, triple-quoted blocks (`""" ... """`), `Alt+Enter` / `Ctrl+J`, or bracketed paste.
-  - `Ctrl+C` cancels the current input line or aborts only the running agent task and returns to `/RO > `. `Ctrl+D` on an empty line exits cleanly.
+  - `Ctrl+C` cancels the current input line or aborts only the running agent task and returns to the prompt. `Ctrl+D` on an empty line exits cleanly.
 - **Non-TTY Fallback**: Piped stdin/stdout, CI environments, or `TERM=dumb` automatically fall back to a clean plain-text line reader with zero raw terminal escape codes.
 - **Private Prompt History**: Stays **in memory by default**. Optional persistence (`repl.persist_history = true`) stores non-secret entries outside the project under `~/.local/state/rorchestrator/history` (`0600`) and skips prompts matching secret patterns.
 
@@ -609,7 +611,7 @@ claude_disallowed_tools = [
   "Bash(rm -rf:*)", "Bash(sudo:*)", "Bash(git push:*)",
   "Bash(git reset --hard:*)", "Bash(curl:*)", "Bash(wget:*)"
 ]
-# claude_allowed_tools = ["Bash(go test:*)"]  # restricted key in project config
+# claude_allowed_tools = ["Bash(go test:*)", "mcp__blender"]  # restricted key in project config; mcp__<server> allows an MCP server's tools
 
 [review]
 cross_review = "auto"            # auto (high-risk tasks) | always | off

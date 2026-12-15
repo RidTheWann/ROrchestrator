@@ -24,6 +24,9 @@ type StartupInfo struct {
 	ProviderMode string
 	SessionLabel string
 	Routing      string
+	// Accounts maps a provider to the account label shown for it, such
+	// as "work (Max)"; empty means the provider's own login.
+	Accounts map[string]string
 }
 
 // Renderer formats the interactive startup banner, stage indicators, streaming
@@ -83,70 +86,57 @@ func (r *Renderer) ClearScreen() {
 	_, _ = io.WriteString(r.w, "\n")
 }
 
-// StartupScreen draws the minimal boxed startup banner.
+// StartupScreen draws the startup banner: a rounded box titled with the
+// version, the project, one line of provider identities and a dim line of
+// cache and routing state.
 func (r *Renderer) StartupScreen(info StartupInfo) {
-	inner := 52
-	if w := r.widthFn(); w > 36 && w-4 < inner {
-		inner = w - 4
+	width := 64
+	if w := r.widthFn() - 1; w < width {
+		width = w
 	}
-	if inner < 36 {
-		inner = 36
+	if width < 30 {
+		width = 30
 	}
-	rule := "+" + strings.Repeat("-", inner) + "+"
-	center := func(s string) string {
-		n := visibleLen(s)
-		if n >= inner {
-			return "|" + truncateText(s, inner) + "|"
-		}
-		left := (inner - n) / 2
-		right := inner - n - left
-		return "|" + strings.Repeat(" ", left) + s + strings.Repeat(" ", right) + "|"
-	}
-	kv := func(label, val string) string {
-		prefix := fmt.Sprintf(" %-12s : ", label)
-		avail := inner - len(prefix) - 1
-		if avail < 6 {
-			avail = 6
-		}
-		v := truncateText(val, avail)
-		pad := inner - len(prefix) - visibleLen(v)
-		if pad < 0 {
-			pad = 0
-		}
-		return "|" + prefix + v + strings.Repeat(" ", pad) + "|"
-	}
+	inner := width - 4
 
-	claudeState := formatProviderStartupState(info.Providers, "claude")
-	agyState := formatProviderStartupState(info.Providers, "antigravity")
-	cacheState := "Disabled"
+	ident := func(name, label string) string {
+		state := formatProviderStartupState(info.Providers, name)
+		text := state
+		if state == "Connected" {
+			if a := info.Accounts[name]; a != "" {
+				text = a
+			}
+		}
+		head := r.out.ProviderMark(name) + " " + r.out.ProviderColor(name, label)
+		if state != "Connected" {
+			return head + " " + r.out.Dim(text)
+		}
+		return head + "  " + text
+	}
+	cacheState := "cache off"
 	if info.CacheEnabled {
-		cacheState = "Active"
+		cacheState = "cache on"
 		if info.CacheEntries > 0 {
-			cacheState = fmt.Sprintf("Active (%s entries)", ui.Num(int64(info.CacheEntries)))
+			cacheState = fmt.Sprintf("cache on (%s entries)", ui.Num(int64(info.CacheEntries)))
 		}
 	}
-	sessionLabel := info.SessionLabel
-	if sessionLabel == "" {
-		sessionLabel = "Ready"
+	meta := []string{cacheState}
+	if info.Routing != "" {
+		meta = append(meta, "routing "+info.Routing)
+	}
+	if info.ProviderMode != "" && info.ProviderMode != "auto" {
+		meta = append(meta, "provider "+displayProvider(info.ProviderMode))
 	}
 
-	r.out.Println(rule)
-	r.out.Println(center(r.out.Bold("RORCHESTRATOR")))
-	r.out.Println(center(r.out.Dim("AI Coding Assistant")))
-	r.out.Println(rule)
-	r.out.Println(kv("Version", info.Version))
-	r.out.Println(kv("Claude Code", claudeState))
-	r.out.Println(kv("Antigravity", agyState))
-	r.out.Println(kv("Cache Engine", cacheState))
-	r.out.Println(rule)
-	r.out.Println(kv("Project", shortenHome(info.ProjectRoot)))
-	r.out.Println(kv("Provider", strings.ToUpper(info.ProviderMode)))
-	r.out.Println(kv("Session", sessionLabel))
-	if info.Routing != "" {
-		r.out.Println(kv("Routing", info.Routing+" (model & effort)"))
+	lines := []string{
+		truncateText(shortenHome(info.ProjectRoot), inner),
+		ident("claude", "claude") + "   " + ident("antigravity", "agy"),
+		r.out.Dim(strings.Join(meta, " · ")),
 	}
-	r.out.Println(rule)
-	r.out.Println(r.out.Dim("Type a coding task, or /help for commands. Ctrl+D or /exit to quit."))
+	for _, l := range r.out.Box("RO "+info.Version, lines, width) {
+		r.out.Println(l)
+	}
+	r.out.Println(r.out.Dim(truncateText("  Type a task, /help for commands, Ctrl+D or /exit to quit.", width)))
 	r.out.Println()
 }
 
@@ -203,22 +193,29 @@ func truncateText(s string, maxCols int) string {
 	return string(rs[:maxCols-1]) + "…"
 }
 
-// TaskReporter implements orchestrator.Reporter for interactive runs, showing
-// concise bracketed stage indicators ([INDEX], [CACHE], [ROUTE], [CONTEXT],
-// [EXECUTE], [VERIFY]), an "RO" response block with Markdown, code and diff
-// formatting, and (on a terminal) an activity indicator while the agent
-// works silently.
+// TaskReporter implements orchestrator.Reporter for interactive runs. Each
+// response gets a header marked and colored per provider (with account,
+// model and effort), tool calls show as "⏺ Tool(detail)", and responses are
+// formatted as Markdown. While the activity indicator runs, preparation
+// stages only update its label; otherwise they print as dim "◦ Stage ·
+// detail" lines. Milestones (verification, fixes, reviews, failover) always
+// print.
 type TaskReporter struct {
 	mu      sync.Mutex
 	out     *ui.Printer
 	verbose bool
 	quiet   bool
+	// live is set while the activity indicator owns the bottom line.
+	live bool
 
 	// Per provider (Arena runs two at once): Markdown state, partial line
-	// of streamed text, and whether its "RO" block header was printed.
+	// of streamed text, whether its response header is printed for the
+	// current invocation, and who runs that invocation.
 	md      map[string]*mdRenderer
 	pending map[string]*strings.Builder
 	header  map[string]bool
+	seen    map[string]bool
+	info    map[string]orchestrator.InvocationInfo
 
 	// activity indicator
 	spinning bool
@@ -233,10 +230,19 @@ type TaskReporter struct {
 // NewTaskReporter returns a reporter for one interactive task run.
 func NewTaskReporter(out *ui.Printer, quiet, verbose bool) *TaskReporter {
 	return &TaskReporter{out: out, quiet: quiet, verbose: verbose,
-		md: map[string]*mdRenderer{}, pending: map[string]*strings.Builder{}, header: map[string]bool{}}
+		md: map[string]*mdRenderer{}, pending: map[string]*strings.Builder{}, header: map[string]bool{},
+		seen: map[string]bool{}, info: map[string]orchestrator.InvocationInfo{}}
 }
 
-// StartActivity shows an activity indicator (elapsed time and current stage)
+// SetLive tells the reporter whether a live activity indicator is shown
+// (StartActivity sets it). Without one, preparation stages print as lines.
+func (t *TaskReporter) SetLive(v bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.live = v
+}
+
+// StartActivity shows an activity indicator (current stage and elapsed time)
 // whenever nothing has been printed for a moment. Only for terminals.
 func (t *TaskReporter) StartActivity() {
 	t.mu.Lock()
@@ -244,7 +250,7 @@ func (t *TaskReporter) StartActivity() {
 	if t.quiet || t.spinning {
 		return
 	}
-	t.spinning, t.start, t.lastOut = true, time.Now(), time.Now()
+	t.spinning, t.live, t.start, t.lastOut = true, true, time.Now(), time.Now()
 	t.stop, t.done = make(chan struct{}), make(chan struct{})
 	go t.spin(t.stop, t.done)
 }
@@ -260,6 +266,7 @@ func (t *TaskReporter) StopActivity() {
 		<-done
 		t.mu.Lock()
 	}
+	t.live = false
 	t.clearLocked()
 	t.flushLocked()
 	t.mu.Unlock()
@@ -267,10 +274,7 @@ func (t *TaskReporter) StopActivity() {
 
 func (t *TaskReporter) spin(stop, done chan struct{}) {
 	defer close(done)
-	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-	if t.out.ASCII() {
-		frames = []string{"|", "/", "-", "\\"}
-	}
+	g := t.out.G()
 	tick := time.NewTicker(120 * time.Millisecond)
 	defer tick.Stop()
 	i := 0
@@ -287,7 +291,12 @@ func (t *TaskReporter) spin(stop, done chan struct{}) {
 				label = t.stage
 			}
 			el := time.Since(t.start).Round(time.Second)
-			_, _ = io.WriteString(t.out.Writer(), "\r\x1b[2K"+t.out.Dim(fmt.Sprintf("%s %s · %s · Ctrl+C to cancel", frames[i%len(frames)], label, el)))
+			frame := g.Spinner[i%len(g.Spinner)]
+			if i%len(g.Spinner) < len(g.Spinner)/2 {
+				frame = g.Spark
+			}
+			line := t.out.Orange(frame) + " " + label + "… " + t.out.Dim(fmt.Sprintf("· %s · Ctrl+C to stop", el))
+			_, _ = io.WriteString(t.out.Writer(), "\r\x1b[2K"+line)
 			t.drawn = true
 			i++
 		}
@@ -334,10 +343,43 @@ func (t *TaskReporter) mdFor(name string) *mdRenderer {
 // prefix indents response lines; with several providers streaming at once
 // each line names its provider.
 func (t *TaskReporter) prefix(name string) string {
-	if len(t.header) > 1 {
-		return "  " + t.out.Dim(name+" ")
+	if len(t.seen) > 1 {
+		return "  " + t.out.ProviderColor(name, name) + " "
 	}
 	return "  "
+}
+
+// headerLocked prints the response header of a provider's current
+// invocation once: "● claude · account · model · effort".
+func (t *TaskReporter) headerLocked(name string) {
+	if t.header[name] {
+		return
+	}
+	t.header[name], t.seen[name] = true, true
+	parts := []string{t.out.Bold(t.out.ProviderColor(name, displayProvider(name)))}
+	in := t.info[name]
+	for _, v := range []string{in.Account, in.Model, in.Effort} {
+		if v != "" {
+			parts = append(parts, v)
+		}
+	}
+	t.out.Println(t.out.ProviderMark(name) + " " + strings.Join(parts, t.out.Dim(" · ")))
+}
+
+func displayProvider(name string) string {
+	if name == "antigravity" {
+		return "agy"
+	}
+	return name
+}
+
+// Invocation implements orchestrator.InvocationReporter: the next output
+// of this provider starts a new response with a header naming it.
+func (t *TaskReporter) Invocation(in orchestrator.InvocationInfo) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.info[in.Provider] = in
+	t.header[in.Provider] = false
 }
 
 // Flush ends any partial response line.
@@ -348,6 +390,21 @@ func (t *TaskReporter) Flush() {
 	t.flushLocked()
 }
 
+// stageLabels are the preparation stages and their activity labels. These
+// only update the indicator while it runs; other stages are milestones.
+var stageLabels = map[string]string{
+	"index":           "Indexing project",
+	"cache":           "Checking cache",
+	"providers":       "Detecting providers",
+	"context":         "Gathering context",
+	"provider router": "Choosing provider",
+	"router":          "Choosing model",
+	"route":           "Routing",
+	"account":         "Selecting account",
+	"execute":         "Working",
+	"session":         "Sending session context",
+}
+
 // Stage implements orchestrator.Reporter.
 func (t *TaskReporter) Stage(name, detail string) {
 	if t.quiet {
@@ -355,19 +412,25 @@ func (t *TaskReporter) Stage(name, detail string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	key := strings.ToLower(name)
+	label, prep := stageLabels[key]
+	if !prep {
+		label = name
+	}
+	t.stage = label
+	if prep && t.live && !t.verbose {
+		return
+	}
 	t.clearLocked()
 	t.flushLocked()
-	if name != "" {
-		t.stage = strings.ToUpper(name[:1]) + strings.ToLower(name[1:])
-	}
-	tag := "[" + strings.ToUpper(name) + "]"
+	line := t.out.Dim(t.out.G().Stage+" ") + name + t.out.Dim(" · "+detail)
 	switch {
-	case strings.EqualFold(name, "router"):
-		tag = "[RO ROUTER]"
-	case strings.EqualFold(name, "provider router"):
-		tag = "[RO PROVIDER ROUTER]"
+	case key == "failover":
+		line = t.out.Yellow(t.out.G().Warn + " " + name + " · " + detail)
+	case prep:
+		line = t.out.Dim(t.out.G().Stage + " " + name + " · " + detail)
 	}
-	t.out.Println(t.out.Cyan(tag) + " " + detail)
+	t.out.Println(line)
 }
 
 // Info implements orchestrator.Reporter.
@@ -401,8 +464,33 @@ func (t *TaskReporter) AgentEvent(providerName string, ev provider.Event) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if ev.Type != provider.EventText {
-		if ev.Type == provider.EventToolUse || ev.Type == provider.EventWarning || t.verbose {
+	g := t.out.G()
+	switch ev.Type {
+	case provider.EventText:
+	case provider.EventToolUse:
+		t.clearLocked()
+		t.flushLocked()
+		t.headerLocked(providerName)
+		call := t.out.Bold(ev.Tool)
+		if ev.Detail != "" {
+			call += t.out.Dim("(" + ev.Detail + ")")
+		}
+		t.out.Println(t.prefix(providerName) + t.out.ProviderColor(providerName, g.Tool) + " " + call)
+		return
+	case provider.EventToolResult:
+		if !ev.IsError {
+			return
+		}
+		t.clearLocked()
+		t.flushLocked()
+		msg := firstLine(ev.Detail)
+		if msg == "" {
+			msg = "failed"
+		}
+		t.out.Println(t.prefix(providerName) + "  " + t.out.Dim(g.ToolResult+" ") + t.out.Red(truncateText(msg, 200)))
+		return
+	default:
+		if ev.Type == provider.EventWarning || t.verbose {
 			t.clearLocked()
 			t.flushLocked()
 		}
@@ -410,10 +498,7 @@ func (t *TaskReporter) AgentEvent(providerName string, ev provider.Event) {
 		return
 	}
 	t.clearLocked()
-	if !t.header[providerName] {
-		t.header[providerName] = true
-		t.out.Println(t.out.Bold("RO") + t.out.Dim(" · "+providerName))
-	}
+	t.headerLocked(providerName)
 	b := t.pending[providerName]
 	if b == nil {
 		b = &strings.Builder{}
@@ -432,6 +517,14 @@ func (t *TaskReporter) AgentEvent(providerName string, ev provider.Event) {
 	}
 }
 
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
+}
+
 // RunSummary prints a concise post-task summary before returning to the prompt.
 func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 	if rep == nil {
@@ -440,12 +533,13 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 	r.out.Flush()
 	r.out.Println()
 
-	statusWord := orchestrator.StatusLabel(rep.Status)
-
-	parts := []string{
-		r.out.Badge(statusWord),
-		fmt.Sprintf("%s (%s)", rep.Decision.Primary, rep.Decision.Role),
-		rep.Duration.Round(100 * time.Millisecond).String(),
+	parts := []string{r.statusMark(rep.Status)}
+	if p := rep.Decision.Primary; p != "" {
+		parts = append(parts, fmt.Sprintf("%s (%s)", r.out.ProviderColor(p, displayProvider(p)), rep.Decision.Role))
+	}
+	parts = append(parts, rep.Duration.Round(100*time.Millisecond).String())
+	if u := rep.Reported; u.Reported && u.CostReported {
+		parts = append(parts, fmt.Sprintf("$%.4f", u.CostUSD))
 	}
 	if rep.Session != "" {
 		parts = append(parts, "session "+shortID(rep.Session))
@@ -499,6 +593,26 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 		}
 	}
 	r.out.Println()
+}
+
+// statusMark is the run summary's leading glyph and word, colored by how
+// the run ended: "✓ Done", "✗ Failed", "! No changes".
+func (r *Renderer) statusMark(status string) string {
+	g := r.out.G()
+	word := orchestrator.StatusLabel(status)
+	if word == "" {
+		word = "Stopped"
+	} else {
+		word = word[:1] + strings.ToLower(word[1:])
+	}
+	switch status {
+	case orchestrator.StatusSuccess, orchestrator.StatusUnverified:
+		return r.out.Green(g.OK + " " + word)
+	case orchestrator.StatusVerificationFailed, orchestrator.StatusProviderError:
+		return r.out.Red(g.Fail + " " + word)
+	default:
+		return r.out.Yellow(g.Warn + " " + word)
+	}
 }
 
 func shortID(s string) string {

@@ -19,6 +19,7 @@ prints data accepts `--json`.
 | `RO accounts rename <id> <name>` · `plan <id> <label>` · `model <id> <model\|->` | Edit metadata |
 | `RO accounts remove <id> [--delete-profile] [--yes]` | Unregister an account (its sessions become orphaned) |
 | `RO accounts doctor` | Check profiles, permissions and CLI support |
+| `RO accounts sync-agy [--dry-run] [--yes]` | Add the MCP servers, plugins and skills of your personal Claude Code setup that agy lacks to agy's own configuration, after showing the plan |
 
 Global flags:
 - `RO --agent claude|antigravity "<task>"` (explicit provider override; also `RO run --agent ...`)
@@ -194,11 +195,21 @@ Keys:
 | Ctrl+D | Exit on an empty line |
 | PgUp / PgDn | Scroll back (handled by your terminal) |
 
-A status line above the composer shows provider, accounts, model, effort,
-routing, reported quota (`Quota: N/A` when unknown) and git branch
-(`repl.show_status_bar`, `accounts.quota.show_status_bar`). The startup
-header can be turned off with `repl.show_chat_header = false`. Agent responses
-appear as an `RO` block with Markdown headings, bullets, fenced code (with a
-gutter and language label) and diffs (keeping their `+`/`-` markers, so color is
-never the only signal). Piped input, CI and `TERM=dumb` get plain text with no
-escape codes.
+In a terminal the input sits in a rounded box. A status line under it shows
+provider, accounts, model, effort, routing, reported quota (`Quota: N/A` when
+unknown) and git branch (`repl.show_status_bar`,
+`accounts.quota.show_status_bar`); the slash menu takes its place while a
+command is typed. A sent prompt stays on screen as `> text`. The startup
+header can be turned off with `repl.show_chat_header = false`.
+
+Each agent response starts with a header marked per provider, `● claude`
+(orange) or `◆ agy` (blue), followed by the account, model and effort of
+that run. Tool calls appear as `⏺ Tool(detail)` and a failed one adds
+`⎿ <first line of the error>`. While RO prepares and the agent works, one
+`✻ <stage>… · 3s · Ctrl+C to stop` line shows progress; with `--verbose`,
+and in piped sessions, each stage prints as `◦ Stage · detail`. Responses
+keep Markdown headings, bullets, fenced code (with a gutter and language
+label) and diffs (keeping their `+`/`-` markers, so color is never the only
+signal). `RO_ASCII=1` (also a non-UTF-8 locale or `TERM=linux`) uses ASCII
+marks instead. Piped input, CI and `TERM=dumb` get plain text with no box and
+no escape codes.

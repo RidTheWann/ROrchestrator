@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/account"
@@ -200,3 +202,110 @@ func (e *Engine) ProfileDirOf(a *account.Account) string {
 }
 
 func nowUTC() time.Time { return time.Now().UTC() }
+
+// onceSet reports each key as new exactly once (safe for concurrent use).
+type onceSet struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func (s *onceSet) first(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen[key] {
+		return false
+	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	s.seen[key] = true
+	return true
+}
+
+// inheritPersonal prepares what an isolated Claude account inherits from
+// the personal Claude Code configuration for this run (MCP servers, enabled
+// plugins, personal skills, commands and agents) and sets it on req. Without
+// it they are invisible to the account, which has its own
+// CLAUDE_CONFIG_DIR. Problems are warnings and never fail the task.
+func (e *Engine) inheritPersonal(ctx context.Context, p provider.Provider, providerName string, a *account.Account, workDir string, req *provider.TaskRequest) {
+	if providerName != "claude" || a == nil || a.Isolation != account.IsolationConfigDir || e.Accounts == nil || e.Cfg == nil {
+		return
+	}
+	inh := e.Cfg.Accounts.Inherit
+	opts := account.InheritOptions{MCPServers: inh.MCPServers, Plugins: inh.Plugins, Personal: inh.Skills}
+	if req.Permission == provider.PermReadOnly {
+		// Read-only runs pre-approve only Read, Grep and Glob, so MCP
+		// tools could never be used there: do not start the servers.
+		opts.MCPServers = false
+	}
+	if !opts.MCPServers && !opts.Plugins && !opts.Personal {
+		return
+	}
+	personal := e.PersonalClaude
+	if personal.ConfigDir == "" {
+		var err error
+		if personal, err = account.PersonalClaudeFrom(os.Environ()); err != nil {
+			e.inheritWarn("personal", "personal Claude Code configuration not inherited: "+err.Error())
+			return
+		}
+	}
+	in, err := e.Accounts.PrepareInherited(a, personal, []string{e.Root, workDir}, opts)
+	if err != nil {
+		e.inheritWarn("prepare:"+a.ID, fmt.Sprintf("account %s does not inherit your personal Claude Code configuration: %v", a.ID, err))
+		return
+	}
+	for _, pr := range in.Problems {
+		e.inheritWarn("problem:"+a.ID+":"+pr, fmt.Sprintf("account %s: could not inherit personal %s", a.ID, pr))
+	}
+	if in.Empty() {
+		return
+	}
+	inst, err := p.Detect(ctx)
+	if err != nil {
+		return
+	}
+	caps := inst.Capabilities
+	if in.MCPConfig != "" && !caps.Has("--mcp-config") {
+		e.inheritWarn("no-mcp-config", "your personal MCP servers are not passed on: this Claude Code version has no --mcp-config flag (update it with `claude update`)")
+		in.MCPConfig, in.MCPServers = "", nil
+	}
+	if len(in.PluginDirs) > 0 && !caps.Has("--plugin-dir") {
+		e.inheritWarn("no-plugin-dir", "your personal plugins and skills are not passed on: this Claude Code version has no --plugin-dir flag (update it with `claude update`)")
+		in.PluginDirs, in.Plugins, in.Personal = nil, nil, nil
+	}
+	req.MCPConfig, req.PluginDirs = in.MCPConfig, in.PluginDirs
+	if e.mcpNotes.first("loaded:" + a.ID) {
+		var parts []string
+		if len(in.MCPServers) > 0 {
+			parts = append(parts, "MCP "+strings.Join(in.MCPServers, ", "))
+		}
+		if len(in.Plugins) > 0 {
+			parts = append(parts, "plugins "+strings.Join(in.Plugins, ", "))
+		}
+		for _, d := range []string{"skills", "commands", "agents"} {
+			if n := in.Personal[d]; n > 0 {
+				parts = append(parts, fmt.Sprintf("%d %s", n, d))
+			}
+		}
+		if len(parts) > 0 {
+			e.Out.Info(fmt.Sprintf("account %s inherits from your personal Claude Code config: %s", a.ID, strings.Join(parts, "; ")))
+		}
+	}
+	if req.Permission != provider.PermFull && len(in.MCPServers) > 0 {
+		if need := account.MCPServersNeedingApproval(in.MCPServers, req.AllowedTools); len(need) > 0 {
+			rules := make([]string, len(need))
+			for i, n := range need {
+				rules[i] = fmt.Sprintf("%q", "mcp__"+n)
+			}
+			e.inheritWarn("approve:"+strings.Join(need, ","), fmt.Sprintf(
+				"tools of MCP server(s) %s need approval, which a headless run cannot ask for, so Claude Code will deny them; to allow them, add to your user config: [permissions] claude_allowed_tools = [%s]",
+				strings.Join(need, ", "), strings.Join(rules, ", ")))
+		}
+	}
+}
+
+func (e *Engine) inheritWarn(key, msg string) {
+	if e.mcpNotes.first("warn:" + key) {
+		e.Out.Warn(msg)
+	}
+}

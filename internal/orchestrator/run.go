@@ -975,6 +975,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		Timeout: a.timeout, KillGrace: e.Cfg.Execution.KillGrace.Duration, ExtraArgs: pc.ExtraArgs,
 		AllowedTools: e.Cfg.Permissions.ClaudeAllowedTools, DisallowedTools: e.Cfg.Permissions.ClaudeDisallowedTools,
 	}
+	e.inheritPersonal(ctx, p, a.provider, a.acct, a.workDir, &req)
 	if a.resumed {
 		req.SessionID = a.sess.ProviderSessionID
 	}
@@ -988,6 +989,9 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	wasPersisted := a.sess != nil && (a.sess.ProviderSessionID != "" || a.sess.PendingTransfer())
 	if a.sess != nil {
 		sessStore.BeginExecution(a.sess, rep.RunID, a.role)
+	}
+	if ir, ok := e.Out.(InvocationReporter); ok {
+		ir.Invocation(InvocationInfo{Provider: a.provider, Account: accountID(a.acct), Model: model, Effort: effort, Role: a.role})
 	}
 	ch, err := p.Execute(ctx, req)
 	if err == nil {

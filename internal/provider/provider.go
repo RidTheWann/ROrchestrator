@@ -287,7 +287,12 @@ type TaskRequest struct {
 	// allow-lists (Claude Code). Ignored by others.
 	AllowedTools    []string
 	DisallowedTools []string
-	ExtraArgs       []string
+	// MCPConfig is a JSON file of extra MCP servers and PluginDirs are extra
+	// plugin directories, for CLIs that support them for one session
+	// (Claude Code --mcp-config and --plugin-dir). Ignored by others.
+	MCPConfig  string
+	PluginDirs []string
+	ExtraArgs  []string
 }
 
 // EventType classifies normalized agent events.

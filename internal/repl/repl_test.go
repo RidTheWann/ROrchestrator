@@ -273,7 +273,7 @@ func TestREPLSlashCommandsAndSessionContinuity(t *testing.T) {
 
 	out := stdout.String()
 	for _, want := range []string{
-		"RORCHESTRATOR",
+		"Type a task, /help for commands",
 		"Interactive commands",
 		"Claude Code",
 		"Antigravity",

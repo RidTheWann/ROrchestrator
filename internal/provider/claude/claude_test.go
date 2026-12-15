@@ -211,3 +211,34 @@ func TestDocumentedModelsAndSelection(t *testing.T) {
 		t.Fatalf("documented models: %+v", sel)
 	}
 }
+
+func TestBuildArgsInheritedMCPAndPlugins(t *testing.T) {
+	caps := ParseCapabilities(providertest.ClaudeHelp)
+	req := provider.TaskRequest{MCPConfig: "/p/ro-inherited/mcp.json", PluginDirs: []string{"/plugins/a", "/p/ro-inherited/personal-plugin"}}
+	args, err := BuildArgs(req, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	want := "-p --mcp-config /p/ro-inherited/mcp.json --plugin-dir /plugins/a --plugin-dir /p/ro-inherited/personal-plugin --output-format stream-json"
+	if !strings.HasPrefix(joined, want) {
+		t.Fatalf("args %q, want prefix %q", joined, want)
+	}
+	// --mcp-config is variadic: the next argument must be a flag.
+	for i, a := range args {
+		if a == "--mcp-config" && (i+2 >= len(args) || !strings.HasPrefix(args[i+2], "--")) {
+			t.Fatalf("--mcp-config not followed by a flag: %q", joined)
+		}
+	}
+	args, err = BuildArgs(provider.TaskRequest{}, caps)
+	if err != nil || strings.Contains(strings.Join(args, " "), "--mcp-config") || strings.Contains(strings.Join(args, " "), "--plugin-dir") {
+		t.Fatalf("%v %v", args, err)
+	}
+	old := ParseCapabilities(strings.NewReplacer("--mcp-config", "--other-a", "--plugin-dir", "--other-b").Replace(providertest.ClaudeHelp))
+	if _, err := BuildArgs(provider.TaskRequest{MCPConfig: "/x"}, old); !errors.Is(err, provider.ErrUnsupported) {
+		t.Fatalf("mcp-config without the flag: %v", err)
+	}
+	if _, err := BuildArgs(provider.TaskRequest{PluginDirs: []string{"/x"}}, old); !errors.Is(err, provider.ErrUnsupported) {
+		t.Fatalf("plugin-dir without the flag: %v", err)
+	}
+}

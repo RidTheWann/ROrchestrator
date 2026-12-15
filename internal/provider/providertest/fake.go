@@ -14,7 +14,10 @@
 //	FAKE_AGY_VERSION version printed by `agy --version` (default 1.5.9)
 //	FAKE_AGY_MODELS  output of `agy models` (default: AgyModelsFixture)
 //	FAKE_SCENARIO for agy also accepts usage_api_key, usage_slow,
-//	               usage_unknown_command, models_fail, unverifiable_auth
+//	               usage_unknown_command, models_fail, unverifiable_auth,
+//	               mcp_add_fail
+//	FAKE_AGY_STATE   JSON file holding agy's MCP servers and plugins for
+//	                 `agy mcp list|add` and `agy plugin list|import`
 //
 // With CLAUDE_CONFIG_DIR set, the fake claude behaves like a real profile:
 // `auth login` marks the directory signed in, and `auth status` reports
@@ -28,6 +31,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +42,7 @@ const ClaudeHelp = `Usage: claude [options] [command] [prompt]
 Options:
   --allowedTools, --allowed-tools <tools...>  Comma or space-separated list of tool names to allow
   --disallowedTools, --disallowed-tools <tools...>
+  --mcp-config <configs...>  Load MCP servers from JSON files or strings (space-separated)
   --input-format <format>  Input format (only works with --print): "text" (default), or "stream-json"
   --model <model>          Model for the current session.
   --effort <level>         Effort level for the current session
@@ -45,6 +50,7 @@ Options:
   --output-format <format> Output format (only works with --print): "text" (default), "json" (single result), or "stream-json" (realtime streaming)
   --permission-mode <mode> Permission mode to use for the session (choices: "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
   --permission-prompts <target>
+  --plugin-dir <path>      Load a plugin from a directory or .zip for this session only (repeatable: --plugin-dir A --plugin-dir B.zip) (default: [])
   -p, --print              Print response and exit (useful for pipes).
   -r, --resume [value]     Resume a conversation by session ID
   --verbose                Override verbose mode setting from config
@@ -384,6 +390,9 @@ func fakeAgy(args []string) int {
 	case len(args) >= 1 && args[0] == "logout":
 		record(args, "")
 		return 0
+	case len(args) >= 2 && (args[0] == "mcp" || args[0] == "plugin"):
+		record(args, "")
+		return fakeAgyConfig(args, scenario)
 	case len(args) >= 1 && args[0] == "models":
 		record(args, "")
 		if scenario == "models_fail" {
@@ -454,4 +463,119 @@ func fakeAgy(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// AgyState is the fake agy's configuration (FAKE_AGY_STATE).
+type AgyState struct {
+	MCP     map[string][]string `json:"mcp"`     // name -> agy mcp add arguments after the name's flags
+	Plugins []string            `json:"plugins"` // installed plugin names
+	Imports []string            `json:"imports"` // agy plugin import sources, in order
+}
+
+// ReadAgyState reads the fake agy's configuration.
+func ReadAgyState(t testing.TB, path string) AgyState {
+	t.Helper()
+	var st AgyState
+	if b, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(b, &st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return st
+}
+
+func fakeAgyConfig(args []string, scenario string) int {
+	path := os.Getenv("FAKE_AGY_STATE")
+	var st AgyState
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	save := func() int {
+		b, _ := json.Marshal(st)
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	}
+	switch args[0] + " " + args[1] {
+	case "mcp list":
+		fmt.Println("NAME           TYPE   STATUS   COMMAND/URL")
+		names := make([]string, 0, len(st.MCP))
+		for n := range st.MCP {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			fmt.Printf("%-14s stdio  enabled  %s\n", n, strings.Join(st.MCP[n], " "))
+		}
+		return 0
+	case "mcp add":
+		if scenario == "mcp_add_fail" {
+			fmt.Fprintln(os.Stderr, "Error: could not save MCP configuration")
+			return 1
+		}
+		rest := args[2:]
+		for len(rest) > 0 && strings.HasPrefix(rest[0], "-") && rest[0] != "--" {
+			if len(rest) < 2 {
+				fmt.Fprintln(os.Stderr, "Error: flag needs a value")
+				return 2
+			}
+			rest = rest[2:]
+		}
+		if len(rest) < 2 {
+			fmt.Fprintln(os.Stderr, "Error: usage: agy mcp add [flags] <name> <commandOrUrl> [args...]")
+			return 2
+		}
+		if st.MCP == nil {
+			st.MCP = map[string][]string{}
+		}
+		st.MCP[rest[0]] = args[2:]
+		fmt.Println("Added MCP server " + rest[0])
+		return save()
+	case "plugin list":
+		b, _ := json.Marshal(func() []map[string]string {
+			out := []map[string]string{}
+			for _, p := range st.Plugins {
+				out = append(out, map[string]string{"name": p})
+			}
+			return out
+		}())
+		fmt.Println(string(b))
+		return 0
+	case "plugin import":
+		if len(args) < 3 {
+			fmt.Fprintln(os.Stderr, "Error: unknown import source or invalid path: ")
+			return 1
+		}
+		src := args[2]
+		st.Imports = append(st.Imports, src)
+		if src == "claude" {
+			// Like agy, import every plugin installed in Claude Code.
+			var f struct {
+				Plugins map[string]json.RawMessage `json:"plugins"`
+			}
+			b, _ := os.ReadFile(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "plugins", "installed_plugins.json"))
+			_ = json.Unmarshal(b, &f)
+			for n := range f.Plugins {
+				base, _, _ := strings.Cut(n, "@")
+				st.Plugins = append(st.Plugins, base)
+			}
+			fmt.Printf("Imported %d plugins from Claude Code\n", len(f.Plugins))
+			return save()
+		}
+		var m struct {
+			Name string `json:"name"`
+		}
+		b, err := os.ReadFile(filepath.Join(src, ".claude-plugin", "plugin.json"))
+		if err != nil || json.Unmarshal(b, &m) != nil || m.Name == "" {
+			fmt.Fprintln(os.Stderr, "Error: unknown import source or invalid path: "+src)
+			return 1
+		}
+		st.Plugins = append(st.Plugins, m.Name)
+		fmt.Println("Imported " + m.Name)
+		return save()
+	}
+	fmt.Fprintln(os.Stderr, "Error: unknown subcommand")
+	return 2
 }

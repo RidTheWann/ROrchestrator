@@ -3,6 +3,57 @@
 All notable changes to ROrchestrator are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); dates are release dates (UTC).
 
+## [Unreleased]
+
+### Added
+
+- **Isolated Claude accounts inherit your personal Claude Code setup.** An
+  account with its own `CLAUDE_CONFIG_DIR` used to see none of the MCP
+  servers, plugins and skills you set up for `claude` outside ROrchestrator.
+  Each run now passes them on with Claude Code's per-session flags, reading
+  the personal configuration only:
+  - MCP servers of user scope and of the project's local scope, as
+    `--mcp-config <profile>/ro-inherited/mcp.json` (owner-only; not in
+    read-only runs).
+  - Installed plugins enabled for the project, as `--plugin-dir`, with their
+    MCP servers, skills, commands, agents and hooks.
+  - Personal `skills/`, `commands/` and `agents/`, copied into a plugin named
+    `personal` (refreshed only when a file changed).
+  The account's own servers and plugins win on a name clash. Each run says
+  once what was inherited, and warns when MCP tools would be denied because
+  a headless run cannot ask for approval, with the
+  `permissions.claude_allowed_tools` entry that allows them. Configure with
+  `[accounts.inherit]` `mcp_servers`, `plugins`, `skills` (all on by
+  default). Native Claude logins already use the personal configuration and
+  are unchanged. See
+  [docs/accounts.md](docs/accounts.md#what-an-isolated-account-inherits).
+- **`RO accounts sync-agy`** gives the Antigravity CLI the same setup. agy
+  has no per-session flag for MCP servers or plugins, so this command adds
+  what agy lacks to agy's own configuration with agy's own commands, after
+  showing the plan (`--dry-run` to only look, `--yes` without a terminal):
+  `agy mcp add` for each missing personal MCP server (stdio and http; values
+  of environment variables and headers are never printed), `agy plugin
+  import claude` for missing enabled plugins, and `agy plugin import` of a
+  `personal` plugin with your skills, commands and agents. Servers and
+  plugins agy already has are never changed; nothing changes when
+  `agy mcp list` or `agy plugin list --json` fails.
+
+### Changed
+
+- **Interactive mode looks like Claude Code and agy.** In a terminal the
+  input sits in a rounded box with the status line under it, and a sent
+  prompt stays as `> text`. Each response starts with a header marked and
+  colored per provider (`● claude` orange, `◆ agy` blue) with the account,
+  model and effort of the run; tool calls show as `⏺ Tool(detail)` and
+  failed ones as `⎿ error`. Preparation stages collapse into one
+  `✻ <stage>… · 3s · Ctrl+C to stop` line (each still prints with
+  `--verbose` and in piped sessions, now as `◦ Stage · detail` instead of
+  `[RO ROUTER]`-style tags). The startup banner is a box titled
+  `RO <version>` with the project, the account each provider uses, and the
+  cache and routing state; the task summary starts with `✓ Done`,
+  `✗ Failed` or `! No changes` and the reported cost. ASCII marks with
+  `RO_ASCII=1`; piped sessions stay plain.
+
 ## [1.0.0] — 2026-12-15
 
 First stable release. Configuration files, session records, caches and
