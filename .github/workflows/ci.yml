@@ -56,6 +56,11 @@ jobs:
         run: |
           go mod tidy
           git diff --exit-code -- go.mod go.sum
+      # Pinned so a new release of a tool cannot turn CI red on its own.
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   test:
     name: Test (${{ matrix.os }}, Go ${{ matrix.go }})
