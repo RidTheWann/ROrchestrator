@@ -169,12 +169,20 @@ type Decision struct {
 	ProviderReport *ProviderDecisionReport `json:"provider_report,omitempty"`
 }
 
+// The classifier understands English and Indonesian.
 var (
-	questionStart = regexp.MustCompile(`(?i)^\s*(what|why|how|where|which|who|when|does|do|is|are|can|could|should|explain|describe|summari[sz]e|tell me|show me|list)\b`)
+	questionStart = regexp.MustCompile(`(?i)^\s*(what|why|how|where|which|who|when|does|do|is|are|can|could|should|explain|describe|summari[sz]e|tell me|show me|list|` +
+		`apa|apakah|kenapa|mengapa|bagaimana|gimana|dimana|di mana|kapan|siapa|berapa|bisakah|jelaskan|jelasin|terangkan|ceritakan|tunjukkan|rangkum(kan)?|ringkas(kan)?)\b`)
 	// strongQuestion starts are questions even when they mention identifiers
 	// that look like verbs ("Where is Add implemented?").
-	strongQuestion = regexp.MustCompile(`(?i)^\s*(what|why|where|which|who|when|explain|describe|summari[sz]e|how (does|do|is|are|can|did|would)|is there|are there|does|do)\b`)
-	actionWords    = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|fix|change|modify|update|remove|delete|rename|refactor|migrate|replace|introduce|support|convert|upgrade|optimi[sz]e)\b`)
+	strongQuestion = regexp.MustCompile(`(?i)^\s*(what|why|where|which|who|when|explain|describe|summari[sz]e|how (does|do|is|are|can|did|would)|is there|are there|does|do|` +
+		`apa itu|apa maksud|apakah|kenapa|mengapa|dimana|di mana|jelaskan|jelasin|terangkan)\b`)
+	actionWords = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|fix|change|modify|update|remove|delete|rename|refactor|migrate|replace|introduce|support|convert|upgrade|optimi[sz]e|` +
+		`tambah(kan|in)?|buatkan|buatin|bikin(kan|in)?|perbaiki|benerin|betulkan|ubah(lah)?|ganti(kan|in)?|hapus(kan|in)?|implementasi(kan)?|tuliskan|pasang(kan)?|perbarui|rapikan|rapihin)\b`)
+	// smallTalkRe is a greeting or thanks with nothing to do: it is answered
+	// as a simple question (cheapest model, read-only).
+	smallTalkRe = regexp.MustCompile(`(?i)^\s*(hi|hello|hey|hai|halo|hallo|helo|yo|good (morning|afternoon|evening)|selamat (pagi|siang|sore|malam)|pagi|siang|sore|malam|` +
+		`thanks?( you| a lot| so much)?|thank you|thx|ty|makasih|terima ?kasih|trims|apa kabar|gimana kabar|bye|goodbye|dadah)\b[\s\p{P}\p{S}]*(\p{L}+[\s\p{P}\p{S}]*){0,3}$`)
 	deepDebugRe    = regexp.MustCompile(`(?i)\b(race condition|deadlock|memory leak|heisenbug|intermittent|flaky|data corruption|segfault|stack overflow|concurren(t|cy)|production incident|root[- ]cause)\b`)
 	extremeScopeRe = regexp.MustCompile(`(?i)\b(exhaustive(ly)?|in[- ]depth|deep[- ]dive|comprehensive (analysis|audit|review)|formal(ly)? (proof|verif)|prove that|extremely (complex|difficult)|root[- ]cause analysis across)\b`)
 )
@@ -185,11 +193,14 @@ var typeKeywords = []struct {
 }{
 	{TypeReview, []string{"review", "audit", "inspect the changes", "code review"}},
 	{TypeArchitecture, []string{"architecture", "architect", "design a", "design the", "system design", "trade-off", "tradeoff", "propose", "evaluate options", "high-level plan", "roadmap"}},
-	{TypeBugfix, []string{"fix", "bug", "crash", "error", "exception", "fails", "failing", "broken", "regression", "incorrect", "wrong", "panic", "doesn't work", "does not work", "issue"}},
-	{TypeRefactor, []string{"refactor", "restructure", "rename", "extract", "clean up", "cleanup", "simplify", "deduplicate", "reorganize", "split", "migrate"}},
-	{TypeTest, []string{"add tests", "write tests", "unit test", "test coverage", "coverage", "integration test", "e2e"}},
-	{TypeDocs, []string{"readme", "documentation", "document ", "docstring", "comments", "changelog", "docs"}},
-	{TypeFeature, []string{"add", "implement", "create", "build", "support", "introduce", "new feature", "endpoint", "command"}},
+	{TypeBugfix, []string{"fix", "bug", "crash", "error", "exception", "fails", "failing", "broken", "regression", "incorrect", "wrong", "panic", "doesn't work", "does not work", "issue",
+		"perbaiki", "benerin", "betulkan", "gagal", "rusak", "tidak jalan", "gak jalan", "ga jalan", "nggak jalan", "tidak berfungsi"}},
+	{TypeRefactor, []string{"refactor", "restructure", "rename", "extract", "clean up", "cleanup", "simplify", "deduplicate", "reorganize", "split", "migrate",
+		"rapikan", "rapihin", "sederhanakan"}},
+	{TypeTest, []string{"add tests", "write tests", "unit test", "test coverage", "coverage", "integration test", "e2e", "tambahkan tes", "tambahkan test", "buatkan tes", "buatkan test"}},
+	{TypeDocs, []string{"readme", "documentation", "document ", "docstring", "comments", "changelog", "docs", "dokumentasi"}},
+	{TypeFeature, []string{"add", "implement", "create", "build", "support", "introduce", "new feature", "endpoint", "command",
+		"tambah", "buatkan", "buatin", "bikin", "implementasi", "fitur baru"}},
 }
 
 var securityWords = []string{"security", "vulnerab", "auth", "login", "password", "credential", "secret", "token", "crypto",
@@ -204,7 +215,10 @@ func Classify(task string, candidateFiles int) Classification {
 	c := Classification{Type: TypeFeature}
 	isQuestion := strongQuestion.MatchString(task) ||
 		(questionStart.MatchString(task) || strings.HasSuffix(strings.TrimSpace(task), "?")) && !actionWords.MatchString(task)
-	if isQuestion {
+	if smallTalkRe.MatchString(task) {
+		c.Type = TypeQuestion
+		c.Signals = append(c.Signals, "small talk: a greeting or thanks")
+	} else if isQuestion {
 		c.Type = TypeQuestion
 		c.Signals = append(c.Signals, "phrased as a question without change verbs")
 	} else {

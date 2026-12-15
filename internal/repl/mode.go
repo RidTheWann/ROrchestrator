@@ -2,6 +2,7 @@ package repl
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -107,11 +108,11 @@ func (r *REPL) modeLabel() string {
 
 // modeHelp describes each permission mode for /mode.
 var modeHelp = []struct{ name, policy, desc string }{
-	{"manual", config.PolicyEdit, "file edits are approved; other tools only when pre-approved (permissions.claude_allowed_tools)"},
-	{"auto", config.PolicyAuto, "the agent's own auto mode approves safe actions and blocks risky ones (Claude Code --permission-mode auto, agy --mode auto)"},
-	{"read-only", config.PolicyReadOnly, "read and search only, no changes"},
-	{"bypass", config.PolicyFull, "no permission checks; RO's deny list still blocks rm -rf, sudo, git push, curl, wget, git reset --hard"},
-	{"ultra", config.PolicyUltra, "no permission checks and no deny list: the agent may run anything"},
+	{"manual", config.PolicyEdit, "edits approved; other tools only if pre-approved"},
+	{"auto", config.PolicyAuto, "the agent's auto mode approves safe actions"},
+	{"read-only", config.PolicyReadOnly, "read and search only"},
+	{"bypass", config.PolicyFull, "no permission checks; RO's deny list applies"},
+	{"ultra", config.PolicyUltra, "no permission checks and no deny list"},
 }
 
 // cmdMode implements /mode [manual|auto|read-only|bypass|ultra].
@@ -132,19 +133,20 @@ func (r *REPL) cmdMode(args []string) {
 	}
 	r.out.Section("Permission mode")
 	cur := r.mode()
-	rows := make([][]string, 0, len(modeHelp))
-	for _, h := range modeHelp {
-		name := h.name
-		if h.policy == cur {
-			name = r.out.Cyan("● " + name)
-		} else {
-			name = "  " + name
-		}
-		rows = append(rows, []string{name, h.desc})
+	mark := "●"
+	if r.out.ASCII() {
+		mark = "*"
 	}
-	r.out.Rows(rows)
+	for _, h := range modeHelp {
+		line := fmt.Sprintf("    %-10s %s", h.name, r.out.Dim(h.desc))
+		if h.policy == cur {
+			line = "  " + r.out.Cyan(mark+" "+fmt.Sprintf("%-10s", h.name)) + " " + h.desc
+		}
+		r.out.Println(line)
+	}
 	r.out.Println(r.out.Dim("  Switch with /mode <name> or Shift+Tab. Questions and reviews always run read-only."))
-	r.out.Println(r.out.Dim("  Default for every session: [permissions] policy = \"edit\" | \"auto\" | \"full\" | \"ultra\" in your user config."))
+	r.out.Println(r.out.Dim("  Default: [permissions] policy = \"edit\" | \"auto\" | \"full\" | \"ultra\""))
+	r.out.Println(r.out.Dim("  in your user config (full = bypass)."))
 	r.out.Println()
 }
 

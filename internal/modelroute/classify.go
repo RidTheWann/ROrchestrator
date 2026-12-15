@@ -191,7 +191,8 @@ func bump(profile string) string {
 	return profile
 }
 
-var actionRe = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|support|introduce|endpoint|command|feature)\b`)
+var actionRe = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|support|introduce|endpoint|command|feature|` +
+	`tambah(kan|in)?|buatkan|buatin|bikin(kan|in)?|implementasi(kan)?|tuliskan|fitur)\b`)
 
 func actionHint(task string) bool { return actionRe.MatchString(task) }
 

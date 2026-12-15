@@ -54,6 +54,18 @@ All notable changes to ROrchestrator are listed here. Versions follow
   so nothing is blocked. Both bypass modes need a confirmation: `--yes`,
   or choosing them with `/mode`.
 
+- **Light chat goes to the cheapest model.** Claude Code runs now use
+  `--model haiku` for simple questions and small talk and `--model sonnet`
+  for normal tasks, keeping your default model for complex ones; agy
+  already picks from every model `agy models` lists (flash for light
+  chat). Pin or turn off a tier in `[router.models.claude]`; a model set in
+  `providers.claude.model` or on the account turns the aliases off.
+- **Indonesian prompts and small talk are understood by the router.**
+  `jelaskan`, `apa itu`, `kenapa` are questions; `buatkan`, `tambahkan`,
+  `bikin` are changes; `perbaiki` is a fix. A greeting or thanks (`halo`,
+  `terima kasih`) is answered read-only by the fastest model instead of
+  being treated as a code change.
+
 ### Changed
 
 - **Balanced routing** (`[router.provider_selection] balance`, on by

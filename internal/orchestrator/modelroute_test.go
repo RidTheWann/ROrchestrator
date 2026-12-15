@@ -67,9 +67,9 @@ func TestRouterSendsEffortToClaude(t *testing.T) {
 	if got := flagValue(calls[0].Args, "--effort"); got != "low" || rep.Route.Effort != "low" {
 		t.Fatalf("simple question: --effort %q (route %+v), want low", got, rep.Route)
 	}
-	// Claude has no model list: no automatic --model without a tier pin.
-	if flagValue(calls[0].Args, "--model") != "" {
-		t.Fatalf("unexpected --model: %v", calls[0].Args)
+	// Claude has no model list: a simple question uses its cheapest alias.
+	if got := flagValue(calls[0].Args, "--model"); got != "haiku" {
+		t.Fatalf("--model %q, want haiku: %v", got, calls[0].Args)
 	}
 	if rep.Invocations[0].Effort != "low" {
 		t.Fatalf("invocation effort not recorded: %+v", rep.Invocations[0])
@@ -256,4 +256,42 @@ func agyCaps(t *testing.T, eng *Engine) provider.Capabilities {
 		t.Fatal(err)
 	}
 	return inst.Capabilities
+}
+
+func TestClaudeModelAliasesPerTier(t *testing.T) {
+	e := setup(t, "success")
+	e.cfg.Review.CrossReview = "off"
+	eng := e.engine(t)
+	if _, err := eng.Run(context.Background(), RunOptions{Task: "halo", Agent: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	calls := taskCalls(t, e.rec)
+	if got := flagValue(calls[len(calls)-1].Args, "--model"); got != "haiku" {
+		t.Fatalf("small talk: --model %q, want haiku", got)
+	}
+	if _, err := eng.Run(context.Background(), RunOptions{Task: "Add a Sub function to calc.go next to Add", Agent: "claude", NewSession: true}); err != nil {
+		t.Fatal(err)
+	}
+	calls = taskCalls(t, e.rec)
+	if got := flagValue(calls[len(calls)-1].Args, "--model"); got != "sonnet" {
+		t.Fatalf("normal change: --model %q, want sonnet", got)
+	}
+	// The user's own tier pin, or a model chosen for the provider, wins.
+	e.cfg.Router.Models = map[string]map[string]string{"claude": {"fast": ""}}
+	if _, err := eng.Run(context.Background(), RunOptions{Task: "What does calc.go do?", Agent: "claude", NewSession: true}); err != nil {
+		t.Fatal(err)
+	}
+	calls = taskCalls(t, e.rec)
+	if got := flagValue(calls[len(calls)-1].Args, "--model"); got != "" {
+		t.Fatalf("fast pinned to the CLI default: --model %q", got)
+	}
+	e.cfg.Router.Models = nil
+	e.cfg.ProviderConfig("claude").Model = "my-model"
+	if _, err := eng.Run(context.Background(), RunOptions{Task: "What does calc.go do?", Agent: "claude", NewSession: true}); err != nil {
+		t.Fatal(err)
+	}
+	calls = taskCalls(t, e.rec)
+	if got := flagValue(calls[len(calls)-1].Args, "--model"); got != "my-model" {
+		t.Fatalf("provider model: --model %q", got)
+	}
 }

@@ -74,3 +74,27 @@ func TestCollaborationOnComplexChanges(t *testing.T) {
 		t.Fatal("always: no collaboration")
 	}
 }
+
+func TestClassifyIndonesianAndSmallTalk(t *testing.T) {
+	for task, want := range map[string]string{
+		"halo":                                   TypeQuestion,
+		"terima kasih banyak ya":                 TypeQuestion,
+		"Thanks!":                                TypeQuestion,
+		"apa itu UGC di roblox?":                 TypeQuestion,
+		"jelaskan file main.go":                  TypeQuestion,
+		"kenapa export.py error?":                TypeQuestion,
+		"buatkan fungsi tambah di calc.go":       TypeFeature,
+		"bikin script blender untuk export fbx":  TypeFeature,
+		"tolong perbaiki error di export.py":     TypeBugfix,
+		"rapikan kode di main.go":                TypeRefactor,
+		"Hello world program in Go":              TypeFeature,
+		"hi can you add a login page to the app": TypeFeature,
+	} {
+		if got := Classify(task, 0).Type; got != want {
+			t.Errorf("Classify(%q) = %s, want %s", task, got, want)
+		}
+	}
+	if p := Classify("halo", 0).Profile; p != ProfileSimple {
+		t.Fatalf("small talk profile %s", p)
+	}
+}

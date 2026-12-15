@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/RidTheWann/ROrchestrator/internal/config"
+	"github.com/RidTheWann/ROrchestrator/internal/provider/providertest"
 )
 
 func TestShellCommandAndModeCycle(t *testing.T) {
@@ -58,5 +59,32 @@ func TestShellCommandAndModeCycle(t *testing.T) {
 	r.cycleMode()
 	if r.mode() != config.PolicyEdit {
 		t.Fatalf("after ultra: %q", r.mode())
+	}
+}
+
+func TestBypassModeRunsWithoutYes(t *testing.T) {
+	root, rec := newTestRepo(t, "edit")
+	cfg := config.Default()
+	cfg.Review.CrossReview = "off"
+	cfg.Router.Collaboration = "off"
+	script := "/mode bypass\n/provider claude\nAdd a Sub function to calc.go next to Add\n/exit\n"
+	var stdout, stderr bytes.Buffer
+	r := New(context.Background(), Options{Root: root, Cfg: cfg, Stdin: strings.NewReader(script),
+		Stdout: &stdout, Stderr: &stderr, ColorMode: "never"})
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	out := stdout.String() + stderr.String()
+	if strings.Contains(out, "--yes") || !strings.Contains(out, "bypass permissions") {
+		t.Fatalf("bypass mode did not run the task:\n%s", out)
+	}
+	ran := false
+	for _, r := range providertest.ReadRecords(t, rec) {
+		if strings.Contains(strings.Join(r.Args, " "), "--permission-mode bypassPermissions") {
+			ran = true
+		}
+	}
+	if !ran {
+		t.Fatal("no Claude Code run with bypassPermissions")
 	}
 }

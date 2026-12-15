@@ -190,13 +190,15 @@ Tasks are classified with local rules: task type, complexity, risk, scope and ke
 | System architecture | critical | reasoning | xhigh |
 | Extremely complex / in-depth analysis | extreme | reasoning | max |
 
+Rules understand English and Indonesian (`jelaskan`, `apa itu`, `kenapa` ask; `buatkan`, `tambahkan`, `bikin` build; `perbaiki` fixes; `rapikan` refactors). Small talk — a greeting or thanks such as `halo`, `hi`, `terima kasih` — is a simple question: read-only, the fastest model, low effort.
+
 A high-risk area (auth, credentials, payments, migrations, ...) raises the profile one step. When classification confidence is low, the request is treated as **ambiguous**: the default model and `router.thinking_effort.default` are used.
 
 ### Model selection
 
 - **Capability registry**: the Model Router reads model facts from the model capability registry (`internal/modelcap`, see [models.md](models.md)). The registry stores what the CLIs report, with tri-state capabilities (`supported` / `unsupported` / `unknown`). It never routes; the routing rules below decide.
 - **Antigravity**: candidates are only the models `agy models` lists for the signed-in account. The list is cached per identity in `<state dir>/models.json` (`router.model_selection.discovery_ttl`, default `6h`). Added and removed models are reported. No model is ever invented. Within the chosen tier, a model that reports the recommended effort level is preferred.
-- **Claude Code**: has no command that lists models. Automatic selection uses only a tier you pinned (`[router.models.claude] fast = "haiku"`). Otherwise Claude Code's default model is used.
+- **Claude Code**: has no command that lists models, so the router uses the aliases its `--model` help documents: `haiku` for the fast tier and `sonnet` for the balanced tier. The reasoning tier keeps Claude Code's default model, the best one your plan offers. Pin a tier yourself to change it (`[router.models.claude] reasoning = "opus"`), or set it to `""` to keep the default model for that tier. Choosing a model in `providers.claude.model` or for the account turns the aliases off.
 - **Quota-aware** (`providers.<name>.quota_aware_routing`, default on): a model whose quota group was *reported* as exhausted by `agy usage --json` is skipped.
 - **Conversations keep their model.** A resumed conversation continues with the model it used unless you explicitly override it.
 - **Evidence.** `[RO ROUTER]` prints `Evidence :` lines naming the facts used: which command listed the model and when, whether the tier was pinned or is a heuristic routing hint, and where support for the chosen effort is documented (the model's reported levels or the CLI's `--effort` help).
