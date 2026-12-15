@@ -57,7 +57,103 @@ type Config struct {
 	Storage      Storage              `toml:"storage"`
 	Security     Security             `toml:"security"`
 	Accounts     Accounts             `toml:"accounts"`
+	Router       ModelRouting         `toml:"router"`
 	Providers    map[string]*Provider `toml:"providers"`
+}
+
+// Model routing modes ([router] mode).
+const (
+	RouteManual     = "manual"      // the user chooses model and effort
+	RouteAuto       = "auto"        // ROrchestrator chooses both
+	RouteModelAuto  = "model-auto"  // automatic model, manual effort
+	RouteEffortAuto = "effort-auto" // automatic effort, manual model
+)
+
+// Model tiers used by task profiles.
+const (
+	TierFast      = "fast"
+	TierBalanced  = "balanced"
+	TierReasoning = "reasoning"
+)
+
+// ModelRouting configures automatic model selection and reasoning effort.
+// Selection only ever uses models the provider CLI reports (or the user
+// configured) and effort levels the CLI documents.
+type ModelRouting struct {
+	Mode           string         `toml:"mode"`
+	ModelSelection ModelSelection `toml:"model_selection"`
+	ThinkingEffort ThinkingEffort `toml:"thinking_effort"`
+	// TaskProfiles maps a profile (simple, normal, complex, critical,
+	// extreme) to a model tier and effort level.
+	TaskProfiles map[string]TaskProfile `toml:"task_profiles"`
+	// Models optionally pins a model per provider and tier, e.g.
+	// [router.models.antigravity] fast = "<id from agy models>".
+	Models map[string]map[string]string `toml:"models"`
+}
+
+// ModelSelection configures automatic model choice.
+type ModelSelection struct {
+	Enabled  bool   `toml:"enabled"`
+	Strategy string `toml:"strategy"` // task_complexity
+	// DiscoveryTTL is how long a discovered model list is reused.
+	DiscoveryTTL Duration `toml:"discovery_ttl"`
+}
+
+// ThinkingEffort configures automatic reasoning effort.
+type ThinkingEffort struct {
+	Enabled bool `toml:"enabled"`
+	// Default is used for ambiguous tasks ("" = let the CLI decide).
+	Default string `toml:"default"`
+}
+
+// TaskProfile is the model tier and effort of a task profile.
+type TaskProfile struct {
+	ModelTier string `toml:"model_tier"`
+	Effort    string `toml:"effort"`
+}
+
+// DefaultTaskProfiles are the built-in profiles.
+func DefaultTaskProfiles() map[string]TaskProfile {
+	return map[string]TaskProfile{
+		"simple":   {ModelTier: TierFast, Effort: "low"},
+		"normal":   {ModelTier: TierBalanced, Effort: "medium"},
+		"complex":  {ModelTier: TierReasoning, Effort: "high"},
+		"critical": {ModelTier: TierReasoning, Effort: "xhigh"},
+		"extreme":  {ModelTier: TierReasoning, Effort: "max"},
+	}
+}
+
+// Profile returns a task profile, completing fields the configuration left
+// empty from the built-in profile of the same name.
+func (r ModelRouting) Profile(name string) TaskProfile {
+	def := DefaultTaskProfiles()[name]
+	p, ok := r.TaskProfiles[name]
+	if !ok {
+		return def
+	}
+	if p.ModelTier == "" {
+		p.ModelTier = def.ModelTier
+	}
+	if p.Effort == "" {
+		p.Effort = def.Effort
+	}
+	return p
+}
+
+// ModelAuto reports whether the mode chooses models automatically.
+func (r ModelRouting) ModelAuto(mode string) bool {
+	if mode == "" {
+		mode = r.Mode
+	}
+	return r.ModelSelection.Enabled && (mode == RouteAuto || mode == RouteModelAuto)
+}
+
+// EffortAuto reports whether the mode chooses effort automatically.
+func (r ModelRouting) EffortAuto(mode string) bool {
+	if mode == "" {
+		mode = r.Mode
+	}
+	return r.ThinkingEffort.Enabled && (mode == RouteAuto || mode == RouteEffortAuto)
 }
 
 // Accounts configure multi-account behaviour. The account registry itself
@@ -225,6 +321,11 @@ type Provider struct {
 	Path      string   `toml:"path"`
 	Model     string   `toml:"model"`
 	ExtraArgs []string `toml:"extra_args"`
+	// ModelDiscovery lists the models available to the signed-in account
+	// with the CLI's own command (`agy models`) when the CLI offers one.
+	ModelDiscovery bool `toml:"model_discovery"`
+	// QuotaAwareRouting skips models whose reported quota is exhausted.
+	QuotaAwareRouting bool `toml:"quota_aware_routing"`
 }
 
 // Default returns the built-in default configuration.
@@ -258,11 +359,24 @@ func Default() *Config {
 		Accounts: Accounts{Enabled: true,
 			Quota:   AccountQuota{Enabled: true, RefreshInterval: Duration{5 * time.Minute}, ShowStatusBar: true},
 			Session: AccountSession{PreserveAccountAffinity: true}},
+		Router: ModelRouting{Mode: RouteAuto,
+			ModelSelection: ModelSelection{Enabled: true, Strategy: "task_complexity", DiscoveryTTL: Duration{6 * time.Hour}},
+			ThinkingEffort: ThinkingEffort{Enabled: true, Default: "medium"},
+			TaskProfiles:   DefaultTaskProfiles()},
 		Providers: map[string]*Provider{
-			"claude":      {Enabled: true},
-			"antigravity": {Enabled: true},
+			"claude":      {Enabled: true, ModelDiscovery: true, QuotaAwareRouting: true},
+			"antigravity": {Enabled: true, ModelDiscovery: true, QuotaAwareRouting: true},
 		},
 	}
+}
+
+// ValidEffort reports whether s is a recognized effort level.
+func ValidEffort(s string) bool {
+	switch s {
+	case "low", "medium", "high", "xhigh", "max":
+		return true
+	}
+	return false
 }
 
 // Validate checks enum values and ranges.
@@ -323,6 +437,37 @@ func (c *Config) Validate() error {
 	for _, d := range []struct{ key, v string }{{"accounts.default_claude", c.Accounts.DefaultClaude}, {"accounts.default_antigravity", c.Accounts.DefaultAntigravity}} {
 		if d.v != "" && !validAccountID(d.v) {
 			errs = append(errs, fmt.Sprintf("%s=%q is not a valid account id", d.key, d.v))
+		}
+	}
+	oneOf("router.mode", c.Router.Mode, RouteManual, RouteAuto, RouteModelAuto, RouteEffortAuto)
+	if s := c.Router.ModelSelection.Strategy; s != "" && s != "task_complexity" {
+		errs = append(errs, fmt.Sprintf("router.model_selection.strategy=%q is not supported (task_complexity)", s))
+	}
+	if c.Router.ModelSelection.DiscoveryTTL.Duration < 0 {
+		errs = append(errs, "router.model_selection.discovery_ttl must not be negative")
+	}
+	if d := c.Router.ThinkingEffort.Default; d != "" && !ValidEffort(d) {
+		errs = append(errs, fmt.Sprintf("router.thinking_effort.default=%q must be low, medium, high, xhigh or max", d))
+	}
+	for name, p := range c.Router.TaskProfiles {
+		if _, ok := DefaultTaskProfiles()[name]; !ok {
+			errs = append(errs, fmt.Sprintf("router.task_profiles.%s: unknown profile (simple, normal, complex, critical, extreme)", name))
+		}
+		if p.Effort != "" && !ValidEffort(p.Effort) {
+			errs = append(errs, fmt.Sprintf("router.task_profiles.%s.effort=%q must be low, medium, high, xhigh or max", name, p.Effort))
+		}
+		if t := p.ModelTier; t != "" && t != TierFast && t != TierBalanced && t != TierReasoning {
+			errs = append(errs, fmt.Sprintf("router.task_profiles.%s.model_tier=%q must be fast, balanced or reasoning", name, t))
+		}
+	}
+	for prov, tiers := range c.Router.Models {
+		if prov != "claude" && prov != "antigravity" {
+			errs = append(errs, fmt.Sprintf("router.models.%s: unknown provider", prov))
+		}
+		for t := range tiers {
+			if t != TierFast && t != TierBalanced && t != TierReasoning {
+				errs = append(errs, fmt.Sprintf("router.models.%s.%s: tier must be fast, balanced or reasoning", prov, t))
+			}
 		}
 	}
 	if v := c.Accounts.DefaultAntigravity; v != "" && v != "default" {

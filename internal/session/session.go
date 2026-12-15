@@ -33,6 +33,8 @@ type Turn struct {
 	Role   string    `json:"role"`
 	Task   string    `json:"task"`
 	Status string    `json:"status"`
+	Model  string    `json:"model,omitempty"`
+	Effort string    `json:"effort,omitempty"`
 }
 
 // State is the structured, compact task state carried across turns.
@@ -45,22 +47,24 @@ type State struct {
 
 // Session is a persisted ROrchestrator session.
 type Session struct {
-	ID                string            `json:"id"`
-	Provider          string            `json:"provider"`
-	AccountID         string            `json:"account_id,omitempty"`
-	ProviderSessionID string            `json:"provider_session_id"`
-	Model             string            `json:"model,omitempty"`
-	ProjectRoot       string            `json:"project_root"`
-	Fingerprint       string            `json:"fingerprint"`
-	Branch            string            `json:"branch,omitempty"`
-	WorkDir           string            `json:"work_dir"`
-	CreatedAt         time.Time         `json:"created_at"`
-	UpdatedAt         time.Time         `json:"updated_at"`
-	Turns             []Turn            `json:"turns"`
-	SentChunks        map[string]string `json:"sent_chunks"`
-	ProjectMapHash    string            `json:"project_map_hash,omitempty"`
-	PrefixHash        string            `json:"prefix_hash,omitempty"`
-	State             State             `json:"state"`
+	ID                string `json:"id"`
+	Provider          string `json:"provider"`
+	AccountID         string `json:"account_id,omitempty"`
+	ProviderSessionID string `json:"provider_session_id"`
+	Model             string `json:"model,omitempty"`
+	// Effort is the reasoning effort of the latest turn ("" = none sent).
+	Effort         string            `json:"effort,omitempty"`
+	ProjectRoot    string            `json:"project_root"`
+	Fingerprint    string            `json:"fingerprint"`
+	Branch         string            `json:"branch,omitempty"`
+	WorkDir        string            `json:"work_dir"`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
+	Turns          []Turn            `json:"turns"`
+	SentChunks     map[string]string `json:"sent_chunks"`
+	ProjectMapHash string            `json:"project_map_hash,omitempty"`
+	PrefixHash     string            `json:"prefix_hash,omitempty"`
+	State          State             `json:"state"`
 }
 
 // Fingerprint identifies a project context: its absolute root and origin

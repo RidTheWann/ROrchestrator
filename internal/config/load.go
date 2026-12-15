@@ -239,6 +239,12 @@ func mergeProviders(cfg *Config, prev map[string]Provider, md toml.MetaData) {
 		if defined(name, "extra_args") {
 			merged.ExtraArgs = p.ExtraArgs
 		}
+		if defined(name, "model_discovery") {
+			merged.ModelDiscovery = p.ModelDiscovery
+		}
+		if defined(name, "quota_aware_routing") {
+			merged.QuotaAwareRouting = p.QuotaAwareRouting
+		}
 		*p = merged
 	}
 }

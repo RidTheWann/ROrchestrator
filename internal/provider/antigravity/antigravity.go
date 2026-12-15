@@ -100,6 +100,10 @@ func ParseCapabilities(help string) provider.Capabilities {
 	c.JSONOutput = flags["--output-format"]
 	c.StreamJSONInput = flags["--input-format"] && strings.Contains(help, "stream-json")
 	c.Resume = flags["--conversation"]
+	if flags["--effort"] {
+		c.EffortLevels = provider.ParseEffortLevels(help)
+	}
+	c.ModelsCommand = commandListed(help, "models")
 	if flags["--mode"] {
 		for _, m := range []string{"accept-edits", "auto", "plan"} {
 			if strings.Contains(help, m) {
@@ -170,6 +174,12 @@ func BuildInvocation(req provider.TaskRequest, caps provider.Capabilities) (Invo
 			return inv, fmt.Errorf("%w: agy --conversation not detected", provider.ErrUnsupported)
 		}
 		inv.Args = append(inv.Args, "--conversation", req.SessionID)
+	}
+	if req.Effort != "" {
+		if !caps.Has("--effort") {
+			return Invocation{}, fmt.Errorf("%w: agy --effort not detected", provider.ErrUnsupported)
+		}
+		inv.Args = append(inv.Args, "--effort", req.Effort)
 	}
 	if req.Model != "" && caps.Has("--model") {
 		inv.Args = append(inv.Args, "--model", req.Model)

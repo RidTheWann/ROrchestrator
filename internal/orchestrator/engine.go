@@ -20,6 +20,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
 	"github.com/RidTheWann/ROrchestrator/internal/index"
+	"github.com/RidTheWann/ROrchestrator/internal/modelroute"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/antigravity"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/claude"
@@ -67,6 +68,8 @@ type Engine struct {
 	Accounts *account.Registry
 	// Quota caches plan-quota data per account (nil: quota disabled).
 	Quota *quota.Manager
+	// Models caches the model lists the provider CLIs report.
+	Models *modelroute.Store
 }
 
 // CachePolicy converts configuration settings into a local cache.Policy.
@@ -89,6 +92,7 @@ func New(ctx context.Context, root string, cfg *config.Config, out Reporter) *En
 	}
 	e := &Engine{Root: root, Cfg: cfg, Out: out, Providers: DefaultProviders(cfg)}
 	e.openAccounts()
+	e.Models = modelroute.OpenStore(modelroute.DefaultStorePath())
 	if c, err := cache.Open(root, CachePolicy(cfg)); err == nil {
 		e.Cache = c
 	}

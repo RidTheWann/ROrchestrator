@@ -90,6 +90,9 @@ func ParseCapabilities(help string) provider.Capabilities {
 	if flags["--permission-mode"] {
 		c.PermissionModes = parseChoices(help, "--permission-mode")
 	}
+	if flags["--effort"] {
+		c.EffortLevels = provider.ParseEffortLevels(help)
+	}
 	return c
 }
 
@@ -280,6 +283,12 @@ func BuildArgs(req provider.TaskRequest, caps provider.Capabilities) ([]string, 
 	}
 	if req.Model != "" && caps.Has("--model") {
 		args = append(args, "--model", req.Model)
+	}
+	if req.Effort != "" {
+		if !caps.Has("--effort") {
+			return nil, fmt.Errorf("%w: claude --effort not detected", provider.ErrUnsupported)
+		}
+		args = append(args, "--effort", req.Effort)
 	}
 	allowed := append([]string(nil), req.AllowedTools...)
 	disallowed := append([]string(nil), req.DisallowedTools...)

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/account"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
@@ -18,6 +19,9 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	fs := a.newFlags("run", `run "task description" [options]`)
 	agent := fs.String("agent", "", "provider to use: claude | antigravity (default: automatic routing)")
 	acct := fs.String("account", a.account, "registered account to use (implies its provider); see `accounts`")
+	model := fs.String("model", "", "model to use (overrides automatic model selection; see `models`)")
+	effort := fs.String("effort", "", "reasoning effort: low | medium | high | xhigh | max (overrides automatic effort)")
+	routing := fs.String("routing", "", "model routing mode: manual | auto | model-auto | effort-auto (default: [router] mode)")
 	mode := fs.String("mode", "", "routing mode: auto | claude | antigravity | manual | cross-review")
 	dry := fs.Bool("dry-run", false, "show routing, selected context and the prompt without calling a provider")
 	noVerify := fs.Bool("no-verify", false, "skip build/test/lint verification")
@@ -40,6 +44,15 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	if *agent != "" && *agent != "claude" && *agent != "antigravity" {
 		return usagef("--agent must be claude or antigravity")
 	}
+	if *effort != "" && !config.ValidEffort(*effort) {
+		return usagef("--effort must be low, medium, high, xhigh or max")
+	}
+	if *routing != "" && !orchestrator.ValidRoutingMode(*routing) {
+		return usagef("--routing must be manual, auto, model-auto or effort-auto")
+	}
+	if *model != "" && *agent == "" && *acct == "" {
+		return usagef("--model needs --agent (or --account): model names differ between providers")
+	}
 	if *perm != "" && *perm != config.PolicyReadOnly && *perm != config.PolicyEdit && *perm != config.PolicyFull {
 		return usagef("--permission must be read-only, edit or full")
 	}
@@ -52,7 +65,21 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	}
 	opts := orchestrator.RunOptions{Task: task, Agent: *agent, Mode: *mode, DryRun: *dry, NoVerify: *noVerify,
 		NoReview: *noReview, Continue: *cont, SessionID: *sess, NewSession: *newSess, Permission: *perm,
-		Isolate: *isolate, ConfirmFull: *yes, Account: *acct}
+		Isolate: *isolate, ConfirmFull: *yes, Account: *acct, EffortOverride: *effort, Routing: *routing}
+	if *model != "" {
+		prov := *agent
+		if prov == "" {
+			if reg, _, err := account.OpenDefault(); err == nil {
+				if ac, err := reg.Get(*acct); err == nil {
+					prov = ac.Provider
+				}
+			}
+		}
+		if prov == "" {
+			return fmt.Errorf("unknown account %q", *acct)
+		}
+		opts.ModelOverrides = map[string]string{prov: *model}
+	}
 	return a.execRun(ctx, root, cfg, opts, *showPrompt)
 }
 
@@ -105,6 +132,16 @@ func (a *App) printRunReport(rep *orchestrator.RunReport, showPrompt bool) {
 			acc += " (" + rep.AccountReason + ")"
 		}
 		rows = append(rows, []string{"Account", acc})
+	}
+	if r := rep.Route; r != nil {
+		model, effort := r.Model, r.Effort
+		if model == "" {
+			model = "CLI default"
+		}
+		if effort == "" {
+			effort = "not set"
+		}
+		rows = append(rows, []string{"Model", model + " (" + r.ModelSource + ")"}, []string{"Effort", effort + " (" + r.EffortSource + ", routing " + r.Mode + ")"})
 	}
 	if rep.Session != "" {
 		rows = append(rows, []string{"Session", fmt.Sprintf("%s (provider %s)", rep.Session, shortID(rep.ProviderSession))})
@@ -203,6 +240,7 @@ func (a *App) printDryRun(rep *orchestrator.RunReport, showPrompt bool) {
 	for _, r := range append(d.Signals, d.Reasons...) {
 		p.Println(p.Dim("  · " + r))
 	}
+	a.printRouterBlock(rep)
 	p.Println()
 	a.printSelection(rep)
 	p.Println()
@@ -372,4 +410,17 @@ func limit(s []string, n int) []string {
 		return s
 	}
 	return append(append([]string{}, s[:n]...), fmt.Sprintf("… (+%d)", len(s)-n))
+}
+
+// printRouterBlock prints the [RO ROUTER] decision.
+func (a *App) printRouterBlock(rep *orchestrator.RunReport) {
+	if rep.Route == nil {
+		return
+	}
+	p := a.out
+	p.Println()
+	p.Println(p.Bold("[RO ROUTER]"))
+	for _, l := range rep.Route.Summary() {
+		p.Println("  " + l)
+	}
 }

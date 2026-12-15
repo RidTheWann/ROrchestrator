@@ -38,6 +38,8 @@ Options:
   --disallowedTools, --disallowed-tools <tools...>
   --input-format <format>  Input format (only works with --print): "text" (default), or "stream-json"
   --model <model>          Model for the current session.
+  --effort <level>         Effort level for the current session
+                           (low, medium, high, xhigh, max)
   --output-format <format> Output format (only works with --print): "text" (default), "json" (single result), or "stream-json" (realtime streaming)
   --permission-mode <mode> Permission mode to use for the session (choices: "acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
   --permission-prompts <target>
@@ -54,6 +56,7 @@ const AgyHelp = `Usage: agy [flags]
   --output-format <text|json|stream-json>
   --input-format <text|stream-json>
   --model <slug>
+  --effort <low|medium|high|xhigh|max>
   --mode <accept-edits|auto|plan>
   --conversation <id>
   -c, --continue
@@ -66,6 +69,35 @@ Commands: login, logout, models, conversations, update, help
 // tests. Its shape exercises the parser's recognized field names; it is test
 // data, never shown to users as real quota.
 const AgyUsageFixture = `{"quotas":[{"modelGroup":"Gemini Pro","models":["gemini-3-pro","gemini-3-pro-high"],"remainingFraction":0.25,"resetTime":"2030-01-01T05:00:00Z"},{"modelGroup":"Gemini Flash","models":["gemini-3-flash"],"remainingFraction":0.9,"resetTime":"2030-01-01T05:00:00Z"}]}`
+
+// AgyModelsFixture is representative `agy models` output for tests. The
+// identifiers are test data, never presented as a real model list.
+const AgyModelsFixture = `Available models:
+  gemini-3-pro        Gemini 3 Pro (default)
+  gemini-3-flash      Gemini 3 Flash
+  claude-sonnet-4-5   Claude Sonnet 4.5
+`
+
+// helpText returns help, without its --effort lines when env is set.
+func helpText(help, env string) string {
+	if os.Getenv(env) == "" {
+		return help
+	}
+	var out []string
+	skip := false
+	for _, l := range strings.Split(help, "\n") {
+		if strings.Contains(l, "--effort") {
+			skip = true
+			continue
+		}
+		if skip && strings.HasPrefix(strings.TrimSpace(l), "(") {
+			continue
+		}
+		skip = false
+		out = append(out, l)
+	}
+	return strings.Join(out, "\n")
+}
 
 // Run executes the fake CLI if the current process was invoked as one. It
 // returns false when the process is a normal test binary invocation.
@@ -216,7 +248,7 @@ func fakeClaude(args []string) int {
 		fmt.Println("2.1.346 (Claude Code)")
 		return 0
 	case has(args, "--help"):
-		fmt.Print(ClaudeHelp)
+		fmt.Print(helpText(ClaudeHelp, "FAKE_CLAUDE_NO_EFFORT"))
 		return 0
 	case len(args) >= 2 && args[0] == "auth" && args[1] == "login":
 		record(args, "")
@@ -330,8 +362,20 @@ func fakeAgy(args []string) int {
 	case len(args) >= 1 && args[0] == "logout":
 		record(args, "")
 		return 0
+	case len(args) >= 1 && args[0] == "models":
+		record(args, "")
+		if scenario == "models_fail" {
+			fmt.Fprintln(os.Stderr, "Error: could not load models")
+			return 1
+		}
+		if m := os.Getenv("FAKE_AGY_MODELS"); m != "" {
+			fmt.Println(m)
+			return 0
+		}
+		fmt.Print(AgyModelsFixture)
+		return 0
 	case has(args, "--help"):
-		fmt.Print(AgyHelp)
+		fmt.Print(helpText(AgyHelp, "FAKE_AGY_NO_EFFORT"))
 		return 0
 	case len(args) >= 2 && args[0] == "login" && args[1] == "--status":
 		switch scenario {

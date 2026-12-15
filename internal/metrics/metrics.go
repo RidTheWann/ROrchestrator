@@ -93,6 +93,8 @@ type Record struct {
 	SessionID       string         `json:"session_id,omitempty"`
 	Provider        string         `json:"provider"`
 	AccountID       string         `json:"account_id,omitempty"`
+	Model           string         `json:"model,omitempty"`
+	Effort          string         `json:"effort,omitempty"`
 	Role            string         `json:"role"`
 	Status          string         `json:"status"` // ok | error | canceled
 	Resumed         bool           `json:"resumed,omitempty"`

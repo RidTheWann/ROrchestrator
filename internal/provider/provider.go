@@ -10,6 +10,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -88,6 +89,50 @@ type Capabilities struct {
 	StreamJSONInput bool            `json:"stream_json_input"`
 	Resume          bool            `json:"resume"`
 	PermissionModes []string        `json:"permission_modes,omitempty"`
+	// EffortLevels are the reasoning-effort values the CLI's help lists for
+	// --effort (empty when the flag or its values were not detected).
+	EffortLevels []string `json:"effort_levels,omitempty"`
+	// ModelsCommand is true when the CLI lists a command that prints the
+	// models available to the signed-in account (`agy models`).
+	ModelsCommand bool `json:"models_command,omitempty"`
+}
+
+// KnownEffortLevels is the ordered set of reasoning-effort values ROrchestrator
+// recognizes, from least to most reasoning.
+var KnownEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
+
+var effortWordRe = regexp.MustCompile(`[A-Za-z]+`)
+
+// ParseEffortLevels extracts the effort values listed next to --effort in
+// help text. Only values in KnownEffortLevels are accepted, in canonical
+// order; nothing is returned when none is listed.
+func ParseEffortLevels(help string) []string {
+	lines := strings.Split(help, "\n")
+	for i, l := range lines {
+		if !strings.Contains(l, "--effort") {
+			continue
+		}
+		text := l
+		for j := i + 1; j < len(lines) && j <= i+2; j++ {
+			t := strings.TrimSpace(lines[j])
+			if strings.HasPrefix(t, "-") {
+				break
+			}
+			text += " " + t
+		}
+		seen := map[string]bool{}
+		for _, w := range effortWordRe.FindAllString(text, -1) {
+			seen[strings.ToLower(w)] = true
+		}
+		var out []string
+		for _, k := range KnownEffortLevels {
+			if seen[k] {
+				out = append(out, k)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // Has reports whether a flag was detected.
@@ -105,10 +150,12 @@ func (c Capabilities) HasMode(m string) bool {
 
 // TaskRequest is a single provider invocation.
 type TaskRequest struct {
-	Prompt     string
-	WorkDir    string
-	SessionID  string // provider session/conversation to resume; empty for new
-	Model      string
+	Prompt    string
+	WorkDir   string
+	SessionID string // provider session/conversation to resume; empty for new
+	Model     string
+	// Effort is the reasoning-effort level (--effort); empty sends none.
+	Effort     string
 	Permission string // PermReadOnly | PermEdit | PermFull
 	Timeout    time.Duration
 	KillGrace  time.Duration

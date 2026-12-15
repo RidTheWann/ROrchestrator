@@ -310,6 +310,7 @@ func (e *Engine) runCompetitor(
 		Remote:    e.Remote,
 		Accounts:  e.Accounts,
 		Quota:     e.Quota,
+		Models:    e.Models,
 	}
 	subRep := &RunReport{
 		RunID:   arenaID + "-" + prov,

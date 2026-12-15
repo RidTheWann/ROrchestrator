@@ -18,6 +18,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/index"
 	"github.com/RidTheWann/ROrchestrator/internal/memory"
 	"github.com/RidTheWann/ROrchestrator/internal/metrics"
+	"github.com/RidTheWann/ROrchestrator/internal/modelroute"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/quality"
 	"github.com/RidTheWann/ROrchestrator/internal/retrieval"
@@ -72,8 +73,14 @@ type RunOptions struct {
 	// that created it: never across providers, never across accounts.
 	ProviderSessions map[string]string
 	// ModelOverrides maps provider name -> model name for interactive /model
-	// selection without mutating persisted configuration.
+	// selection without mutating persisted configuration. An override
+	// always wins over automatic model selection.
 	ModelOverrides map[string]string
+	// EffortOverride forces a reasoning-effort level (--effort, /effort).
+	EffortOverride string
+	// Routing overrides [router] mode for this run: manual | auto |
+	// model-auto | effort-auto.
+	Routing string
 }
 
 // Invocation records one provider call.
@@ -81,6 +88,8 @@ type Invocation struct {
 	Provider  string               `json:"provider"`
 	AccountID string               `json:"account_id,omitempty"`
 	Role      string               `json:"role"`
+	Model     string               `json:"model,omitempty"`
+	Effort    string               `json:"effort,omitempty"`
 	SessionID string               `json:"session_id,omitempty"`
 	Resumed   bool                 `json:"resumed"`
 	Status    string               `json:"status"`
@@ -118,6 +127,7 @@ type RunReport struct {
 	FailoverFrom     string               `json:"failover_from,omitempty"`
 	Account          string               `json:"account,omitempty"`
 	AccountReason    string               `json:"account_reason,omitempty"`
+	Route            *modelroute.Decision `json:"route,omitempty"`
 	Session          string               `json:"session,omitempty"`
 	ProviderSession  string               `json:"provider_session,omitempty"`
 	Invocations      []Invocation         `json:"invocations"`
@@ -264,6 +274,14 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		}
 		e.Out.Stage("Account", detail)
 	}
+	route, err := e.routeModel(ctx, opts, decision, decision.Primary, statuses, sess, resumed, acct, sel.CandidateFiles)
+	if err != nil {
+		return rep, err
+	}
+	rep.Route = route
+	if !resumed && route.Model != "" {
+		sess.Model = route.Model
+	}
 
 	// A resumed session keeps working where it worked before: in its own
 	// isolated worktree when it had one, rather than a fresh one whose
@@ -349,7 +367,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	e.Out.Stage("Execute", fmt.Sprintf("%s (%s)", decision.Primary, decision.Role))
 	inv := e.invoke(ctx, rep, invokeArgs{provider: decision.Primary, role: decision.Role, permission: decision.Permission,
 		model: opts.ModelOverrides[decision.Primary], pack: pack, sel: sel, sess: sess, resumed: resumed,
-		workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 1, acct: acct, acctSet: true})
+		workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 1, acct: acct, acctSet: true, route: route})
 	rep.ProviderSession = sess.ProviderSessionID
 	if inv.Result != nil {
 		rep.Result = inv.Result.Text
@@ -386,8 +404,19 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 					if serr != nil {
 						rep.warn(e, "failover to "+backup+" not possible: "+serr.Error())
 					}
+					var backupRoute *modelroute.Decision
+					if serr == nil {
+						backupRoute, serr = e.routeModel(ctx, opts, decision, backup, statuses, backupSess, backupResumed, backupAcct, sel.CandidateFiles)
+						if serr != nil {
+							rep.warn(e, "failover to "+backup+" not possible: "+serr.Error())
+						}
+					}
 					if serr == nil {
 						sess, resumed, acct = backupSess, backupResumed, backupAcct
+						rep.Route = backupRoute
+						if !resumed && backupRoute.Model != "" {
+							sess.Model = backupRoute.Model
+						}
 						rep.Session = sess.ID
 						rep.Account = accountID(acct)
 						backupPack := contextpack.Build(contextpack.Input{
@@ -400,7 +429,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 						e.Out.Stage("Execute", fmt.Sprintf("%s (%s, failover)", backup, decision.Role))
 						inv = e.invoke(ctx, rep, invokeArgs{provider: backup, role: decision.Role, permission: decision.Permission,
 							model: opts.ModelOverrides[backup], pack: backupPack, sel: sel, sess: sess, resumed: resumed,
-							workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 2, acct: acct, acctSet: true})
+							workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 2, acct: acct, acctSet: true, route: backupRoute})
 						rep.ProviderSession = sess.ProviderSessionID
 						if inv.Result != nil {
 							rep.Result = inv.Result.Text
@@ -578,6 +607,11 @@ func (e *Engine) resolveSession(opts RunOptions, providerName string) (*session.
 		if ov := opts.ModelOverrides[providerName]; ov != "" {
 			return ov
 		}
+		if e.modelAutoFor(opts, providerName) {
+			// The model is chosen per task: any model's conversation of
+			// this identity may continue (it then keeps its model).
+			return ""
+		}
 		if a != nil && a.Model != "" {
 			return a.Model
 		}
@@ -712,6 +746,9 @@ type invokeArgs struct {
 	// fresh session).
 	acct    *account.Account
 	acctSet bool
+	// route is the model/effort decision of this call (nil: the configured
+	// model and no effort, as for review and plan calls).
+	route *modelroute.Decision
 }
 
 // invoke runs one provider call, streams events, and persists session,
@@ -755,8 +792,13 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	if a.model != "" {
 		model = a.model
 	}
+	effort := ""
+	if a.route != nil {
+		model, effort = a.route.Model, a.route.Effort
+	}
+	inv.Model, inv.Effort = model, effort
 	req := provider.TaskRequest{
-		Prompt: a.pack.Prompt, WorkDir: a.workDir, Model: model, Permission: a.permission,
+		Prompt: a.pack.Prompt, WorkDir: a.workDir, Model: model, Effort: effort, Permission: a.permission,
 		Timeout: a.timeout, KillGrace: e.Cfg.Execution.KillGrace.Duration, ExtraArgs: pc.ExtraArgs,
 		AllowedTools: e.Cfg.Permissions.ClaudeAllowedTools, DisallowedTools: e.Cfg.Permissions.ClaudeDisallowedTools,
 	}
@@ -845,6 +887,9 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		if observedModel != "" && a.sess.Model == "" {
 			a.sess.Model = observedModel
 		}
+		if effort != "" {
+			a.sess.Effort = effort
+		}
 		if a.sess.State.Task == "" {
 			a.sess.State.Task = provider.Truncate(rep.Task, 500)
 		}
@@ -852,7 +897,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 			a.sess.State.LastResult = provider.Truncate(security.Redact(res.Text), 1000)
 		}
 		a.sess.WorkDir = a.workDir
-		a.sess.AddTurn(session.Turn{At: time.Now().UTC(), RunID: rep.RunID, Role: a.role, Task: rep.Task, Status: status})
+		a.sess.AddTurn(session.Turn{At: time.Now().UTC(), RunID: rep.RunID, Role: a.role, Task: rep.Task, Status: status, Model: model, Effort: effort})
 		st := session.Open(e.Root)
 		if err := st.Save(a.sess); err != nil {
 			e.Out.Warn("could not save session: " + err.Error())
@@ -860,7 +905,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		_, _ = st.Prune(e.Cfg.Session.MaxSessions)
 	}
 	if e.Cfg.Analytics.Enabled {
-		r := metrics.Record{RunID: rep.RunID, SessionID: a.sess.ID, Provider: a.provider, AccountID: accountID(a.acct), Role: a.role, Status: status,
+		r := metrics.Record{RunID: rep.RunID, SessionID: a.sess.ID, Provider: a.provider, AccountID: accountID(a.acct), Model: observedModel, Effort: effort, Role: a.role, Status: status,
 			Resumed: a.resumed, DurationMS: time.Since(start).Milliseconds(), Local: local, Estimated: inv.Estimates,
 			FilesSelected: countMode(a.sel, false), FilesReferenced: a.pack.Metrics.FilesReferenced, ChunksDeduped: a.pack.Metrics.ChunksDeduped}
 		if res != nil {

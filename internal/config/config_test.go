@@ -148,3 +148,76 @@ func TestAccountConfigValidation(t *testing.T) {
 		t.Fatal("disabling account affinity must be rejected")
 	}
 }
+
+func TestRouterConfigValidation(t *testing.T) {
+	c := Default()
+	if c.Router.Mode != RouteAuto || !c.Router.ThinkingEffort.Enabled || c.Router.ThinkingEffort.Default != "medium" {
+		t.Fatalf("router defaults: %+v", c.Router)
+	}
+	if p := c.Router.Profile("simple"); p.Effort != "low" || p.ModelTier != TierFast {
+		t.Fatalf("simple profile: %+v", p)
+	}
+	if p := c.Router.Profile("complex"); p.Effort != "high" || p.ModelTier != TierReasoning {
+		t.Fatalf("complex profile: %+v", p)
+	}
+	for _, mut := range []func(*Config){
+		func(c *Config) { c.Router.Mode = "sometimes" },
+		func(c *Config) { c.Router.ThinkingEffort.Default = "extreme" },
+		func(c *Config) { c.Router.TaskProfiles = map[string]TaskProfile{"huge": {Effort: "high"}} },
+		func(c *Config) { c.Router.TaskProfiles = map[string]TaskProfile{"simple": {ModelTier: "giant"}} },
+		func(c *Config) { c.Router.Models = map[string]map[string]string{"openai": {"fast": "x"}} },
+		func(c *Config) { c.Router.Models = map[string]map[string]string{"antigravity": {"turbo": "x"}} },
+	} {
+		c := Default()
+		mut(c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("invalid router config accepted: %+v", c.Router)
+		}
+	}
+	// A partial profile keeps the defaults of its other field.
+	c.Router.TaskProfiles = map[string]TaskProfile{"simple": {Effort: "medium"}}
+	if p := c.Router.Profile("simple"); p.Effort != "medium" || p.ModelTier != TierFast {
+		t.Fatalf("partial profile: %+v", p)
+	}
+	if c.Router.ModelAuto(RouteEffortAuto) || !c.Router.EffortAuto(RouteEffortAuto) || !c.Router.ModelAuto(RouteModelAuto) || c.Router.EffortAuto(RouteManual) {
+		t.Fatal("routing mode semantics")
+	}
+}
+
+func TestRouterConfigTOML(t *testing.T) {
+	cfgDir, root := isolate(t)
+	os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(`
+[router]
+mode = "effort-auto"
+[router.model_selection]
+enabled = true
+strategy = "task_complexity"
+discovery_ttl = "2h"
+[router.thinking_effort]
+enabled = true
+default = "high"
+[router.task_profiles.simple]
+model_tier = "fast"
+effort = "medium"
+[router.models.antigravity]
+fast = "gemini-3-flash"
+[providers.antigravity]
+model_discovery = false
+quota_aware_routing = false
+`), 0o600)
+	l, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := l.Router
+	if r.Mode != RouteEffortAuto || r.ThinkingEffort.Default != "high" || r.ModelSelection.DiscoveryTTL.Duration.Hours() != 2 ||
+		r.Profile("simple").Effort != "medium" || r.Models["antigravity"]["fast"] != "gemini-3-flash" {
+		t.Fatalf("router config: %+v", r)
+	}
+	if p := l.ProviderConfig("antigravity"); p.ModelDiscovery || p.QuotaAwareRouting {
+		t.Fatalf("provider routing flags not loaded: %+v", p)
+	}
+	if !l.ProviderConfig("claude").ModelDiscovery {
+		t.Fatal("unrelated provider lost its default")
+	}
+}

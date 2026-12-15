@@ -81,6 +81,7 @@ func commands() []command {
 		{"providers", "List AI providers and detected capabilities", (*App).cmdProviders},
 		{"accounts", "Manage provider accounts (add, login, status, use, remove, doctor)", (*App).cmdAccounts},
 		{"quota", "Show plan quota and usage bars reported by the native CLIs", (*App).cmdQuota},
+		{"models", "Show models, thinking-effort support and the model router mode", (*App).cmdModels},
 		{"run", "Run a task with automatic routing", (*App).cmdRun},
 		{"compete", "Run Claude Code vs Antigravity in parallel worktrees and score both", (*App).cmdCompete},
 		{"plan", "Draft a read-only implementation plan (with optional --critique)", (*App).cmdPlan},
@@ -499,6 +500,18 @@ Shows plan quota as reported by the native CLIs:
                windows, when reported); otherwise N/A with a link to
                https://claude.ai/settings/usage
 Values that were not reported are shown as N/A, never as zero.
+`,
+	"models": `Usage: RO models [--provider claude|antigravity] [--refresh|--cached] [--json]
+
+Shows what each provider CLI supports for model and thinking-effort selection:
+  Antigravity  models listed by ` + "`agy models`" + ` for the signed-in account (cached,
+               with the time of the last check; models that disappear are flagged)
+  Claude Code  no model list command: --model takes an alias or full name and
+               Claude Code validates it
+Effort levels come from each CLI's documented --effort flag. ROrchestrator never
+invents models; an unrecognized model list output is reported, not guessed.
+
+Routing: RO run --model ID --effort LEVEL --routing manual|auto|model-auto|effort-auto
 `,
 	"auth": `Usage: rorch auth status
 
