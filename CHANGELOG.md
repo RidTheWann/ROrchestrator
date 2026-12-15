@@ -5,6 +5,12 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ## [Unreleased]
 
+### Fixed
+
+- Tool calls in interactive mode showed as a blue emoji square on Windows
+  (Windows Terminal draws `⏺` as an emoji). Windows now uses `●`, as
+  Claude Code does there.
+
 ## [1.1.0] — 2026-12-15
 
 Isolated accounts bring your own MCP servers, plugins and skills along, agy

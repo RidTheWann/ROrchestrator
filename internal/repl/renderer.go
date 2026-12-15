@@ -195,7 +195,7 @@ func truncateText(s string, maxCols int) string {
 
 // TaskReporter implements orchestrator.Reporter for interactive runs. Each
 // response gets a header marked and colored per provider (with account,
-// model and effort), tool calls show as "⏺ Tool(detail)", and responses are
+// model and effort), tool calls show as "⏺ Tool(detail)" ("● Tool(detail)" on Windows), and responses are
 // formatted as Markdown. While the activity indicator runs, preparation
 // stages only update its label; otherwise they print as dim "◦ Stage ·
 // detail" lines. Milestones (verification, fixes, reviews, failover) always

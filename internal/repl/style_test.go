@@ -31,7 +31,7 @@ func TestReporterResponseHeaderAndTools(t *testing.T) {
 	for _, want := range []string{
 		"● claude · nama-akun-2 · claude-opus-5-5 · high\n",
 		"  I'll edit it.\n",
-		"  ⏺ Edit(calc/calc.go)\n",
+		"  " + unicodeToolMark() + " Edit(calc/calc.go)\n",
 		"    ⎿ boom\n",
 	} {
 		if !strings.Contains(out, want) {
@@ -170,4 +170,10 @@ func TestRunSummaryFirstLine(t *testing.T) {
 	if !strings.Contains(buf.String(), "✗ Failed · agy (implement) · 1m0s · session s-1") {
 		t.Fatalf("summary = %q", buf.String())
 	}
+}
+
+func unicodeToolMark() string {
+	p := ui.New(&bytes.Buffer{}, "never")
+	p.SetASCII(false)
+	return p.G().Tool
 }

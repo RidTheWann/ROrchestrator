@@ -60,3 +60,12 @@ func TestProviderMark(t *testing.T) {
 		t.Errorf("ascii marks %q %q", m, a)
 	}
 }
+
+func TestToolMarkAvoidsEmojiOnWindows(t *testing.T) {
+	if got := toolMark("windows"); got != "●" {
+		t.Fatalf("windows tool mark = %q, want ●", got)
+	}
+	if got := toolMark("linux"); got != "⏺" {
+		t.Fatalf("linux tool mark = %q, want ⏺", got)
+	}
+}

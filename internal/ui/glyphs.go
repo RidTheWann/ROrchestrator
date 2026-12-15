@@ -2,6 +2,7 @@ package ui
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"unicode"
 )
@@ -27,7 +28,7 @@ var unicodeGlyphs = Glyphs{
 	OK: "✓", Fail: "✗", Warn: "!", Run: "◉", Dot: "●",
 	Arrow: "↳", Prompt: "❯", Branch: "⎇", Sep: "·", QuoteBar: "▎",
 	Spinner: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
-	Claude:  "●", Agy: "◆", Tool: "⏺", ToolResult: "⎿", Spark: "✻", User: ">", Stage: "◦",
+	Claude:  "●", Agy: "◆", Tool: toolMark(runtime.GOOS), ToolResult: "⎿", Spark: "✻", User: ">", Stage: "◦",
 }
 
 var asciiGlyphs = Glyphs{
@@ -37,6 +38,15 @@ var asciiGlyphs = Glyphs{
 	Arrow: "->", Prompt: ">", Branch: "br:", Sep: "|", QuoteBar: "|",
 	Spinner: []string{"|", "/", "-", `\`},
 	Claude:  "*", Agy: "#", Tool: "*", ToolResult: "|", Spark: "*", User: ">", Stage: "-",
+}
+
+// toolMark is the tool-call mark. Windows consoles draw "⏺" (U+23FA) as
+// a colored emoji square, so Windows gets "●", as Claude Code does there.
+func toolMark(goos string) string {
+	if goos == "windows" {
+		return "●"
+	}
+	return "⏺"
 }
 
 // UnicodeSupported reports whether box-drawing glyphs should be used.

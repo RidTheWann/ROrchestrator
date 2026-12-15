@@ -204,7 +204,7 @@ header can be turned off with `repl.show_chat_header = false`.
 
 Each agent response starts with a header marked per provider, `● claude`
 (orange) or `◆ agy` (blue), followed by the account, model and effort of
-that run. Tool calls appear as `⏺ Tool(detail)` and a failed one adds
+that run. Tool calls appear as `⏺ Tool(detail)` (`● Tool(detail)` on Windows) and a failed one adds
 `⎿ <first line of the error>`. While RO prepares and the agent works, one
 `✻ <stage>… · 3s · Ctrl+C to stop` line shows progress; with `--verbose`,
 and in piped sessions, each stage prints as `◦ Stage · detail`. Responses
