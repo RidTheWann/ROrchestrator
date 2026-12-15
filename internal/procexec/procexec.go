@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
@@ -120,26 +121,69 @@ func run(ctx context.Context, spec Spec, consume func(io.Reader) error) (Result,
 	cmd.Cancel = func() error { return terminateGroup(cmd, spec.KillGrace) }
 	cmd.WaitDelay = spec.KillGrace + 2*time.Second
 
-	stderr := &tailBuffer{max: spec.MaxStderr}
-	cmd.Stderr = stderr
-	stdout, err := cmd.StdoutPipe()
+	// Pipes are created here rather than with StdoutPipe so that Wait returns
+	// as soon as the process itself exits. A background child that inherited
+	// stdout/stderr must not keep Run waiting until the timeout.
+	outR, outW, err := os.Pipe()
 	if err != nil {
 		return Result{ExitCode: -1}, err
 	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		outR.Close()
+		outW.Close()
+		return Result{ExitCode: -1}, err
+	}
+	cmd.Stdout, cmd.Stderr = outW, errW
 	start := time.Now()
-	if err := cmd.Start(); err != nil {
-		return Result{ExitCode: -1}, fmt.Errorf("start %s: %w", spec.Path, err)
+	startErr := cmd.Start()
+	// The child holds its own copies of the write ends.
+	outW.Close()
+	errW.Close()
+	if startErr != nil {
+		outR.Close()
+		errR.Close()
+		return Result{ExitCode: -1}, fmt.Errorf("start %s: %w", spec.Path, startErr)
 	}
-	consumeErr := consume(stdout)
-	if consumeErr != nil {
-		// Drain so the child never blocks on a full pipe.
-		_, _ = io.Copy(io.Discard, stdout)
-	}
+
+	stderr := &tailBuffer{max: spec.MaxStderr}
+	var consumeErr error
+	outDone, errDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(outDone)
+		consumeErr = consume(outR)
+		if consumeErr != nil {
+			// Drain so the child never blocks on a full pipe.
+			_, _ = io.Copy(io.Discard, outR)
+		}
+	}()
+	go func() {
+		defer close(errDone)
+		_, _ = io.Copy(stderr, errR)
+	}()
+
 	waitErr := cmd.Wait()
+	// Stop whatever the process left running in its group (background
+	// children), then collect the rest of the output. A child that ignores
+	// SIGTERM is killed; if the output still does not end, stop reading.
+	stopLeftovers(cmd, false)
+	readersDone := waitDone(spec.KillGrace, outDone, errDone)
+	if !readersDone {
+		stopLeftovers(cmd, true)
+		readersDone = waitDone(2*time.Second, outDone, errDone)
+	}
+	outR.Close()
+	errR.Close()
+	if !readersDone {
+		// Closing unblocks the readers on Unix; where it cannot (a
+		// synchronous pipe on Windows), give up on them after a short wait.
+		readersDone = waitDone(2*time.Second, outDone, errDone)
+	}
+	stderrBytes, stderrTruncated := stderr.snapshot()
 	res := Result{
 		Duration:        time.Since(start),
-		Stderr:          stderr.Bytes(),
-		StderrTruncated: stderr.truncated,
+		Stderr:          stderrBytes,
+		StderrTruncated: stderrTruncated,
 		ExitCode:        exitCode(cmd, waitErr),
 	}
 	switch {
@@ -150,6 +194,9 @@ func run(ctx context.Context, spec Spec, consume func(io.Reader) error) (Result,
 		res.Canceled = true
 		return res, ctx.Err()
 	}
+	if !readersDone {
+		return res, fmt.Errorf("read stdout: output still open after the process exited")
+	}
 	if consumeErr != nil && !errors.Is(consumeErr, io.EOF) {
 		return res, fmt.Errorf("read stdout: %w", consumeErr)
 	}
@@ -158,6 +205,20 @@ func run(ctx context.Context, spec Spec, consume func(io.Reader) error) (Result,
 		return res, waitErr
 	}
 	return res, nil
+}
+
+// waitDone reports whether all channels closed within d.
+func waitDone(d time.Duration, chans ...chan struct{}) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for _, c := range chans {
+		select {
+		case <-c:
+		case <-timer.C:
+			return false
+		}
+	}
+	return true
 }
 
 func exitCode(cmd *exec.Cmd, err error) int {
@@ -215,6 +276,13 @@ type tailBuffer struct {
 	max       int
 	keepHead  bool
 	truncated bool
+}
+
+// snapshot returns a copy of the buffer and whether it was truncated.
+func (t *tailBuffer) snapshot() ([]byte, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]byte(nil), t.buf...), t.truncated
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
