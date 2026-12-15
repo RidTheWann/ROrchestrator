@@ -339,6 +339,8 @@ Examples:
   RO --account claude-max-2 "refactor the auth module"
   RO accounts add claude
   RO quota --all
+  RO models --provider antigravity
+  RO run --effort high "investigate the flaky upload test"
   RO stats --cache
   RO update --check
   RO completion bash

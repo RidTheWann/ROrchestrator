@@ -3,6 +3,66 @@
 All notable changes to ROrchestrator are listed here. Versions follow
 [Semantic Versioning](https://semver.org/); dates are release dates (UTC).
 
+## [0.8.0] — Unreleased
+
+### Added
+
+- **Accounts.** `RO accounts` registers several Claude Code accounts, each
+  with its own private `CLAUDE_CONFIG_DIR` profile (`0700`,
+  symlink-protected) and Claude Code's own sign-in. Select one with
+  `--account <id>`, `RO accounts use` or `/account use`. Auth states include
+  `AUTHENTICATED`, `UNAUTHENTICATED`, `EXPIRED`, `NOT ISOLATED`,
+  `NOT INSTALLED` and `UNKNOWN`. ROrchestrator stores no credentials and
+  never reads or moves tokens or keyring entries.
+- **Account-aware conversations.** A conversation's identity is provider +
+  account + native session. It is never resumed with another account or
+  provider. v0.7 sessions belong to the native login, and sessions of a
+  removed account are kept as orphaned. A running conversation never
+  switches account, and accounts are never rotated to get around limits.
+- **Antigravity single native account.** Antigravity has exactly one
+  profile (`default`), managed by agy itself. ROrchestrator checks
+  `agy login --status` and never runs `agy login` or `agy logout`; when you
+  are signed out it asks you to run `agy login` yourself. Multi-account
+  Antigravity configuration is rejected.
+- **Quota.** `RO quota`, `/quota` and `/usage` show quota as reported by the
+  CLIs: `agy usage --json` (agy 1.5.22+) per quota group, and the rate-limit
+  events Claude Code emits during runs. Levels are `AVAILABLE`, `LOW`,
+  `EXHAUSTED`, `UNKNOWN`, `UNSUPPORTED` and `STALE`. Unknown values are
+  shown as N/A, never as zero.
+- **Model and thinking-effort router.** Local rule-based classification picks
+  a task profile (simple → low effort, ... architecture → xhigh). Models come
+  only from `agy models` for the signed-in account (cached; changes are
+  reported) or from your pins. A model whose reported quota is exhausted is
+  skipped. Effort is sent only when the CLI documents `--effort` and is
+  lowered to the nearest supported level. A resumed conversation keeps its
+  model. Each decision is shown as `[RO ROUTER]`. New: `RO models`,
+  `RO run --model/--effort/--routing`, `/model auto|manual|list`, `/effort`
+  and `/routing`.
+- **Interactive mode.** A status line (provider · accounts · model ·
+  effort · routing · quota · branch); an `RO` response block with Markdown,
+  code fences and diffs that stay legible without color; an activity
+  indicator; a slash-command menu; Ctrl+R history search; Ctrl+G external
+  editor; Esc to discard input; and account ID completion.
+- **Statistics per account:** `RO stats --accounts | --account | --provider | --quota`.
+- **Configuration:** `[accounts]` (user config only), `[accounts.quota]`,
+  `[accounts.session]`, `[router]`, `[repl] show_chat_header /
+  show_status_bar`, and `providers.*.model_discovery / quota_aware_routing`.
+  v0.7 configurations load unchanged.
+- Docs: `docs/accounts.md`, `docs/quota.md`, `docs/router.md`, `docs/commands.md`.
+
+### Changed
+
+- The default routing mode `auto` passes `--effort` to CLIs that document it
+  (for example `--effort low` for a simple question). Set
+  `[router] mode = "manual"` to keep v0.7 behavior.
+- Interactive conversations are tracked per provider *and* account.
+
+### Known limitations
+
+- The `agy usage --json` and `agy models` output formats could not be
+  verified against a live CLI. Their parsers accept only recognized fields
+  and report anything else as unknown.
+
 ## [0.7.0] — 2026-12-15
 
 ### Added
