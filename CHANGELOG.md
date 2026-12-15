@@ -5,6 +5,13 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-15
+
+Isolated accounts bring your own MCP servers, plugins and skills along, agy
+can be given the same setup, and interactive mode takes on the look of
+Claude Code and agy. Configuration, sessions, caches and `--json` output
+from 1.0.0 keep working unchanged.
+
 ### Added
 
 - **Isolated Claude accounts inherit your personal Claude Code setup.** An
