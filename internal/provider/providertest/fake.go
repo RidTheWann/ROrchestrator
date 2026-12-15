@@ -442,6 +442,15 @@ func fakeAgy(args []string) int {
 	case "slow":
 		time.Sleep(30 * time.Second)
 		return 0
+	case "denied":
+		// A headless run in accept-edits mode: the only command the agent
+		// needed was auto-denied, so it ends without output.
+		emit(map[string]any{"event": "init", "conversation_id": cid, "init": map[string]any{"cwd": ".", "tools": []string{"run_command"}, "permission_mode": "accept-edits"}})
+		fmt.Fprintln(os.Stderr, `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. `+
+			`Add an allow-rule under permissions.allow in settings.json (e.g. command(Get-ChildItem)) or run with --dangerously-skip-permissions.`)
+		emit(map[string]any{"event": "result", "result": map[string]any{"conversation_id": cid, "status": "SUCCESS", "response": "", "duration_seconds": 1.0, "num_turns": 1,
+			"usage": map[string]any{"input_tokens": 10450, "output_tokens": 167}}})
+		return 0
 	}
 	emit(map[string]any{"event": "init", "conversation_id": cid, "init": map[string]any{"cwd": ".", "tools": []string{"run_command"}, "permission_mode": "request-review"}})
 	emit(map[string]any{"event": "step_update", "step_update": map[string]any{"conversation_id": cid, "step_index": 0, "state": "DONE", "step_type": "user_input"}})

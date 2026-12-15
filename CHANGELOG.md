@@ -5,6 +5,16 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run blocked by a denied action is no longer reported as done.** When
+  the agent ends without a result because a headless run could not approve
+  an action it needed (agy in `manual` mode denies every command, even
+  listing a folder), the run fails with that reason. RO keeps agy's whole
+  advice (it was cut off before its example allow rule) and says how to
+  allow the action: `/mode auto`, `/mode bypass`, or an allow rule in the
+  CLI's own settings.
+
 ## [1.3.0] — 2026-12-15
 
 Claude Code and agy share ordinary work evenly, every call (plans,

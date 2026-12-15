@@ -512,9 +512,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	rep.ProviderSession = sess.ProviderSessionID
 	if inv.Result != nil {
 		rep.Result = inv.Result.Text
-		for _, d := range inv.Result.PermissionDenials {
-			rep.warn(e, "provider denied an action that needed approval: "+d)
-		}
+		e.reportDenials(rep, &inv, decision.Primary, decision.Permission)
 	}
 	if inv.Status != "ok" {
 		if ctx.Err() == nil {
@@ -601,9 +599,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 						rep.ProviderSession = sess.ProviderSessionID
 						if inv.Result != nil {
 							rep.Result = inv.Result.Text
-							for _, d := range inv.Result.PermissionDenials {
-								rep.warn(e, "provider denied an action that needed approval: "+d)
-							}
+							e.reportDenials(rep, &inv, backup, decision.Permission)
 						}
 					}
 				}
@@ -928,6 +924,61 @@ func (e *Engine) isolate(ctx context.Context, runID string) (string, string, *gi
 		return "", "", nil, err
 	}
 	return dir, branch, g, nil
+}
+
+// reportDenials warns about each action the provider denied because a
+// headless run cannot ask for approval, and says how to allow it. A call
+// that produced nothing because of a denial is a failure, not a success:
+// the task was not done.
+func (e *Engine) reportDenials(rep *RunReport, inv *Invocation, providerName, permission string) {
+	denials := inv.Result.PermissionDenials
+	if len(denials) == 0 {
+		return
+	}
+	for _, d := range denials {
+		rep.warn(e, "provider denied an action that needed approval: "+d)
+	}
+	if hint := approvalHint(providerName, permission); hint != "" {
+		rep.warn(e, hint)
+	}
+	if inv.Status == "ok" && strings.TrimSpace(inv.Result.Text) == "" {
+		inv.Status = "error"
+		inv.err = fmt.Errorf("%w: %s stopped without a result because an action it needed was denied (see the warnings above)", provider.ErrExecution, providerName)
+		inv.Error = inv.err.Error()
+		inv.FailureCategory = FailureTaskExecution
+		if n := len(rep.Invocations); n > 0 && rep.Invocations[n-1].Provider == inv.Provider {
+			rep.Invocations[n-1] = *inv
+		}
+	}
+}
+
+// approvalHint says how to let providerName run what a headless run in
+// this permission mode cannot approve ("" when nothing would help).
+func approvalHint(providerName, permission string) string {
+	if provider.IsBypass(permission) || permission == provider.PermReadOnly {
+		return ""
+	}
+	how := "switch the permission mode with `/mode auto` (Shift+Tab) or `--permission auto`, which lets the CLI approve safe actions itself; " +
+		"`/mode bypass` allows everything except destructive commands"
+	if permission == provider.PermAuto {
+		how = "the CLI's auto mode did not approve it: `/mode bypass` allows everything except destructive commands"
+	}
+	switch providerName {
+	case "antigravity":
+		return "agy cannot ask for approval in a headless run, so it denies commands in `" + modeName(permission) + "` mode: " + how +
+			", or add an allow rule under permissions.allow in agy's settings.json for the commands it may always run"
+	case "claude":
+		return "Claude Code cannot ask for approval in a headless run: " + how +
+			", or pre-approve the tool with [permissions] claude_allowed_tools"
+	}
+	return providerName + " cannot ask for approval in a headless run: " + how
+}
+
+func modeName(permission string) string {
+	if permission == provider.PermEdit || permission == "" {
+		return "manual"
+	}
+	return permission
 }
 
 // primaryRoute is the model decision of the implementing call, reused by
