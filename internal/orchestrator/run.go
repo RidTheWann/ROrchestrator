@@ -958,20 +958,27 @@ func approvalHint(providerName, permission string) string {
 	if provider.IsBypass(permission) || permission == provider.PermReadOnly {
 		return ""
 	}
-	how := "switch the permission mode with `/mode auto` (Shift+Tab) or `--permission auto`, which lets the CLI approve safe actions itself; " +
-		"`/mode bypass` allows everything except destructive commands"
-	if permission == provider.PermAuto {
-		how = "the CLI's auto mode did not approve it: `/mode bypass` allows everything except destructive commands"
-	}
+	auto := ""
 	switch providerName {
 	case "antigravity":
-		return "agy cannot ask for approval in a headless run, so it denies commands in `" + modeName(permission) + "` mode: " + how +
-			", or add an allow rule under permissions.allow in agy's settings.json for the commands it may always run"
+		if permission != provider.PermAuto {
+			auto = "`/mode auto` (Shift+Tab) lets agy approve safe commands itself, where agy's terminal sandbox is available " +
+				"(agy 1.4.4+ on Windows, personal accounts; elsewhere agy keeps asking); "
+		}
+		return "agy cannot ask for approval in a headless run, so it denies commands in `" + modeName(permission) + "` mode: " + auto +
+			"`/mode bypass` runs agy like Antigravity's Turbo preset (--dangerously-skip-permissions: every command without asking, only your agy deny rules apply); " +
+			"or allow specific commands for good under permissions.allow in agy's settings.json (~/.gemini/antigravity-cli/settings.json)"
 	case "claude":
-		return "Claude Code cannot ask for approval in a headless run: " + how +
-			", or pre-approve the tool with [permissions] claude_allowed_tools"
+		if permission != provider.PermAuto {
+			auto = "`/mode auto` (Shift+Tab) lets Claude Code approve safe actions itself; "
+		}
+		return "Claude Code cannot ask for approval in a headless run: " + auto +
+			"`/mode bypass` allows everything except [permissions] claude_disallowed_tools; or pre-approve the tool with [permissions] claude_allowed_tools"
 	}
-	return providerName + " cannot ask for approval in a headless run: " + how
+	if permission != provider.PermAuto {
+		auto = "`/mode auto` lets the CLI approve safe actions itself; "
+	}
+	return providerName + " cannot ask for approval in a headless run: " + auto + "`/mode bypass` skips its permission checks"
 }
 
 func modeName(permission string) string {

@@ -159,8 +159,11 @@ func TestDeniedActionWithoutResultFails(t *testing.T) {
 }
 
 func TestApprovalHint(t *testing.T) {
-	if h := approvalHint("antigravity", provider.PermEdit); !strings.Contains(h, "`manual` mode") || !strings.Contains(h, "/mode auto") {
+	if h := approvalHint("antigravity", provider.PermEdit); !strings.Contains(h, "`manual` mode") || !strings.Contains(h, "/mode auto") || !strings.Contains(h, "Turbo") {
 		t.Fatalf("manual: %q", h)
+	}
+	if h := approvalHint("antigravity", provider.PermAuto); strings.Contains(h, "/mode auto") || !strings.Contains(h, "--dangerously-skip-permissions") {
+		t.Fatalf("agy auto: %q", h)
 	}
 	if h := approvalHint("claude", provider.PermAuto); strings.Contains(h, "/mode auto") || !strings.Contains(h, "/mode bypass") {
 		t.Fatalf("auto: %q", h)
