@@ -650,6 +650,7 @@ func (r *REPL) cmdUndo(ctx context.Context) {
 		r.out.Println("Nothing to undo from the current interactive session.")
 		return
 	}
+	kept := r.lastUndo.kept
 	restored, removed, err := applyTurnUndo(ctx, r.engine.Git, r.lastUndo)
 	if err != nil {
 		r.out.Error("undo failed: " + err.Error())
@@ -662,6 +663,9 @@ func (r *REPL) cmdUndo(ctx context.Context) {
 	}
 	if len(removed) > 0 {
 		r.out.Println("  " + r.out.Yellow("Removed:  ") + strings.Join(removed, ", "))
+	}
+	if len(kept) > 0 {
+		r.out.Println("  " + r.out.Dim("Left as is (you had edited these before the turn and they are too large to back up): "+strings.Join(kept, ", ")))
 	}
 	r.out.Println()
 }
@@ -789,7 +793,7 @@ func (r *REPL) cmdCompete(parentCtx context.Context, args []string) {
 		}
 		rows = append(rows, []string{
 			label,
-			c.Status,
+			orchestrator.StatusLabel(c.Status),
 			fmt.Sprintf("%d", c.Score),
 			checks,
 			fmt.Sprintf("%d", len(c.ChangedFiles)),
@@ -819,7 +823,8 @@ func (r *REPL) cmdApply(ctx context.Context, args []string) {
 	if len(args) > 0 {
 		choice = strings.ToLower(strings.TrimSpace(args[0]))
 	}
-	if choice == "best" {
+	best := choice == "best"
+	if best {
 		choice = r.lastArena.Winner
 	}
 	var chosen *orchestrator.CompeteCandidate
@@ -834,8 +839,14 @@ func (r *REPL) cmdApply(ctx context.Context, args []string) {
 		return
 	}
 
+	if best && !orchestrator.AutoApplicable(*chosen) {
+		r.out.Error(fmt.Sprintf("winner %s did not pass its checks, so `/apply best` applies nothing; use `/apply %s` to apply it anyway",
+			chosen.Provider, chosen.Provider))
+		return
+	}
+
 	preTurn := capturePreTurn(ctx, r.engine.Git)
-	if err := r.engine.ApplyCompeteCandidate(ctx, *chosen); err != nil {
+	if err := r.engine.ApplyArenaCandidate(ctx, r.lastArena, *chosen); err != nil {
 		r.out.Error("apply failed: " + err.Error())
 		return
 	}
@@ -978,6 +989,9 @@ func (r *REPL) cmdCheckpoint(ctx context.Context, args []string) {
 		if len(res.Removed) > 0 {
 			r.out.Println("  " + r.out.Yellow("Removed:  ") + strings.Join(res.Removed, ", "))
 		}
+		if len(res.Kept) > 0 {
+			r.out.Println("  " + r.out.Dim("Left as is (not captured by the checkpoint): "+strings.Join(res.Kept, ", ")))
+		}
 		r.out.Println()
 		return
 	}
@@ -997,6 +1011,9 @@ func (r *REPL) cmdCheckpoint(ctx context.Context, args []string) {
 		label += " (" + cp.Name + ")"
 	}
 	r.out.Println(r.out.Green("Saved checkpoint ") + label + fmt.Sprintf(" — %d dirty/untracked file(s). Restore anytime with `/restore %s`.", len(cp.Files), cp.ID))
+	if len(cp.Skipped) > 0 {
+		r.out.Println("  " + r.out.Dim("Not captured (too large, symlink or unreadable; restore leaves them as they are): "+strings.Join(cp.Skipped, ", ")))
+	}
 }
 
 func (r *REPL) cmdRules() {

@@ -7,7 +7,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/cache"
 	"github.com/RidTheWann/ROrchestrator/internal/index"
@@ -289,11 +288,4 @@ func formatCacheMetric(val int64, reported bool) string {
 		return "NOT REPORTED"
 	}
 	return ui.Num(val) + " tokens"
-}
-
-func formatTimeAgo(t time.Time) string {
-	if t.IsZero() {
-		return "-"
-	}
-	return t.Local().Format("2006-01-02 15:04")
 }

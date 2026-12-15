@@ -39,6 +39,17 @@ func gitPath() (string, error) {
 	return p, nil
 }
 
+// safeConfig is passed to every git invocation. The repository's own
+// .git/config and hooks are writable by an agent that can edit files, so
+// settings that make git run commands are switched off: the filesystem
+// monitor and hooks (ROrchestrator never commits, so no hook is needed).
+// Diffs also pass --no-textconv and --no-ext-diff.
+var safeConfig = []string{
+	"-c", "core.quotepath=off",
+	"-c", "core.fsmonitor=false",
+	"-c", "core.hooksPath=" + os.DevNull,
+}
+
 func run(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	gp, err := gitPath()
 	if err != nil {
@@ -46,7 +57,7 @@ func run(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	}
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	res, err := procexec.Run(ctx, procexec.Spec{
-		Path: gp, Args: append([]string{"-c", "core.quotepath=off"}, args...), Dir: dir, Env: env,
+		Path: gp, Args: append(append([]string{}, safeConfig...), args...), Dir: dir, Env: env,
 		Timeout: 2 * time.Minute, KillGrace: 2 * time.Second, MaxStdout: 64 << 20,
 	})
 	if err != nil {
@@ -130,7 +141,9 @@ type Change struct {
 
 // Status returns the porcelain status, including untracked files.
 func (g *Git) Status(ctx context.Context) ([]Change, error) {
-	out, err := g.Run(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	// --no-renames reports a rename as a deletion and an addition, so both
+	// paths count as changed.
+	out, err := g.Run(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +220,7 @@ func (g *Git) ChangedSince(ctx context.Context, s *Snapshot) ([]string, error) {
 		}
 	}
 	if head := g.Head(ctx); head != s.Head && s.Head != "" && head != "" {
-		out, err := g.Run(ctx, "diff", "--name-only", "-z", s.Head, head)
+		out, err := g.Run(ctx, "diff", "--name-only", "--no-renames", "-z", s.Head, head)
 		if err == nil {
 			for _, f := range bytes.Split(out, []byte{0}) {
 				if len(f) > 0 {
@@ -232,10 +245,10 @@ func (g *Git) Diff(ctx context.Context, base string, paths []string) (string, er
 		base = "HEAD"
 		if g.Head(ctx) == "" {
 			// No commits yet: diff against the empty tree.
-			base = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+			base = g.emptyTree(ctx)
 		}
 	}
-	args := []string{"diff", "--no-color", "--no-ext-diff", base, "--"}
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", base, "--"}
 	safe := filterSecrets(paths)
 	if len(paths) > 0 && len(safe) == 0 {
 		return "", nil
@@ -260,7 +273,21 @@ func (g *Git) Diff(ctx context.Context, base string, paths []string) (string, er
 		if c.Code != "??" || security.IsSecretPath(c.Path) || (len(want) > 0 && !want[c.Path]) {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(g.Root, c.Path))
+		full := filepath.Join(g.Root, c.Path)
+		// Lstat, not Stat: an untracked symlink (notes.txt -> .env) must not
+		// pull the target's contents into a diff shown to another model.
+		fi, err := os.Lstat(full)
+		if err != nil {
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file (untracked symlink, target not included)\n", c.Path, c.Path)
+			continue
+		}
+		if !fi.Mode().IsRegular() {
+			continue
+		}
+		content, err := os.ReadFile(full)
 		if err != nil || bytes.IndexByte(content, 0) >= 0 {
 			continue
 		}
@@ -274,6 +301,21 @@ func (g *Git) Diff(ctx context.Context, base string, paths []string) (string, er
 		}
 	}
 	return b.String(), nil
+}
+
+// Empty tree object ids for the two object formats git supports.
+const (
+	emptyTreeSHA1   = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	emptyTreeSHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+)
+
+// emptyTree returns the empty tree id for the repository's object format.
+func (g *Git) emptyTree(ctx context.Context) string {
+	out, err := g.Run(ctx, "rev-parse", "--show-object-format")
+	if err == nil && strings.TrimSpace(string(out)) == "sha256" {
+		return emptyTreeSHA256
+	}
+	return emptyTreeSHA1
 }
 
 func filterSecrets(paths []string) []string {

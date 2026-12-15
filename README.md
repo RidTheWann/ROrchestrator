@@ -128,7 +128,7 @@ Apply winner with `/apply best`, or choose explicitly with `/apply claude` or `/
 | `/help` | Show interactive commands and keyboard shortcuts |
 | `/status` | Show project, provider availability/auth, cache status, and active sessions |
 | `/compete <task>` *(alias `/arena`)* | Run Claude Code vs Antigravity in parallel worktrees and score both objectively |
-| `/apply [best\|claude\|antigravity]` | Apply an Arena competitor's verified changes into your working tree |
+| `/apply [best\|claude\|antigravity]` | Apply an Arena competitor's changes into your working tree. `best` applies the winner only if its checks passed (name the candidate to apply it anyway); files you edited after the arena started are never overwritten |
 | `/plan [--critique] <task>` | Draft a read-only plan (with optional second-provider critique) |
 | `/execute` *(alias `/approve`)* | Execute the approved `/plan` from the current session |
 | `/diff [path...]` | Show colorized uncommitted git changes (secret hunks stripped) |
@@ -360,7 +360,7 @@ RO config trust                                      # trust restricted keys in 
 | `130` | Interrupted (`SIGINT`/`SIGTERM`) |
 
 > [!NOTE]
-> Runs whose edits cannot be verified (for example when no checks exist for the repository) report **`UNVERIFIED`**—never `SUCCESS`.
+> **`SUCCESS`** means your project's checks ran and passed. When there is nothing to check (no tests or linters for the changed files, a linter that is not installed, or `--no-verify`), the task simply ends as **`DONE`** with a one-line note saying why it was not checked, and exits `0`. It is never reported as `SUCCESS`, and `--json` keeps the status `"unverified"` for scripts.
 
 ---
 
@@ -454,7 +454,7 @@ Configuration merges in three layers (unknown keys are rejected and values are v
 3. Project config: `.rorch/config.toml`
 
 > [!TIP]
-> **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `quality.commands`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`. Any later edit revokes trust automatically.
+> **Hash-bound project trust.** Safety-sensitive keys inside a repository's `.rorch/config.toml` (`permissions.policy`, `permissions.claude_allowed_tools`, `permissions.claude_disallowed_tools`, `quality.commands`, `quality.command_timeout`, `[security]`, `providers.*.path`, `providers.*.extra_args`) are ignored with a warning until you explicitly run `RO config trust`, however their names are capitalized. Any later edit revokes trust automatically.
 
 ### Permission Policies
 
@@ -562,7 +562,9 @@ model = ""
 - **Zero credential access & zero telemetry**: No API keys, OAuth tokens, or private CLI credential stores are ever inspected, copied, or transmitted.
 - **Secret exclusion & redaction**: `.env*` (except `.example`/`.sample`/`.template`), private keys/certs, `id_rsa*`, `.npmrc`, `.netrc`, `.ssh`, `.aws`, and Terraform state/vars are never indexed or sent. Inline secrets (API keys, tokens, JWTs, auth headers, private key blocks) are redacted from prompts, cache entries, and logs.
 - **Prompt-injection defense**: Repository content is fenced inside `<untrusted-data>` blocks with a random per-prompt nonce, and common injection phrases are flagged.
-- **No shell execution & safe verification**: All subprocesses execute via explicit `argv` arrays with timeouts and process-group termination. Destructive or remote-mutating commands (`rm`, `sudo`, `curl`, `wget`, `git push`, `git reset`, `npm publish`) are blocked by policy.
+- **No shell execution & safe verification**: All subprocesses execute via explicit `argv` arrays with timeouts and process-group termination; background processes a check leaves behind are stopped when it exits. Destructive or remote-mutating commands (`rm`, `sudo`, `curl`, `wget`, `git push`, `git reset`, `npm publish`) are blocked by policy, including when hidden behind wrappers such as `env`, `xargs`, `nohup` or `timeout`, `find -exec`, or `git -c`.
+- **Git runs without repository-configured programs**: ROrchestrator's own git calls disable `core.fsmonitor`, hooks, and diff `textconv` drivers, so a repository's config cannot make them execute commands.
+- **Verification runs project code**: Auto-detected checks run your project's own build, lint, and test tooling, which the agent may just have edited (a test, a `package.json` script, a Gradle build file). Edits to sensitive paths are flagged, but for untrusted tasks prefer `--isolate` and review the changes before running them elsewhere.
 - **No destructive git operations**: ROrchestrator never commits, pushes, resets, or deletes branches. Sensitive file edits (`.github/workflows`, `.git/`, `.claude/`, `.gemini/`, `.rorch/config.toml`) are flagged in every run report.
 
 See [SECURITY.md](SECURITY.md) for vulnerability reporting.
@@ -603,7 +605,7 @@ All data stays local with `0600` file permissions. `RO init` creates `.rorch/.gi
 
 ## Verification Auto-Detection
 
-ROrchestrator verifies edits with your project's own tooling. With no `[quality.commands]` override, it detects checks from files at the repository root, and (for Go, Java/Kotlin, .NET, and Ruby) only runs them when the change set can affect that ecosystem, so a docs-only edit never triggers a Gradle build.
+ROrchestrator verifies edits with your project's own tooling. With no `[quality.commands]` override, it detects checks from files at the repository root, and (for Go, Java/Kotlin, .NET, Ruby, and Lua/Luau) only runs them when the change set can affect that ecosystem, so a docs-only edit never triggers a Gradle build.
 
 | Ecosystem | Detected by | Build | Lint | Test |
 |---|---|---|---|---|
@@ -615,6 +617,7 @@ ROrchestrator verifies edits with your project's own tooling. With no `[quality.
 | **Java (Maven)** | `pom.xml` | `mvn test-compile` | — | `mvn test` |
 | **.NET** | `*.sln`, `*.slnx`, `*.csproj`, `*.fsproj`, `*.vbproj` | `dotnet build` | `dotnet format --verify-no-changes` | `dotnet test` |
 | **Ruby** | `Gemfile` | — | `bundle exec rubocop` (when configured; changed files only) | `bundle exec rspec` (changed specs) or `bundle exec rake test` |
+| **Lua / Luau (Roblox)** | `selene.toml`, `stylua.toml` / `.stylua.toml` | — | `selene`, `stylua --check` (changed files only) | — |
 
 Notes:
 
@@ -622,6 +625,7 @@ Notes:
 - **Gradle wins over Maven** when both are present, so the build is not run twice.
 - **.NET** passes the solution (preferred) or project explicitly, choosing alphabetically if there are several at the root, because `dotnet build` rejects an ambiguous directory. Solutions in subdirectories are not discovered; set `[quality.commands]` for those layouts.
 - **Ruby** assumes dependencies are installed (`bundle install`); a missing tool is reported as skipped and never as passed.
+- **Lua / Luau** runs each tool only when the project configures it (selene needs a standard library such as `std = "roblox"`). With `std = "roblox"`, selene downloads the Roblox API dump on first use and needs network access until it is cached. No build or test check is inferred, because Roblox tests need the engine runtime: add a runner (for example a Lune-based test script) under `[quality.commands]` if you have one. `.luau` and `.lua` files are indexed with symbol extraction for functions, `Module:Method`, `export type`, and `require(...)` dependencies.
 - Anything not covered here, or any non-standard layout, can be set explicitly with `[quality.commands]` (argv arrays, never shell strings).
 
 ---
@@ -650,7 +654,7 @@ Notes:
 
 ## Contributing & License
 
-Contributions, bug reports, and provider compatibility feedback are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions, bug reports, and provider compatibility feedback are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 Copyright 2026 the ROrchestrator authors. Licensed under the [Apache License, Version 2.0](LICENSE) (see [NOTICE](NOTICE) and [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)).
 

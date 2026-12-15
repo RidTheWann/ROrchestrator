@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -43,6 +44,10 @@ func (a *App) cmdCompete(ctx context.Context, args []string) error {
 		return err
 	}
 	if err != nil {
+		// A refused auto-apply still has a scorecard worth showing.
+		if errors.Is(err, orchestrator.ErrVerificationFailed) && rep != nil && len(rep.Candidates) > 0 {
+			a.printCompeteReport(rep)
+		}
 		return err
 	}
 	a.printCompeteReport(rep)
@@ -63,7 +68,7 @@ func (a *App) printCompeteReport(rep *orchestrator.CompeteReport) {
 		}
 		rows = append(rows, []string{
 			provLabel,
-			c.Status,
+			orchestrator.StatusLabel(c.Status),
 			fmt.Sprintf("%d", c.Score),
 			checks,
 			fmt.Sprintf("%d", len(c.ChangedFiles)),
@@ -81,7 +86,7 @@ func (a *App) printCompeteReport(rep *orchestrator.CompeteReport) {
 	if rep.Applied != "" {
 		a.out.Println(a.out.Green(fmt.Sprintf("Applied %s solution into your working tree.", rep.Applied)))
 	} else if rep.Winner != "" {
-		a.out.Println(a.out.Dim(fmt.Sprintf("Tip: re-run with `--apply best` (or use `/compete` + `/apply` inside `RO`) to apply a winner directly.")))
+		a.out.Println(a.out.Dim("Tip: re-run with `--apply best` (or use `/compete` + `/apply` inside `RO`) to apply a winner directly."))
 	}
 }
 
@@ -195,6 +200,9 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 			label += " (" + cp.Name + ")"
 		}
 		a.out.Println(a.out.Green("Saved checkpoint ") + label + fmt.Sprintf(" — %d dirty/untracked file(s) captured.", len(cp.Files)))
+		if len(cp.Skipped) > 0 {
+			a.out.Println("  Not captured (too large, symlink or unreadable; restore leaves them as they are): " + strings.Join(cp.Skipped, ", "))
+		}
 		return nil
 
 	case "list", "ls":
@@ -240,7 +248,7 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 			return err
 		}
 		if a.jsonOut {
-			return a.printJSON(map[string]any{"checkpoint": cp.ID, "restored": res.Restored, "removed": res.Removed})
+			return a.printJSON(map[string]any{"checkpoint": cp.ID, "restored": res.Restored, "removed": res.Removed, "kept": res.Kept})
 		}
 		a.out.Println(a.out.Green(fmt.Sprintf("Restored checkpoint %s", cp.ID)))
 		if len(res.Restored) > 0 {
@@ -248,6 +256,9 @@ func (a *App) cmdCheckpoint(ctx context.Context, args []string) error {
 		}
 		if len(res.Removed) > 0 {
 			a.out.Println("  Removed:  " + strings.Join(res.Removed, ", "))
+		}
+		if len(res.Kept) > 0 {
+			a.out.Println("  Left as is (not captured by the checkpoint): " + strings.Join(res.Kept, ", "))
 		}
 		return nil
 

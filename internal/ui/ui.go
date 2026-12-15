@@ -81,7 +81,7 @@ func (p *Printer) Cyan(s string) string   { return p.style(cyan, s) }
 // Badge renders a status word coloured by meaning.
 func (p *Printer) Badge(s string) string {
 	switch strings.ToUpper(s) {
-	case "CONNECTED", "ENABLED", "OK", "PASSED", "READY", "AUTHENTICATED", "SUCCESS", "YES":
+	case "CONNECTED", "ENABLED", "OK", "PASSED", "READY", "AUTHENTICATED", "SUCCESS", "DONE", "YES":
 		return p.Green(s)
 	case "MISSING", "FAILED", "ERROR", "NOT INSTALLED", "UNAUTHENTICATED", "NO":
 		return p.Red(s)

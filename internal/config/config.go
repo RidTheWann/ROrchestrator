@@ -259,6 +259,9 @@ func (c *Config) Validate() error {
 	if c.Execution.Timeout.Duration <= 0 {
 		errs = append(errs, "execution.timeout must be positive")
 	}
+	if c.Quality.CommandTimeout.Duration <= 0 {
+		errs = append(errs, "quality.command_timeout must be positive")
+	}
 	if c.Storage.RetentionDays < 0 {
 		errs = append(errs, "storage.retention_days must not be negative")
 	}

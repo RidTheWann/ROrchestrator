@@ -257,17 +257,7 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 	r.out.Flush()
 	r.out.Println()
 
-	statusWord := map[string]string{
-		orchestrator.StatusSuccess:            "SUCCESS",
-		orchestrator.StatusVerificationFailed: "VERIFICATION FAILED",
-		orchestrator.StatusUnverified:         "UNVERIFIED",
-		orchestrator.StatusNoChanges:          "NO CHANGES",
-		orchestrator.StatusProviderError:      "ERROR",
-		orchestrator.StatusCanceled:           "CANCELED",
-	}[rep.Status]
-	if statusWord == "" {
-		statusWord = strings.ToUpper(rep.Status)
-	}
+	statusWord := orchestrator.StatusLabel(rep.Status)
 
 	parts := []string{
 		r.out.Badge(statusWord),
@@ -292,10 +282,8 @@ func (r *Renderer) RunSummary(rep *orchestrator.RunReport) {
 		r.out.Println("  " + r.out.Dim("Changed: "+strings.Join(files, ", ")+suffix))
 		r.out.Println("  " + r.out.Dim("Actions: /diff · /review --cross · /undo"))
 	}
-	if v := rep.Verification; v != nil {
-		r.out.Println("  " + r.out.Dim(fmt.Sprintf("Verification: %d ran, %d failed, %d skipped", v.Ran, v.Failed, v.Skipped)))
-	} else if rep.VerifyNote != "" {
-		r.out.Println("  " + r.out.Dim("Verification: "+rep.VerifyNote))
+	if line := orchestrator.VerificationLine(rep); line != "" {
+		r.out.Println("  " + r.out.Dim("Verification: "+line))
 	}
 	if u := rep.Reported; u.Reported {
 		cr := "not reported"

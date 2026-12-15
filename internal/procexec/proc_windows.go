@@ -17,3 +17,8 @@ func terminateGroup(cmd *exec.Cmd, grace time.Duration) error {
 	}
 	return cmd.Process.Kill()
 }
+
+// stopLeftovers is a no-op on Windows, which has no POSIX process groups:
+// Run still returns once the process exits and stops reading output that a
+// surviving child keeps open.
+func stopLeftovers(cmd *exec.Cmd, kill bool) {}

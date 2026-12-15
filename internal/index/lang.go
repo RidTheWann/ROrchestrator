@@ -10,7 +10,7 @@ var extLang = map[string]string{
 	".ts": "TypeScript", ".tsx": "TypeScript", ".mts": "TypeScript", ".rs": "Rust", ".java": "Java", ".kt": "Kotlin",
 	".kts": "Kotlin", ".scala": "Scala", ".cs": "C#", ".c": "C", ".h": "C", ".cc": "C++", ".cpp": "C++", ".cxx": "C++",
 	".hpp": "C++", ".hh": "C++", ".rb": "Ruby", ".php": "PHP", ".swift": "Swift", ".m": "Objective-C", ".dart": "Dart",
-	".lua": "Lua", ".sh": "Shell", ".bash": "Shell", ".zsh": "Shell", ".ps1": "PowerShell", ".sql": "SQL",
+	".lua": "Lua", ".luau": "Luau", ".sh": "Shell", ".bash": "Shell", ".zsh": "Shell", ".ps1": "PowerShell", ".sql": "SQL",
 	".proto": "Protocol Buffers", ".graphql": "GraphQL", ".gql": "GraphQL", ".vue": "Vue", ".svelte": "Svelte",
 	".html": "HTML", ".css": "CSS", ".scss": "SCSS", ".md": "Markdown", ".rst": "reStructuredText",
 	".yaml": "YAML", ".yml": "YAML", ".toml": "TOML", ".json": "JSON", ".xml": "XML", ".tf": "Terraform",

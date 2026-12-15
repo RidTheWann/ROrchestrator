@@ -20,9 +20,11 @@ type redactRule struct {
 
 // Rules are ordered from most to least specific.
 var redactRules = []redactRule{
-	{re: regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)},
+	{re: regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)`)},
 	{re: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_\-]{16,}`)},
 	{re: regexp.MustCompile(`\bsk-(?:proj-)?[A-Za-z0-9_\-]{20,}`)},
+	// Stripe secret/restricted keys and webhook signing secrets.
+	{re: regexp.MustCompile(`\b(?:[sr]k_(?:live|test)|whsec)_[A-Za-z0-9]{16,}`)},
 	{re: regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}`)},
 	{re: regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{40,}`)},
 	{re: regexp.MustCompile(`\bglpat-[A-Za-z0-9_\-]{20,}`)},
@@ -33,8 +35,13 @@ var redactRules = []redactRule{
 	{re: regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}`)},
 	// Authorization headers.
 	{re: regexp.MustCompile(`(?i)(authorization\s*[:=]\s*(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=\-]{8,}`), keepGroup: 1},
-	// URLs with embedded credentials: scheme://user:pass@host
-	{re: regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://[^/\s:@]+:)[^@\s/]+(@)`), keepGroup: 2},
+	// URLs with embedded credentials: scheme://user:pass@host. The password
+	// may contain '/', but not '?' or '#', which only appear after the host.
+	{re: regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://[^/\s:@]+:)[^@\s?#]+(@[A-Za-z0-9\[])`), keepGroup: 2},
+	// Quoted values of secret-named keys, which may contain spaces.
+	{re: regexp.MustCompile(`(?i)((?:api[_-]?key|secret|token|passwd|password|passphrase|pwd|access[_-]?key|private[_-]?key|client[_-]?secret)[A-Za-z0-9_\-]*["']?\s*[:=]\s*)(?:"[^"\n]{4,}"|'[^'\n]{4,}')`), keepGroup: 1},
+	// Keys that end in PASS (DB_PASS, SMTP_PASS).
+	{re: regexp.MustCompile(`(?i)(\b[A-Za-z0-9_\-]*pass["']?\s*[:=]\s*["']?)[^\s"',;]{6,}`), keepGroup: 1},
 	// key=value / key: value assignments whose key names a secret.
 	{re: regexp.MustCompile(`(?i)((?:api[_-]?key|secret|token|passwd|password|pwd|access[_-]?key|private[_-]?key|client[_-]?secret|auth)[A-Za-z0-9_\-]*["']?\s*[:=]\s*["']?)[^\s"',;]{6,}`), keepGroup: 1},
 }

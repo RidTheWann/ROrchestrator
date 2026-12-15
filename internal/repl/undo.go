@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
@@ -17,6 +18,7 @@ type preTurnState struct {
 	dirtyBytes map[string][]byte // path -> exact pre-turn content for already-dirty files
 	untracked  map[string]bool   // paths that were untracked before the turn
 	deleted    map[string]bool   // tracked paths that were already deleted before the turn
+	dirty      map[string]bool   // every path git reported as changed before the turn
 }
 
 type undoFileAction struct {
@@ -31,6 +33,9 @@ type turnUndo struct {
 	head    string
 	task    string
 	actions []undoFileAction
+	// kept lists files changed in the turn that undo leaves as they are,
+	// because their pre-turn edits were too large to back up.
+	kept []string
 }
 
 // capturePreTurn snapshots git HEAD and any pre-existing dirty file contents so
@@ -48,8 +53,10 @@ func capturePreTurn(ctx context.Context, g *gitx.Git) *preTurnState {
 		dirtyBytes: map[string][]byte{},
 		untracked:  map[string]bool{},
 		deleted:    map[string]bool{},
+		dirty:      map[string]bool{},
 	}
 	for _, c := range st {
+		ps.dirty[c.Path] = true
 		if c.Code == "??" {
 			ps.untracked[c.Path] = true
 		}
@@ -91,6 +98,13 @@ func buildTurnUndo(ctx context.Context, g *gitx.Git, pre *preTurnState, task str
 			u.actions = append(u.actions, undoFileAction{path: p, restoreBytes: data, hasBytes: true})
 			continue
 		}
+		if pre.dirty[p] && !pre.deleted[p] {
+			// The user had edited this file before the turn but it was too
+			// large (or unreadable) to back up. Resetting it to HEAD would
+			// discard the user's own work, so leave it and say so.
+			u.kept = append(u.kept, p)
+			continue
+		}
 		if nowUntracked[p] && !pre.untracked[p] {
 			u.actions = append(u.actions, undoFileAction{path: p, removeNew: true})
 			continue
@@ -101,9 +115,10 @@ func buildTurnUndo(ctx context.Context, g *gitx.Git, pre *preTurnState, task str
 		}
 		u.actions = append(u.actions, undoFileAction{path: p, gitCheckout: true})
 	}
-	if len(u.actions) == 0 {
+	if len(u.actions) == 0 && len(u.kept) == 0 {
 		return nil
 	}
+	sort.Strings(u.kept)
 	return u
 }
 

@@ -86,20 +86,23 @@ func (s *Store) Create(ctx context.Context, g *gitx.Git, name string) (*Checkpoi
 			continue
 		}
 		full := filepath.Join(g.Root, filepath.FromSlash(c.Path))
-		info, err := os.Stat(full)
+		// Lstat: a symlink is never followed, so content outside the
+		// repository is neither captured here nor overwritten on restore.
+		info, err := os.Lstat(full)
 		if os.IsNotExist(err) {
 			cp.Files[c.Path] = SavedFile{Exists: false}
 			continue
 		}
-		if err != nil || info.IsDir() {
-			continue
-		}
-		if info.Size() > maxCheckpointFileBytes {
+		// Anything not captured is recorded as skipped so that Restore
+		// leaves it alone instead of treating it as a later change and
+		// deleting or reverting it.
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxCheckpointFileBytes {
 			cp.Skipped = append(cp.Skipped, c.Path)
 			continue
 		}
 		data, err := os.ReadFile(full)
 		if err != nil {
+			cp.Skipped = append(cp.Skipped, c.Path)
 			continue
 		}
 		cp.Files[c.Path] = SavedFile{
@@ -183,6 +186,9 @@ func (s *Store) Find(query string) (*Checkpoint, error) {
 type RestoreResult struct {
 	Restored []string `json:"restored,omitempty"`
 	Removed  []string `json:"removed,omitempty"`
+	// Kept lists files the checkpoint could not capture (too large, a
+	// symlink, or unreadable); restore leaves them exactly as they are.
+	Kept []string `json:"kept,omitempty"`
 }
 
 // Restore reverts the working tree to the exact state captured in cp without
@@ -208,6 +214,11 @@ func (s *Store) Restore(ctx context.Context, g *gitx.Git, cp *Checkpoint) (*Rest
 	}
 
 	res := &RestoreResult{}
+	skipped := make(map[string]bool, len(cp.Skipped))
+	for _, p := range cp.Skipped {
+		skipped[p] = true
+		res.Kept = append(res.Kept, p)
+	}
 	st, err := g.Status(ctx)
 	if err != nil {
 		return nil, err
@@ -219,7 +230,7 @@ func (s *Store) Restore(ctx context.Context, g *gitx.Git, cp *Checkpoint) (*Rest
 		if strings.HasPrefix(c.Path, ".rorch/") || security.IsSecretPath(c.Path) {
 			continue
 		}
-		if _, inCP := cp.Files[c.Path]; inCP {
+		if _, inCP := cp.Files[c.Path]; inCP || skipped[c.Path] {
 			continue
 		}
 		if c.Code == "??" {
@@ -268,6 +279,13 @@ func (s *Store) Restore(ctx context.Context, g *gitx.Git, cp *Checkpoint) (*Rest
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return res, err
 		}
+		// The checkpoint holds a regular file here; replace a symlink that
+		// appeared since rather than writing through it.
+		if fi, lerr := os.Lstat(full); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if rerr := os.Remove(full); rerr != nil {
+				return res, fmt.Errorf("replace symlink %s: %w", p, rerr)
+			}
+		}
 		mode := os.FileMode(sf.Mode)
 		if mode == 0 {
 			mode = 0o644
@@ -279,6 +297,7 @@ func (s *Store) Restore(ctx context.Context, g *gitx.Git, cp *Checkpoint) (*Rest
 	}
 	sort.Strings(res.Restored)
 	sort.Strings(res.Removed)
+	sort.Strings(res.Kept)
 	return res, nil
 }
 
