@@ -611,8 +611,13 @@ func (a *App) accountsRemove(ctx context.Context, args []string) error {
 	if *deleteProfile && acc.Isolation != account.IsolationConfigDir {
 		return usagef("%s has no ROrchestrator profile directory (%s); there is nothing to delete. ROrchestrator never logs out native logins", acc.ID, isolationText(acc.Isolation))
 	}
-	p := a.out
-	if !a.jsonOut {
+	// With --json, stdout carries only the JSON result: the explanation and
+	// the confirmation prompt go to stderr.
+	p, promptOut := a.out, a.Stdout
+	if a.jsonOut {
+		p, promptOut = a.errOut, a.Stderr
+	}
+	if !a.jsonOut || !*yes {
 		p.Println("Removing " + p.Bold(acc.ID) + " (" + account.DisplayProvider(acc.Provider) + ", " + isolationText(acc.Isolation) + "):")
 		p.Println("  " + p.G().Dot + " The account is unregistered from ROrchestrator.")
 		p.Println("  " + p.G().Dot + " Its conversations stay on disk, marked as belonging to a removed account; they are never resumed with another account.")
@@ -633,9 +638,9 @@ func (a *App) accountsRemove(ctx context.Context, args []string) error {
 		want := "yes"
 		if *deleteProfile {
 			want = acc.ID
-			fmt.Fprintf(a.Stdout, "Type the account ID (%s) to confirm deleting its profile: ", acc.ID)
+			fmt.Fprintf(promptOut, "Type the account ID (%s) to confirm deleting its profile: ", acc.ID)
 		} else {
-			fmt.Fprint(a.Stdout, "Type 'yes' to continue: ")
+			fmt.Fprint(promptOut, "Type 'yes' to continue: ")
 		}
 		line, _ := in.ReadString('\n')
 		if strings.TrimSpace(line) != want {

@@ -9,12 +9,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +30,20 @@ const (
 	maxArchiveBytes      = 128 << 20 // 128 MiB safety cap
 	maxChecksumBytes     = 1 << 20   // 1 MiB
 )
+
+// githubWebBase is the GitHub web host used when the API is rate limited (a
+// variable so tests can point it at a local server).
+var githubWebBase = "https://github.com"
+
+// errReleaseNotFound reports that the requested release does not exist.
+var errReleaseNotFound = errors.New("release not found")
+
+// maxExtractBytes caps one binary extracted from a release archive (a
+// variable so tests can lower it).
+var maxExtractBytes int64 = maxArchiveBytes
+
+// renameFile is os.Rename (a variable so tests can make a swap fail).
+var renameFile = os.Rename
 
 type ghRelease struct {
 	TagName string    `json:"tag_name"`
@@ -84,9 +100,10 @@ func (a *App) cmdUpdate(ctx context.Context, args []string) error {
 	rel, err := fetchRelease(ctx, client, relURL)
 	if err != nil {
 		// Fall back to GitHub web redirect when unauthenticated api.github.com
-		// hits its 60 req/hr IP rate limit (only for default GitHub host).
-		if apiBase == defaultGitHubAPIBase {
-			if fallbackRel, ferr := fetchReleaseViaRedirect(ctx, client, repo, *targetVer); ferr == nil {
+		// hits its 60 req/hr IP rate limit (only for default GitHub host). A
+		// release the API reports as missing is missing: no fallback.
+		if apiBase == defaultGitHubAPIBase && !errors.Is(err, errReleaseNotFound) {
+			if fallbackRel, ferr := fetchReleaseViaRedirect(ctx, client, githubWebBase, repo, *targetVer); ferr == nil {
 				rel, err = fallbackRel, nil
 			}
 		}
@@ -191,11 +208,10 @@ func (a *App) cmdUpdate(ctx context.Context, args []string) error {
 	if err := os.MkdirAll(installDir, 0o755); err != nil {
 		return fmt.Errorf("create install dir %s: %w", installDir, err)
 	}
+	removeStaleBackups(installDir)
 
-	for name, data := range bins {
-		if err := installBinaryAtomically(filepath.Join(installDir, name), data); err != nil {
-			return fmt.Errorf("install %s: %w", name, err)
-		}
+	if err := installBinaries(installDir, bins); err != nil {
+		return err
 	}
 
 	res.Updated = true
@@ -222,7 +238,7 @@ func fetchRelease(ctx context.Context, client *http.Client, url string) (*ghRele
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("release not found (%s)", url)
+		return nil, fmt.Errorf("%w (%s)", errReleaseNotFound, url)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
@@ -234,24 +250,41 @@ func fetchRelease(ctx context.Context, client *http.Client, url string) (*ghRele
 	return &rel, nil
 }
 
-// fetchReleaseViaRedirect resolves the latest release tag via github.com's web
-// redirect (which is not subject to api.github.com's 60 req/hr IP rate limit).
-func fetchReleaseViaRedirect(ctx context.Context, client *http.Client, repo, targetVer string) (*ghRelease, error) {
+// fetchReleaseViaRedirect resolves a release via the GitHub web host (which
+// is not subject to api.github.com's 60 req/hr IP rate limit): the latest
+// release from the /releases/latest redirect, a named one by checking that
+// its release page exists.
+func fetchReleaseViaRedirect(ctx context.Context, client *http.Client, webBase, repo, targetVer string) (*ghRelease, error) {
+	webBase = strings.TrimRight(webBase, "/")
 	if targetVer != "" {
 		tag := targetVer
 		if !strings.HasPrefix(tag, "v") {
 			tag = "v" + tag
 		}
-		return &ghRelease{
-			TagName: tag,
-			HTMLURL: fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, tag),
-		}, nil
+		pageURL := fmt.Sprintf("%s/%s/releases/tag/%s", webBase, repo, tag)
+		req, err := http.NewRequestWithContext(ctx, http.MethodHead, pageURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "ROrchestrator-Updater")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		resp.Body.Close()
+		switch {
+		case resp.StatusCode == http.StatusNotFound:
+			return nil, fmt.Errorf("%w (%s)", errReleaseNotFound, pageURL)
+		case resp.StatusCode != http.StatusOK:
+			return nil, fmt.Errorf("check release %s: HTTP %d", tag, resp.StatusCode)
+		}
+		return &ghRelease{TagName: tag, HTMLURL: pageURL}, nil
 	}
 	noRedirect := *client
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, fmt.Sprintf("https://github.com/%s/releases/latest", repo), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, fmt.Sprintf("%s/%s/releases/latest", webBase, repo), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -333,11 +366,14 @@ func extractReleaseBinaries(archive []byte, isZip bool) (map[string][]byte, erro
 			if !want[base] || f.FileInfo().IsDir() {
 				continue
 			}
+			if f.UncompressedSize64 > uint64(maxExtractBytes) {
+				return nil, fmt.Errorf("%s exceeds the %d byte safety limit", f.Name, maxExtractBytes)
+			}
 			rc, err := f.Open()
 			if err != nil {
 				return nil, err
 			}
-			data, err := io.ReadAll(io.LimitReader(rc, maxArchiveBytes))
+			data, err := readCapped(rc, f.Name)
 			rc.Close()
 			if err != nil {
 				return nil, err
@@ -366,7 +402,10 @@ func extractReleaseBinaries(archive []byte, isZip bool) (map[string][]byte, erro
 			if !want[base] {
 				continue
 			}
-			data, err := io.ReadAll(io.LimitReader(tr, maxArchiveBytes))
+			if hdr.Size > maxExtractBytes {
+				return nil, fmt.Errorf("%s exceeds the %d byte safety limit", hdr.Name, maxExtractBytes)
+			}
+			data, err := readCapped(tr, hdr.Name)
 			if err != nil {
 				return nil, err
 			}
@@ -382,54 +421,194 @@ func extractReleaseBinaries(archive []byte, isZip bool) (map[string][]byte, erro
 	return out, nil
 }
 
-func installBinaryAtomically(dst string, data []byte) error {
-	dir := filepath.Dir(dst)
-	tmp, err := os.CreateTemp(dir, ".rorch-update-*")
+// readCapped reads r fully, failing (instead of truncating) when it holds
+// more than maxExtractBytes.
+func readCapped(r io.Reader, name string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxExtractBytes+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
+	if int64(len(data)) > maxExtractBytes {
+		return nil, fmt.Errorf("%s exceeds the %d byte safety limit", name, maxExtractBytes)
+	}
+	return data, nil
+}
+
+// releaseBinaryNames are the binaries an update installs, in install order.
+func releaseBinaryNames() []string {
+	if runtime.GOOS == "windows" {
+		return []string{"RO.exe", "rorch.exe"}
+	}
+	return []string{"RO", "rorch"}
+}
+
+// backupSuffix names the previous binary kept during an update. On Windows a
+// running executable cannot be replaced or deleted, only renamed, so the
+// backup of the running binary stays until the next run removes it
+// (cleanupStaleUpdateFiles).
+const backupSuffix = ".old"
+
+// installBinaries installs every binary in bins into dir as one unit: all
+// new binaries are staged (written and synced) first, then swapped in; if a
+// swap fails, the binaries already swapped are restored, so RO and rorch are
+// never left at different versions.
+func installBinaries(dir string, bins map[string][]byte) error {
+	names := make([]string, 0, len(bins))
+	for name := range bins {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	staged := map[string]string{}
 	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
+		for _, tmp := range staged {
+			_ = os.Remove(tmp)
 		}
 	}()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
+	for _, name := range names {
+		tmp, err := stageBinary(dir, bins[name])
+		if err != nil {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
+		staged[name] = tmp
 	}
 
-	if err := os.Rename(tmpPath, dst); err != nil {
-		// On Windows, renaming over a running executable fails until the old file
-		// is moved aside first.
-		oldPath := dst + ".old"
-		_ = os.Remove(oldPath)
-		if rerr := os.Rename(dst, oldPath); rerr != nil {
-			return err
+	type swapped struct{ dst, backup string }
+	var done []swapped
+	for _, name := range names {
+		dst := filepath.Join(dir, name)
+		backup, err := swapInBinary(staged[name], dst)
+		if err != nil {
+			// Roll back in reverse order.
+			var rbErrs []string
+			for i := len(done) - 1; i >= 0; i-- {
+				if rerr := restoreBinary(done[i].dst, done[i].backup); rerr != nil {
+					rbErrs = append(rbErrs, rerr.Error())
+				}
+			}
+			if len(rbErrs) > 0 {
+				return fmt.Errorf("install %s: %w; rollback failed: %s", name, err, strings.Join(rbErrs, "; "))
+			}
+			return fmt.Errorf("install %s: %w (previous binaries restored)", name, err)
 		}
-		if rerr := os.Rename(tmpPath, dst); rerr != nil {
-			_ = os.Rename(oldPath, dst)
-			return rerr
-		}
-		_ = os.Remove(oldPath)
+		delete(staged, name)
+		done = append(done, swapped{dst, backup})
 	}
-	cleanup = false
+	for _, s := range done {
+		if s.backup != "" {
+			_ = os.Remove(s.backup) // fails on Windows for the running binary
+		}
+	}
 	return nil
 }
 
-// isNewerVersion compares semver strings like "0.3.0-dev" vs "v0.3.0" or "v0.4.0".
+// stageBinary writes data to a new executable temporary file in dir.
+func stageBinary(dir string, data []byte) (string, error) {
+	tmp, err := os.CreateTemp(dir, ".rorch-update-*")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	fail := func(err error) (string, error) {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return tmpPath, nil
+}
+
+// swapInBinary moves the staged file tmp to dst, keeping the binary it
+// replaces at the returned backup path ("" when dst did not exist).
+func swapInBinary(tmp, dst string) (string, error) {
+	if _, err := os.Lstat(dst); errors.Is(err, os.ErrNotExist) {
+		return "", renameFile(tmp, dst)
+	} else if err != nil {
+		return "", err
+	}
+	backup := dst + backupSuffix
+	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// A backup still in use (Windows): keep it and use a fresh name.
+		backup = fmt.Sprintf("%s%s.%d", dst, backupSuffix, time.Now().UnixNano())
+	}
+	if runtime.GOOS != "windows" {
+		// Keep dst in place while swapping: link a backup, then replace dst
+		// atomically, so dst never disappears.
+		if err := os.Link(dst, backup); err == nil {
+			if err := renameFile(tmp, dst); err != nil {
+				_ = os.Remove(backup)
+				return "", err
+			}
+			return backup, nil
+		}
+	}
+	// A running executable on Windows cannot be replaced but can be renamed.
+	if err := os.Rename(dst, backup); err != nil {
+		return "", err
+	}
+	if err := renameFile(tmp, dst); err != nil {
+		_ = os.Rename(backup, dst)
+		return "", err
+	}
+	return backup, nil
+}
+
+// restoreBinary undoes swapInBinary.
+func restoreBinary(dst, backup string) error {
+	if backup == "" {
+		return os.Remove(dst)
+	}
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(dst)
+	}
+	return os.Rename(backup, dst)
+}
+
+// removeStaleBackups deletes backups of previous updates in dir (best
+// effort: a backup that is still running on Windows stays).
+func removeStaleBackups(dir string) {
+	for _, name := range releaseBinaryNames() {
+		base := filepath.Join(dir, name+backupSuffix)
+		_ = os.Remove(base)
+		if more, err := filepath.Glob(base + ".*"); err == nil {
+			for _, m := range more {
+				_ = os.Remove(m)
+			}
+		}
+	}
+}
+
+// cleanupStaleUpdateFiles removes, on Windows, the backups an earlier update
+// had to leave next to the running executable (they cannot be deleted while
+// the old binary runs). Elsewhere updates remove their backups themselves.
+func cleanupStaleUpdateFiles() {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	removeStaleBackups(filepath.Dir(exe))
+}
+
+// isNewerVersion compares semver strings like "0.3.0-dev" vs "v0.3.0" or
+// "v0.4.0", following semver precedence (including prerelease identifiers).
 func isNewerVersion(current, latest string) bool {
 	cMajor, cMinor, cPatch, cPre, cOK := parseSemver(current)
 	lMajor, lMinor, lPatch, lPre, lOK := parseSemver(latest)
@@ -445,8 +624,74 @@ func isNewerVersion(current, latest string) bool {
 	if lPatch != cPatch {
 		return lPatch > cPatch
 	}
-	// Release version (no prerelease suffix) is newer than a prerelease/dev build of same core version.
-	return cPre != "" && lPre == ""
+	return comparePrerelease(lPre, cPre) > 0
+}
+
+// comparePrerelease compares two semver prerelease strings (without the
+// "-"): a release ("") ranks above any prerelease; otherwise dot-separated
+// identifiers are compared in order, numeric ones numerically and below
+// alphanumeric ones, alphanumeric ones in ASCII order, and a longer list wins
+// when all shared identifiers are equal (semver 2.0.0 section 11).
+func comparePrerelease(a, b string) int {
+	switch {
+	case a == b:
+		return 0
+	case a == "":
+		return 1
+	case b == "":
+		return -1
+	}
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(as) && i < len(bs); i++ {
+		x, y := as[i], bs[i]
+		xNum, yNum := numericIdent(x), numericIdent(y)
+		switch {
+		case xNum && yNum:
+			// Numeric identifiers have no leading zeros: longer is larger.
+			x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
+			if len(x) != len(y) {
+				if len(x) > len(y) {
+					return 1
+				}
+				return -1
+			}
+			if x != y {
+				if x > y {
+					return 1
+				}
+				return -1
+			}
+		case xNum:
+			return -1
+		case yNum:
+			return 1
+		case x != y:
+			if x > y {
+				return 1
+			}
+			return -1
+		}
+	}
+	switch {
+	case len(as) > len(bs):
+		return 1
+	case len(as) < len(bs):
+		return -1
+	}
+	return 0
+}
+
+// numericIdent reports whether a prerelease identifier is made only of digits.
+func numericIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func parseSemver(v string) (major, minor, patch int, pre string, ok bool) {

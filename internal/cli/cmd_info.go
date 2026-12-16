@@ -58,6 +58,12 @@ func (a *App) cmdInit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// With --json, stdout carries only the JSON document: progress and
+	// warnings go to stderr.
+	human := a.out
+	if a.jsonOut {
+		human = a.errOut
+	}
 	cfgPath := config.ProjectConfigPath(root)
 	wroteCfg := false
 	if _, err := os.Stat(cfgPath); errors.Is(err, os.ErrNotExist) {
@@ -67,15 +73,15 @@ func (a *App) cmdInit(ctx context.Context, args []string) error {
 		wroteCfg = true
 		// The user just created this file through rorch: trust it.
 		if err := config.Trust(root); err != nil {
-			a.out.Warn("could not record config trust: " + err.Error())
+			human.Warn("could not record config trust: " + err.Error())
 		}
 	}
 	cfg, err := config.Load(root)
 	if err != nil {
 		return err
 	}
-	eng := a.newEngine(ctx, root, cfg.Config, a.out)
-	a.out.Stage("Index", "building project index")
+	eng := a.newEngine(ctx, root, cfg.Config, human)
+	human.Stage("Index", "building project index")
 	idx, st, err := eng.LoadIndex(ctx)
 	if err != nil {
 		return err
@@ -212,7 +218,7 @@ func (a *App) cmdDoctor(ctx context.Context, args []string) error {
 				authName += " (" + s.Account + ")"
 			}
 			add(authName, authStatus, authDetail)
-			if s.Availability().Usable() && caps.StreamJSON {
+			if providerReady(s) {
 				usable++
 			}
 		}
@@ -248,7 +254,7 @@ func (a *App) cmdDoctor(ctx context.Context, args []string) error {
 		}
 		a.out.Rows(rows)
 		a.out.Println()
-		a.printReadiness(cfg.Config, statuses)
+		a.printReadiness(cfg.Config, statuses, ready, cfgErr != nil)
 	}
 	if !ready {
 		if cfgErr != nil {
@@ -257,6 +263,13 @@ func (a *App) cmdDoctor(ctx context.Context, args []string) error {
 		return fmt.Errorf("%w: %w", router.ErrNoProvider, errReported)
 	}
 	return nil
+}
+
+// providerReady reports whether doctor counts s as a usable provider: enabled,
+// installed, signed in, not blocked and able to stream JSON (the same test
+// as provider routing, plus stream-json).
+func providerReady(s orchestrator.ProviderStatus) bool {
+	return s.Installed && s.Availability().Usable() && s.Installation.Capabilities.StreamJSON
 }
 
 func installHint(name string) string {
@@ -269,11 +282,12 @@ func installHint(name string) string {
 	return "not installed"
 }
 
-// printReadiness prints the status board.
-func (a *App) printReadiness(cfg *config.Config, statuses []orchestrator.ProviderStatus) {
+// printReadiness prints the status board. ready is doctor's verdict (which
+// also decides its exit code), so the board never says READY when doctor
+// fails.
+func (a *App) printReadiness(cfg *config.Config, statuses []orchestrator.ProviderStatus, ready, cfgFailed bool) {
 	a.out.Section("Providers")
 	var rows [][]string
-	usable := 0
 	for _, s := range statuses {
 		state := "NOT INSTALLED"
 		switch {
@@ -281,12 +295,10 @@ func (a *App) printReadiness(cfg *config.Config, statuses []orchestrator.Provide
 			state = "DISABLED"
 		case s.Installed && s.Auth.State == provider.AuthOK:
 			state = "CONNECTED"
-			usable++
 		case s.Installed && s.Auth.State == provider.AuthMissing:
 			state = "UNAUTHENTICATED"
 		case s.Installed:
 			state = "INSTALLED (auth unknown)"
-			usable++
 		}
 		rows = append(rows, []string{s.DisplayName, a.out.Badge(state)})
 	}
@@ -314,10 +326,13 @@ func (a *App) printReadiness(cfg *config.Config, statuses []orchestrator.Provide
 	})
 	a.out.Println()
 	a.out.Section("Status")
-	if usable > 0 {
+	switch {
+	case ready:
 		a.out.Rows([][]string{{a.out.Badge("READY")}})
-	} else {
-		a.out.Rows([][]string{{a.out.Badge("NOT READY"), "install and sign in to at least one provider CLI"}})
+	case cfgFailed:
+		a.out.Rows([][]string{{a.out.Badge("NOT READY"), "fix the configuration error above"}})
+	default:
+		a.out.Rows([][]string{{a.out.Badge("NOT READY"), "install and sign in to at least one provider CLI that supports stream-json output"}})
 	}
 }
 

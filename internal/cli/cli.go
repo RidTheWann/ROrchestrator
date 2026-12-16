@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/RidTheWann/ROrchestrator/internal/config"
@@ -34,6 +34,8 @@ const (
 	ExitProviderFailed      = 5
 	ExitNeedsConfirmation   = 6
 	ExitInterrupted         = 130
+	// ExitTerminated is the exit code after SIGTERM (128+15).
+	ExitTerminated = 143
 )
 
 // usageError marks invalid command-line usage.
@@ -69,6 +71,9 @@ type App struct {
 	engines []*orchestrator.Engine
 	// agent is the global --agent selection (RO --agent claude|antigravity "task").
 	agent string
+	// sigCode is the exit code of the first termination signal received
+	// (ExitInterrupted or ExitTerminated), 0 when none.
+	sigCode atomic.Int32
 }
 
 type command struct {
@@ -123,27 +128,12 @@ func MainRO(args []string) int {
 // Run parses global flags and dispatches.
 func (a *App) Run(args []string) int {
 	defer a.closeEngines()
+	cleanupStaleUpdateFiles()
 	// Allow unambiguous global boolean flags (--json, --no-color, -q/--quiet)
 	// anywhere before "--" so commands like `RO doctor --json` work naturally.
 	args = a.hoistGlobalFlags(args)
 
-	fs := flag.NewFlagSet(a.binaryName(), flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	fs.StringVar(&a.project, "C", "", "")
-	fs.StringVar(&a.project, "project", "", "")
-	fs.BoolVar(&a.jsonOut, "json", a.jsonOut, "")
-	fs.StringVar(&a.color, "color", a.color, "")
-	noColor := fs.Bool("no-color", a.color == "never", "")
-	fs.BoolVar(&a.quiet, "quiet", a.quiet, "")
-	fs.BoolVar(&a.quiet, "q", a.quiet, "")
-	fs.StringVar(&a.account, "account", "", "")
-	fs.StringVar(&a.agent, "agent", "", "")
-	fs.BoolVar(&a.verbose, "verbose", false, "")
-	fs.BoolVar(&a.verbose, "v", false, "")
-	showVersion := fs.Bool("version", false, "")
-	fs.BoolVar(showVersion, "V", false, "")
-	help := fs.Bool("help", false, "")
-	fs.BoolVar(help, "h", false, "")
+	fs, noColor, showVersion, help := a.globalFlagSet()
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(a.Stderr, "error:", err)
 		a.printUsage(a.Stderr)
@@ -181,7 +171,7 @@ func (a *App) Run(args []string) int {
 	if len(rest) == 0 {
 		if a.ROMode {
 			// Primary `RO` with no arguments launches interactive mode.
-			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+			ctx, stop := a.interactiveSignalContext()
 			defer stop()
 			err := a.cmdInteractive(ctx, nil)
 			a.out.Flush()
@@ -215,7 +205,7 @@ func (a *App) Run(args []string) int {
 			}
 			// In `RO` mode, a non-subcommand positional argument is executed as
 			// a one-shot natural-language coding task.
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := a.notifySignals(0, nil, os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			err := a.cmdRun(ctx, rest)
 			a.out.Flush()
@@ -235,17 +225,41 @@ func (a *App) Run(args []string) int {
 	}
 	if cmd.name == "interactive" {
 		// Interactive mode handles os.Interrupt internally per prompt/task.
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+		ctx, stop := a.interactiveSignalContext()
 		defer stop()
 		err := cmd.run(a, ctx, rest[1:])
 		a.out.Flush()
 		return a.exitCode(ctx, err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// A second signal forces the exit if cancellation does not end the command.
+	ctx, stop := a.notifySignals(0, nil, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err := cmd.run(a, ctx, rest[1:])
 	a.out.Flush()
 	return a.exitCode(ctx, err)
+}
+
+// globalFlagSet returns the flag set of the global flags (before the
+// command), bound to a's fields.
+func (a *App) globalFlagSet() (fs *flag.FlagSet, noColor, showVersion, help *bool) {
+	fs = flag.NewFlagSet(a.binaryName(), flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&a.project, "C", "", "")
+	fs.StringVar(&a.project, "project", "", "")
+	fs.BoolVar(&a.jsonOut, "json", a.jsonOut, "")
+	fs.StringVar(&a.color, "color", a.color, "")
+	noColor = fs.Bool("no-color", a.color == "never", "")
+	fs.BoolVar(&a.quiet, "quiet", a.quiet, "")
+	fs.BoolVar(&a.quiet, "q", a.quiet, "")
+	fs.StringVar(&a.account, "account", "", "")
+	fs.StringVar(&a.agent, "agent", "", "")
+	fs.BoolVar(&a.verbose, "verbose", false, "")
+	fs.BoolVar(&a.verbose, "v", false, "")
+	showVersion = fs.Bool("version", false, "")
+	fs.BoolVar(showVersion, "V", false, "")
+	help = fs.Bool("help", false, "")
+	fs.BoolVar(help, "h", false, "")
+	return fs, noColor, showVersion, help
 }
 
 func (a *App) binaryName() string {
@@ -282,6 +296,10 @@ func (a *App) cmdInteractive(ctx context.Context, args []string) error {
 		Verbose:         a.verbose,
 		InitialProvider: a.agent,
 		DoctorFunc: func(dctx context.Context) error {
+			// Close the engine doctor creates now: a REPL session can run
+			// /doctor many times and must not keep one engine per run.
+			n := len(a.engines)
+			defer a.closeEnginesFrom(n)
 			return a.cmdDoctor(dctx, nil)
 		},
 		UpdateCheckFunc: func(uctx context.Context) error {
@@ -303,6 +321,9 @@ func (a *App) exitCode(ctx context.Context, err error) int {
 	switch {
 	case ctx.Err() != nil:
 		code = ExitInterrupted
+		if c := int(a.sigCode.Load()); c != 0 {
+			code = c
+		}
 	case errors.As(err, &ue):
 		code = ExitUsage
 	case errors.Is(err, router.ErrNoProvider), errors.Is(err, provider.ErrNotInstalled), errors.Is(err, provider.ErrAuth):
@@ -314,7 +335,9 @@ func (a *App) exitCode(ctx context.Context, err error) int {
 	case errors.Is(err, provider.ErrExecution), errors.Is(err, provider.ErrCrashed), errors.Is(err, provider.ErrUnavailable), errors.Is(err, provider.ErrUnsupported):
 		code = ExitProviderFailed
 	}
-	if code == ExitInterrupted {
+	if code == ExitTerminated {
+		a.errOut.Error("terminated")
+	} else if code == ExitInterrupted {
 		a.errOut.Error("interrupted")
 	} else if !errors.Is(err, errReported) {
 		a.errOut.Error(err.Error())
@@ -377,20 +400,17 @@ Run '%[1]s <command> --help' for command options.
 // hoistGlobalFlags extracts unambiguous global boolean flags (--json, --no-color,
 // -q, --quiet) wherever they appear before "--" so standard patterns like
 // `RO doctor --json` work uniformly across every subcommand.
+//
+// Only tokens in flag positions are hoisted (commandSpecs says which flags
+// take a value and which positional arguments are free-form values):
+//   - the value of a flag that takes one is never hoisted
+//     (`RO memory add --source --json "text"`);
+//   - a required free-form value that looks like a global flag stays the
+//     value (`RO config set key --json` sets key to "--json"; it is passed
+//     after "--" so the subcommand does not parse it as a flag).
 func (a *App) hoistGlobalFlags(args []string) []string {
-	out := make([]string, 0, len(args))
-	stop := false
-	for _, arg := range args {
-		if stop {
-			out = append(out, arg)
-			continue
-		}
-		if arg == "--" {
-			stop = true
-			out = append(out, arg)
-			continue
-		}
-		switch arg {
+	hoist := func(tok string) bool {
+		switch tok {
 		case "--json":
 			a.jsonOut = true
 		case "--no-color":
@@ -398,8 +418,123 @@ func (a *App) hoistGlobalFlags(args []string) []string {
 		case "-q", "--quiet":
 			a.quiet = true
 		default:
-			out = append(out, arg)
+			return false
 		}
+		return true
+	}
+	hoistable := func(tok string) bool {
+		switch tok {
+		case "--json", "--no-color", "-q", "--quiet":
+			return true
+		}
+		return false
+	}
+
+	out := make([]string, 0, len(args)+1)
+	i := 0
+	// Global flags before the command.
+	for ; i < len(args); i++ {
+		tok := args[i]
+		if tok == "--" {
+			return append(out, args[i:]...)
+		}
+		name, inline, isFlag := flagName(tok)
+		if !isFlag {
+			break
+		}
+		if hoist(tok) {
+			continue
+		}
+		out = append(out, tok)
+		if f, ok := lookupFlag(globalFlagSpecs, name); ok && f.value && !inline && i+1 < len(args) {
+			i++
+			out = append(out, args[i])
+		}
+	}
+	if i >= len(args) {
+		return out
+	}
+
+	// The command (in RO mode an unknown first word starts a task: `run`).
+	cmdName := args[i]
+	if cmdName == "repl" {
+		cmdName = "interactive"
+	}
+	spec, known := commandSpecs[cmdName]
+	if !known && a.ROMode {
+		spec = commandSpecs["run"]
+	}
+	out = append(out, args[i])
+	i++
+
+	flags := spec.flags
+	if d, ok := spec.sub(spec.defaultSub); ok && spec.defaultSub != "" {
+		flags = append(append([]flagSpec{}, flags...), d.flags...)
+	}
+	subPending := len(spec.subs) > 0
+	valueArg, raw := 0, false
+	pos := 0
+	forced := false // a free-form value was moved after "--"
+	var tail []string
+	for ; i < len(args); i++ {
+		tok := args[i]
+		if tok == "--" {
+			if forced {
+				tail = append(tail, args[i+1:]...)
+			} else {
+				out = append(out, args[i:]...)
+			}
+			break
+		}
+		name, inline, isFlag := flagName(tok)
+		if isFlag && raw {
+			// Verbatim arguments: only the required value slot is protected.
+			if pos == valueArg && hoistable(tok) {
+				out = append(out, tok)
+				pos++
+				continue
+			}
+			if !hoist(tok) {
+				out = append(out, tok)
+				pos++
+			}
+			continue
+		}
+		if isFlag {
+			if valueArg > 0 && pos == valueArg && !forced && hoistable(tok) {
+				forced = true
+				tail = append(tail, tok)
+				pos++
+				continue
+			}
+			if hoist(tok) {
+				continue
+			}
+			out = append(out, tok)
+			if f, ok := lookupFlag(flags, name); ok && f.value && !inline && i+1 < len(args) {
+				i++
+				out = append(out, args[i])
+			}
+			continue
+		}
+		if subPending {
+			subPending = false
+			if s, ok := spec.sub(tok); ok {
+				flags, valueArg, raw = s.flags, s.valueArg, s.raw
+				out = append(out, tok)
+				continue
+			}
+		}
+		if forced {
+			tail = append(tail, tok)
+		} else {
+			out = append(out, tok)
+		}
+		pos++
+	}
+	if forced {
+		out = append(out, "--")
+		out = append(out, tail...)
 	}
 	return out
 }
@@ -464,6 +599,9 @@ func levenshtein(a, b string) int {
 // newFlags creates a command flag set with consistent help output.
 func (a *App) newFlags(name, usage string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	if onNewFlags != nil {
+		onNewFlags(fs)
+	}
 	fs.SetOutput(a.Stdout)
 	fs.Usage = func() {
 		fmt.Fprintf(a.Stdout, "Usage: %s %s\n", a.binaryName(), usage)
@@ -471,6 +609,9 @@ func (a *App) newFlags(name, usage string) *flag.FlagSet {
 	}
 	return fs
 }
+
+// onNewFlags, when set (tests only), sees every command flag set created.
+var onNewFlags func(*flag.FlagSet)
 
 // printFlags lists a flag set GNU-style (--name), which is how the CLI
 // documents flags; Go's flag package accepts both -name and --name.
@@ -686,13 +827,25 @@ func (a *App) newEngine(ctx context.Context, root string, cfg *config.Config, re
 	return e
 }
 
-func (a *App) closeEngines() {
-	for _, e := range a.engines {
+func (a *App) closeEngines() { a.closeEnginesFrom(0) }
+
+// closeEnginesFrom shuts down the engines created since len(a.engines) was n.
+func (a *App) closeEnginesFrom(n int) {
+	if n < 0 || n > len(a.engines) {
+		n = len(a.engines)
+	}
+	for _, e := range a.engines[n:] {
 		if err := e.Close(); err != nil && a.errOut != nil {
 			a.errOut.Warn("adapter shutdown: " + err.Error())
 		}
 	}
-	a.engines = nil
+	for i := n; i < len(a.engines); i++ {
+		a.engines[i] = nil
+	}
+	a.engines = a.engines[:n]
+	if n == 0 {
+		a.engines = nil
+	}
 }
 
 func (a *App) printJSON(v any) error {
@@ -708,9 +861,11 @@ func yesNo(b bool) string {
 	return "no"
 }
 
+// shortID abbreviates s to 13 characters (runes, so a multi-byte character
+// is never cut in half).
 func shortID(s string) string {
-	if len(s) > 13 {
-		return s[:13] + "…"
+	if r := []rune(s); len(r) > 13 {
+		return string(r[:13]) + "…"
 	}
 	return s
 }
