@@ -11,7 +11,6 @@ import (
 
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/gitx"
-	"github.com/RidTheWann/ROrchestrator/internal/security"
 	"github.com/RidTheWann/ROrchestrator/internal/workspace"
 )
 
@@ -39,6 +38,8 @@ type ArenaBackupEntry struct {
 	Existed bool `json:"existed"`
 	// Link is set when the original was a symbolic link.
 	Link string `json:"link,omitempty"`
+	// Mode holds the permission bits of a saved regular file.
+	Mode uint32 `json:"mode,omitempty"`
 }
 
 // sandboxStale is the age after which leftover sandboxes (from a crash or
@@ -166,54 +167,6 @@ func copyConflicts(root string, base workspace.Tree, cand CompeteCandidate) ([]s
 		}
 	}
 	return out, nil
-}
-
-// backupBeforeApply saves the project files cand is about to overwrite or
-// remove, and notes the files it will create.
-func backupBeforeApply(root, sandboxRoot, arenaID string, cand CompeteCandidate) (*ArenaBackup, error) {
-	dir := filepath.Join(sandboxRoot, arenaID+"-backup")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	bk := &ArenaBackup{Dir: dir}
-	for _, p := range cand.ChangedFiles {
-		if security.IsSecretPath(p) {
-			continue
-		}
-		full := filepath.Join(root, filepath.FromSlash(p))
-		info, err := os.Lstat(full)
-		if errors.Is(err, os.ErrNotExist) {
-			bk.Files = append(bk.Files, ArenaBackupEntry{Path: p})
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			link, err := os.Readlink(full)
-			if err != nil {
-				return nil, err
-			}
-			bk.Files = append(bk.Files, ArenaBackupEntry{Path: p, Existed: true, Link: link})
-			continue
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("refusing to replace %s: not a regular file", p)
-		}
-		data, err := os.ReadFile(full)
-		if err != nil {
-			return nil, err
-		}
-		dst := filepath.Join(dir, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(dst, data, info.Mode().Perm()|0o600); err != nil {
-			return nil, err
-		}
-		bk.Files = append(bk.Files, ArenaBackupEntry{Path: p, Existed: true})
-	}
-	return bk, nil
 }
 
 // removeSandbox deletes a copy sandbox, but only a directory directly below
