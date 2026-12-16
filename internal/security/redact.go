@@ -73,13 +73,17 @@ var redactRules = []redactRule{
 	{re: regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`), any: []string{"AIza"}},
 	{re: regexp.MustCompile(`\bya29\.[0-9A-Za-z_\-]{20,}`), any: []string{"ya29."}},
 	{re: regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}`), any: []string{"eyJ"}},
-	// Authorization headers.
-	{re: regexp.MustCompile(`(?i)(authorization\s*[:=]\s*(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=\-]{8,}`), keepGroup: 1, anyFold: []string{"authorization"}},
-	// URLs with embedded credentials: scheme://user:pass@host. The password
-	// may contain '/', but not '?' or '#', which only appear after the host.
-	{re: regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://[^/\s:@]+:)[^@\s?#]+(@[A-Za-z0-9\[])`), keepGroup: 2, any: []string{"://"}},
+	// Authorization headers, also as quoted JSON/YAML keys and values
+	// ("Authorization": "Bearer ..."), with or without a scheme word.
+	{re: regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest|negotiate|ntlm|apikey|api-key|key)\s+)?)[A-Za-z0-9._~+/=\-]{8,}`), keepGroup: 1, anyFold: []string{"authorization"}},
+	// URLs with embedded credentials: scheme://user:pass@host, where the
+	// user may be empty (redis://:pass@host). The password may contain '/',
+	// but not '?' or '#', which only appear after the host.
+	{re: regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://[^/\s:@]*:)[^@\s?#]+(@[A-Za-z0-9\[])`), keepGroup: 2, any: []string{"://"}},
 	// Quoted values of secret-named keys, which may contain spaces.
 	{re: regexp.MustCompile(`(?i)((?:api[_-]?key|secret|token|passwd|password|passphrase|pwd|access[_-]?key|private[_-]?key|client[_-]?secret)[A-Za-z0-9_\-]*["']?\s*[:=]\s*)(?:"[^"\n]{4,}"|'[^'\n]{4,}')`), keepGroup: 1, anyFold: secretKeyWords},
+	// Quoted values of keys that end in PASS (DB_PASS="a b c").
+	{re: regexp.MustCompile(`(?i)(\b[A-Za-z0-9_\-]*pass["']?\s*[:=]\s*)(?:"[^"\n]{1,}"|'[^'\n]{1,}')`), keepGroup: 1, anyFold: []string{"pass"}},
 	// Keys that end in PASS (DB_PASS, SMTP_PASS).
 	{re: regexp.MustCompile(`(?i)(\b[A-Za-z0-9_\-]*pass["']?\s*[:=]\s*["']?)[^\s"',;]{6,}`), keepGroup: 1, anyFold: []string{"pass"}},
 	// key=value / key: value assignments whose key names a secret.

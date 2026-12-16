@@ -74,25 +74,35 @@ function Invoke-GitHubJson([string]$Uri) {
     try {
         return Invoke-RestMethod -Uri $Uri -Headers $headers -Method Get
     } catch {
+        $err = $_
+        # Under Set-StrictMode, reading a property an exception does not have
+        # throws: only HTTP errors carry a Response (and only some a StatusCode).
         $statusCode = $null
-        if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
-            $statusCode = [int]$_.Exception.Response.StatusCode
+        $response = $null
+        if ($err.Exception -and $err.Exception.PSObject.Properties['Response']) {
+            $response = $err.Exception.Response
+        }
+        if ($response -and $response.PSObject.Properties['StatusCode'] -and $response.StatusCode) {
+            try { $statusCode = [int]$response.StatusCode } catch { $statusCode = $null }
         }
         if ($statusCode -eq 404) {
             throw ("No stable GitHub release was found for $Repo ($Uri). " +
                    "A stable release tag (for example v0.7.0) must be published on GitHub before this public installer can download prebuilt binaries. " +
                    "To install from source instead, run: git clone https://github.com/$Repo.git && go build -o RO.exe ./cmd/RO")
         }
-        throw "Failed to query GitHub release metadata ($Uri): $($_.Exception.Message)"
+        throw "Failed to query GitHub release metadata ($Uri): $($err.Exception.Message)"
     }
 }
 
 function Add-UserPathEntry([string]$Dir) {
     $normalized = $Dir.TrimEnd('\')
     $currentUserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    $entries = @()
+    # @() keeps a single PATH entry an array: otherwise it is a string, whose
+    # .Count fails under StrictMode on PowerShell 5.1 and whose "+" would
+    # concatenate without a ';' separator.
+    [string[]]$entries = @()
     if (-not [string]::IsNullOrWhiteSpace($currentUserPath)) {
-        $entries = $currentUserPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        $entries = @($currentUserPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     }
     $alreadyPresent = $false
     foreach ($entry in $entries) {
@@ -102,11 +112,7 @@ function Add-UserPathEntry([string]$Dir) {
         }
     }
     if (-not $alreadyPresent) {
-        $newPath = if ($entries.Count -gt 0) {
-            ($entries + $normalized) -join ';'
-        } else {
-            $normalized
-        }
+        $newPath = (@($entries) + @($normalized)) -join ';'
         [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
         Write-Ok "Added '$normalized' to your user PATH."
     } else {
@@ -114,7 +120,7 @@ function Add-UserPathEntry([string]$Dir) {
     }
 
     # Also update the current PowerShell process PATH if missing.
-    $procEntries = ($env:Path -split ';') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    $procEntries = @(($env:Path -split ';') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $inProc = $false
     foreach ($entry in $procEntries) {
         if ($entry.TrimEnd('\').Equals($normalized, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -144,6 +150,9 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
 $arch = Get-WindowsArch
 Write-Step "Detected platform: windows/$arch"
 
+# Initialized up front: Set-StrictMode -Version Latest fails on reading an
+# unset variable, and the rate-limit fallbacks below never assign $release.
+$release = $null
 $tag = ""
 $archiveDownloadUrl = ""
 $checksumDownloadUrl = ""
@@ -152,8 +161,12 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     Write-Step "Fetching latest stable release from github.com/$Repo"
     try {
         $release = Invoke-GitHubJson "https://api.github.com/repos/$Repo/releases/latest"
-        $tag = $release.tag_name
+        if ($release -and $release.PSObject.Properties['tag_name']) {
+            $tag = [string]$release.tag_name
+        }
     } catch {
+        $apiError = $_
+        $release = $null
         # Fall back to GitHub's web redirect (not subject to API 60 req/hr IP rate limits).
         try {
             $req = [System.Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
@@ -170,7 +183,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
             # Re-throw original API error below if redirect resolution also failed.
         }
         if ([string]::IsNullOrWhiteSpace($tag)) {
-            throw
+            throw $apiError
         }
     }
 } else {
@@ -187,14 +200,17 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 if ([string]::IsNullOrWhiteSpace($tag)) {
     throw "Could not determine release tag from GitHub response."
 }
+if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') {
+    throw "Unexpected release tag '$tag' (expected vMAJOR.MINOR.PATCH)."
+}
 
 $verNoV = $tag.TrimStart('v')
 $archiveName = "ROrchestrator_${verNoV}_windows_${arch}.zip"
 $checksumName = "SHA256SUMS"
 
-if ($release -and $release.assets) {
-    $archiveAsset = $release.assets | Where-Object { $_.name -eq $archiveName } | Select-Object -First 1
-    $checksumAsset = $release.assets | Where-Object { $_.name -eq $checksumName } | Select-Object -First 1
+if ($release -and $release.PSObject.Properties['assets'] -and $release.assets) {
+    $archiveAsset = @($release.assets) | Where-Object { $_.name -eq $archiveName } | Select-Object -First 1
+    $checksumAsset = @($release.assets) | Where-Object { $_.name -eq $checksumName } | Select-Object -First 1
     if ($archiveAsset) { $archiveDownloadUrl = $archiveAsset.browser_download_url }
     if ($checksumAsset) { $checksumDownloadUrl = $checksumAsset.browser_download_url }
 }

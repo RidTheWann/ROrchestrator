@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -15,192 +16,514 @@ func (a *App) cmdCompletion(_ context.Context, args []string) error {
 	if len(pos) != 1 {
 		return usagef("usage: %s completion <bash|zsh|fish|powershell>", a.binaryName())
 	}
-	switch strings.ToLower(pos[0]) {
-	case "bash":
-		fmt.Fprint(a.Stdout, bashCompletionScript)
-	case "zsh":
-		fmt.Fprint(a.Stdout, zshCompletionScript)
-	case "fish":
-		fmt.Fprint(a.Stdout, fishCompletionScript)
-	case "powershell", "pwsh", "ps":
-		fmt.Fprint(a.Stdout, powershellCompletionScript)
-	default:
+	script, ok := completionScript(pos[0])
+	if !ok {
 		return usagef("unsupported shell %q (supported: bash, zsh, fish, powershell)", pos[0])
 	}
+	fmt.Fprint(a.Stdout, script)
 	return nil
 }
 
-const bashCompletionScript = `# ROrchestrator bash completion for RO and rorch
+// completionScript returns the completion script for shell. Every script is
+// generated from commands() and commandSpecs, so the shells cannot drift
+// apart or fall behind the commands.
+func completionScript(shell string) (string, bool) {
+	m := buildCompletionModel()
+	switch strings.ToLower(shell) {
+	case "bash":
+		return m.bash(), true
+	case "zsh":
+		return m.zsh(), true
+	case "fish":
+		return m.fish(), true
+	case "powershell", "pwsh", "ps":
+		return m.powershell(), true
+	}
+	return "", false
+}
+
+// complCmd is one top-level command as the completion scripts see it.
+type complCmd struct {
+	name    string
+	summary string
+	spec    cmdSpec
+}
+
+type completionModel struct {
+	cmds []complCmd
+}
+
+func buildCompletionModel() completionModel {
+	var m completionModel
+	for _, c := range commands() {
+		m.cmds = append(m.cmds, complCmd{name: c.name, summary: c.summary, spec: commandSpecs[c.name]})
+	}
+	m.cmds = append(m.cmds, complCmd{name: "help", summary: "Show help for a command"})
+	return m
+}
+
+// topWords are the words offered before a command: commands and global flags.
+func (m completionModel) topWords() []string {
+	var w []string
+	for _, c := range m.cmds {
+		w = append(w, c.name)
+	}
+	return append(w, flagWords(globalFlagSpecs)...)
+}
+
+// withJSON adds the global --json flag (honoured by every command) to flags.
+func withJSON(flags []flagSpec) []flagSpec {
+	if _, ok := lookupFlag(flags, "json"); ok {
+		return flags
+	}
+	return append(append([]flagSpec{}, flags...), jsonFlagSpec)
+}
+
+// flagWords renders flags as --name (single-letter flags as -x).
+func flagWords(flags []flagSpec) []string {
+	var w []string
+	for _, f := range flags {
+		w = append(w, flagToken(f.name))
+	}
+	return w
+}
+
+func flagToken(name string) string {
+	if len(name) == 1 {
+		return "-" + name
+	}
+	return "--" + name
+}
+
+// globalValueFlagTokens are the global flags whose next word is a value.
+func globalValueFlagTokens() []string {
+	var w []string
+	for _, f := range globalFlagSpecs {
+		if f.value {
+			w = append(w, flagToken(f.name))
+		}
+	}
+	return w
+}
+
+// complContext is one place where flags and positionals are completed:
+// a command without subcommands, or one subcommand.
+type complContext struct {
+	key   string   // "run" or "accounts add"
+	names []string // subcommand name and aliases (empty for a command)
+	first []string // values of the first positional in this context
+	flags []flagSpec
+}
+
+func (c complCmd) contexts() []complContext {
+	if len(c.spec.subs) == 0 {
+		return []complContext{{key: c.name, first: c.spec.args, flags: withJSON(c.spec.flags)}}
+	}
+	var out []complContext
+	for _, s := range c.spec.subs {
+		out = append(out, complContext{key: c.name + " " + s.name, names: append([]string{s.name}, s.aliases...), first: s.args, flags: withJSON(s.flags)})
+	}
+	return out
+}
+
+func (c complCmd) subNames() []string {
+	var w []string
+	for _, s := range c.spec.subs {
+		w = append(w, s.name)
+	}
+	return w
+}
+
+// valueFlags returns the flags of flags that take a value.
+func valueFlags(flags []flagSpec) []flagSpec {
+	var out []flagSpec
+	for _, f := range flags {
+		if f.value {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// ---- bash -----------------------------------------------------------------
+
+func bashPrevCase(b *strings.Builder, indent string, flags []flagSpec) {
+	vf := valueFlags(flags)
+	if len(vf) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "%scase \"$prev\" in\n", indent)
+	for _, f := range vf {
+		pat := "-" + f.name + "|--" + f.name
+		if len(f.values) > 0 {
+			fmt.Fprintf(b, "%s    %s) COMPREPLY=( $(compgen -W %q -- \"$cur\") ); return 0 ;;\n", indent, pat, strings.Join(f.values, " "))
+		} else {
+			fmt.Fprintf(b, "%s    %s) COMPREPLY=(); return 0 ;;\n", indent, pat)
+		}
+	}
+	fmt.Fprintf(b, "%sesac\n", indent)
+}
+
+func (m completionModel) bash() string {
+	var b strings.Builder
+	b.WriteString(`# ROrchestrator bash completion for RO and rorch (generated from the command registry)
 # Add to ~/.bashrc: eval "$(RO completion bash)"
 _rorch_complete() {
-    local cur prev cword
-    cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cword=$COMP_CWORD
-
-    local cmds="interactive init doctor auth providers accounts quota models run compete plan review checkpoint rules stats cache context config session sessions memory update completion version help"
-    if [[ $cword -eq 1 ]]; then
-        COMPREPLY=( $(compgen -W "$cmds --help --version --json --no-color --quiet --verbose --project --account" -- "$cur") )
-        return 0
-    fi
-
-    case "${COMP_WORDS[1]}" in
-        auth)       COMPREPLY=( $(compgen -W "status" -- "$cur") ) ;;
-        accounts)   if [[ $cword -eq 2 ]]; then COMPREPLY=( $(compgen -W "list add login status use default enable disable rename plan model remove doctor" -- "$cur") ); elif [[ "${COMP_WORDS[2]}" == "add" && $cword -eq 3 ]]; then COMPREPLY=( $(compgen -W "claude antigravity" -- "$cur") ); else COMPREPLY=( $(compgen -W "--json --yes --plan --name --model --native --no-login --delete-profile" -- "$cur") ); fi ;;
-        quota)      COMPREPLY=( $(compgen -W "--all --provider --refresh --cached --json" -- "$cur") ) ;;
-        models)     COMPREPLY=( $(compgen -W "--provider --refresh --cached --capabilities --details --json" -- "$cur") ) ;;
-        cache)      COMPREPLY=( $(compgen -W "stats inspect prune clear" -- "$cur") ) ;;
-        checkpoint) COMPREPLY=( $(compgen -W "create list restore" -- "$cur") ) ;;
-        compete)    COMPREPLY=( $(compgen -W "--apply --no-verify --isolation --copy --json" -- "$cur") ) ;;
-        plan)       COMPREPLY=( $(compgen -W "--agent --critique --json" -- "$cur") ) ;;
-        context)    COMPREPLY=( $(compgen -W "inspect explain" -- "$cur") ) ;;
-        config)     COMPREPLY=( $(compgen -W "show path get set trust" -- "$cur") ) ;;
-        session|sessions) COMPREPLY=( $(compgen -W "list current show resume rename note archive export delete transfer recover" -- "$cur") ) ;;
-        memory)     COMPREPLY=( $(compgen -W "list add remove" -- "$cur") ) ;;
-        completion) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "$cur") ) ;;
-        stats)      COMPREPLY=( $(compgen -W "--cache --savings --accounts --account --provider --quota --since --json" -- "$cur") ) ;;
-        review)     COMPREPLY=( $(compgen -W "--mode --agent --base --json" -- "$cur") ) ;;
-        update)     COMPREPLY=( $(compgen -W "--check --version --json" -- "$cur") ) ;;
-        run)        COMPREPLY=( $(compgen -W "--agent --account --model --effort --routing --mode --permission --dry-run --show-prompt --no-verify --no-review --continue --session --new-session --isolate --yes --json" -- "$cur") ) ;;
-    esac
+    local cur="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}"
+    local i=1 w cmd="" cmdi=0 sub=""
+    while (( i < COMP_CWORD )); do
+        w="${COMP_WORDS[i]}"
+        case "$w" in
+`)
+	fmt.Fprintf(&b, "            %s) (( i += 2 )); continue ;;\n", strings.Join(globalValueFlagTokens(), "|"))
+	b.WriteString(`            -*) (( i += 1 )); continue ;;
+        esac
+        cmd="$w"; cmdi=$i; break
+    done
+    if [[ -z "$cmd" ]]; then
+`)
+	bashPrevCase(&b, "        ", globalFlagSpecs)
+	fmt.Fprintf(&b, "        COMPREPLY=( $(compgen -W %q -- \"$cur\") )\n        return 0\n    fi\n", strings.Join(m.topWords(), " "))
+	b.WriteString(`    local n=$(( COMP_CWORD - cmdi ))
+    (( n > 1 )) && sub="${COMP_WORDS[cmdi+1]}"
+    local words=""
+    case "$cmd" in
+`)
+	for _, c := range m.cmds {
+		ctxs := c.contexts()
+		fmt.Fprintf(&b, "        %s)\n", c.name)
+		if len(c.spec.subs) == 0 {
+			ctx := ctxs[0]
+			bashPrevCase(&b, "            ", ctx.flags)
+			if len(ctx.first) > 0 {
+				fmt.Fprintf(&b, "            if (( n == 1 )); then words=%q; else words=%q; fi ;;\n", strings.Join(append(append([]string{}, ctx.first...), flagWords(ctx.flags)...), " "), strings.Join(flagWords(ctx.flags), " "))
+			} else {
+				fmt.Fprintf(&b, "            words=%q ;;\n", strings.Join(flagWords(ctx.flags), " "))
+			}
+			continue
+		}
+		fmt.Fprintf(&b, "            if (( n == 1 )); then words=%q; else\n", strings.Join(c.subNames(), " "))
+		b.WriteString("            case \"$sub\" in\n")
+		for _, ctx := range ctxs {
+			fmt.Fprintf(&b, "                %s)\n", strings.Join(ctx.names, "|"))
+			bashPrevCase(&b, "                    ", ctx.flags)
+			if len(ctx.first) > 0 {
+				fmt.Fprintf(&b, "                    if (( n == 2 )); then words=%q; else words=%q; fi ;;\n", strings.Join(append(append([]string{}, ctx.first...), flagWords(ctx.flags)...), " "), strings.Join(flagWords(ctx.flags), " "))
+			} else {
+				fmt.Fprintf(&b, "                    words=%q ;;\n", strings.Join(flagWords(ctx.flags), " "))
+			}
+		}
+		b.WriteString("            esac; fi ;;\n")
+	}
+	b.WriteString(`    esac
+    COMPREPLY=( $(compgen -W "$words" -- "$cur") )
+    return 0
 }
 complete -F _rorch_complete RO rorch
-`
+`)
+	return b.String()
+}
 
-const zshCompletionScript = `#compdef RO rorch
-# ROrchestrator zsh completion for RO and rorch
+// ---- zsh ------------------------------------------------------------------
+
+func zshQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func zshPrevCase(b *strings.Builder, indent string, flags []flagSpec) {
+	vf := valueFlags(flags)
+	if len(vf) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "%scase \"$prev\" in\n", indent)
+	for _, f := range vf {
+		pat := "-" + f.name + "|--" + f.name
+		if len(f.values) > 0 {
+			fmt.Fprintf(b, "%s  %s) compadd -- %s; return ;;\n", indent, pat, strings.Join(f.values, " "))
+		} else {
+			fmt.Fprintf(b, "%s  %s) _default; return ;;\n", indent, pat)
+		}
+	}
+	fmt.Fprintf(b, "%sesac\n", indent)
+}
+
+func (m completionModel) zsh() string {
+	var b strings.Builder
+	b.WriteString(`#compdef RO rorch
+# ROrchestrator zsh completion for RO and rorch (generated from the command registry)
 # Add to ~/.zshrc: eval "$(RO completion zsh)"
 
 _rorch() {
+  local cur="${words[CURRENT]}" prev="${words[CURRENT-1]}"
+  local i=2 w cmd="" cmdi=0 sub=""
   local -a commands
   commands=(
-    'interactive:Launch interactive terminal mode'
-    'init:Initialize ROrchestrator in the current project'
-    'doctor:Check dependencies, provider CLIs, versions and configuration'
-    'auth:Show native provider authentication status'
-    'providers:List AI providers and detected capabilities'
-    'accounts:Manage provider accounts'
-    'quota:Show plan quota reported by the native CLIs'
-    'models:Show models and thinking-effort support'
-    'run:Run a task with automatic routing'
-    'review:Review current project changes (read-only)'
-    'stats:Show token usage and Cache Intelligence statistics'
-    'cache:Inspect, prune or clear the local artifact cache'
-    'context:Inspect indexed context or explain file selection'
-    'config:Show or change configuration'
-    'session:List, show, resume, transfer and manage sessions'
-    'sessions:Alias for session'
-    'memory:Manage project memory (decisions, notes)'
-    'update:Check for or install ROrchestrator updates'
-    'completion:Generate shell completion scripts'
-    'version:Show version information'
-    'help:Show help for a command'
-  )
-
-  if (( CURRENT == 2 )); then
-    _describe 'command' commands
-    return
-  fi
-
-  case "$words[2]" in
-    auth)       _values 'subcommand' status ;;
-    accounts)   if (( CURRENT == 3 )); then _values 'subcommand' list add login status use default enable disable rename plan model remove doctor; elif [[ "$words[3]" == add ]] && (( CURRENT == 4 )); then _values 'provider' claude antigravity; fi ;;
-    models)     _arguments '--provider[Provider]:provider:(claude antigravity)' '--refresh[Discover now]' '--cached[Cached list only]' '--capabilities[Capability states]' '--details[One model]:model:' '--json[JSON output]' ;;
-    quota)      _arguments '--all[Include disabled accounts]' '--provider[Provider]:provider:(claude antigravity)' '--refresh[Query CLIs now]' '--cached[Cached values only]' '--json[JSON output]' ;;
-    cache)      _values 'subcommand' stats inspect prune clear ;;
-    context)    _values 'subcommand' inspect explain ;;
-    config)     _values 'subcommand' show path get set trust ;;
-    session|sessions) _values 'subcommand' list current show resume rename note archive export delete transfer recover ;;
-    memory)     _values 'subcommand' list add remove ;;
-    completion) _values 'shell' bash zsh fish powershell ;;
-    stats)      _arguments '--cache[Show cache intelligence]' '--savings[Show usage breakdown]' '--accounts[Per-account usage]' '--account[One account]:id:' '--provider[One provider]:provider:(claude antigravity)' '--quota[Show cached quota]' '--since[Time window]:duration:' '--json[JSON output]' ;;
-    review)     _arguments '--mode[Review mode]:mode:(auto cross-agent)' '--agent[Provider]:agent:(claude antigravity)' '--base[Git diff base]:ref:' '--json[JSON output]' ;;
-    update)     _arguments '--check[Check without installing]' '--version[Target version tag]:tag:' '--json[JSON output]' ;;
-    run)        _arguments '--agent[Provider]:agent:(claude antigravity)' '--account[Registered account]:id:' '--model[Model ID]:model:' '--effort[Thinking effort]:effort:(low medium high xhigh max)' '--routing[Model routing]:routing:(manual auto model-auto effort-auto)' '--mode[Routing mode]:mode:(auto claude antigravity manual cross-review)' '--permission[Policy]:policy:(read-only edit full)' '--dry-run[Show plan only]' '--show-prompt[Print prompt]' '--no-verify[Skip verification]' '--no-review[Skip review]' '--continue[Resume latest session]' '--session[Resume session ID]:id:' '--new-session[Force fresh session]' '--isolate[Run in git worktree]' '--yes[Confirm prompts]' '--json[JSON output]' ;;
-  esac
+`)
+	for _, c := range m.cmds {
+		fmt.Fprintf(&b, "    %s\n", zshQuote(c.name+":"+c.summary))
+	}
+	b.WriteString("  )\n  while (( i < CURRENT )); do\n    w=\"${words[i]}\"\n    case \"$w\" in\n")
+	fmt.Fprintf(&b, "      %s) (( i += 2 )); continue ;;\n", strings.Join(globalValueFlagTokens(), "|"))
+	b.WriteString(`      -*) (( i += 1 )); continue ;;
+    esac
+    cmd="$w"; cmdi=$i; break
+  done
+  if [[ -z "$cmd" ]]; then
+`)
+	zshPrevCase(&b, "    ", globalFlagSpecs)
+	fmt.Fprintf(&b, "    if [[ \"$cur\" == -* ]]; then compadd -- %s; else _describe 'command' commands; fi\n    return\n  fi\n", strings.Join(flagWords(globalFlagSpecs), " "))
+	b.WriteString(`  local n=$(( CURRENT - cmdi ))
+  (( n > 1 )) && sub="${words[cmdi+1]}"
+  case "$cmd" in
+`)
+	for _, c := range m.cmds {
+		ctxs := c.contexts()
+		fmt.Fprintf(&b, "    %s)\n", c.name)
+		if len(c.spec.subs) == 0 {
+			ctx := ctxs[0]
+			zshPrevCase(&b, "      ", ctx.flags)
+			if len(ctx.first) > 0 {
+				fmt.Fprintf(&b, "      if (( n == 1 )); then compadd -- %s; fi\n", strings.Join(ctx.first, " "))
+			}
+			if fw := flagWords(ctx.flags); len(fw) > 0 {
+				fmt.Fprintf(&b, "      compadd -- %s ;;\n", strings.Join(fw, " "))
+			} else {
+				b.WriteString("      ;;\n")
+			}
+			continue
+		}
+		fmt.Fprintf(&b, "      if (( n == 1 )); then compadd -- %s; return; fi\n", strings.Join(c.subNames(), " "))
+		b.WriteString("      case \"$sub\" in\n")
+		for _, ctx := range ctxs {
+			fmt.Fprintf(&b, "        %s)\n", strings.Join(ctx.names, "|"))
+			zshPrevCase(&b, "          ", ctx.flags)
+			if len(ctx.first) > 0 {
+				fmt.Fprintf(&b, "          if (( n == 2 )); then compadd -- %s; fi\n", strings.Join(ctx.first, " "))
+			}
+			fmt.Fprintf(&b, "          compadd -- %s ;;\n", strings.Join(flagWords(ctx.flags), " "))
+		}
+		b.WriteString("      esac ;;\n")
+	}
+	b.WriteString(`  esac
 }
 
 compdef _rorch RO rorch
-`
+`)
+	return b.String()
+}
 
-const fishCompletionScript = `# ROrchestrator fish completion for RO and rorch
-# Add to ~/.config/fish/completions/RO.fish: RO completion fish > ~/.config/fish/completions/RO.fish
+// ---- fish -----------------------------------------------------------------
 
-set -l _rorch_cmds interactive init doctor auth providers accounts quota models run review stats cache context config session sessions memory update completion version help
+func fishQuote(s string) string {
+	return "'" + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), "'", `\'`) + "'"
+}
+
+func fishFlag(b *strings.Builder, cond string, f flagSpec) {
+	opt := "-l " + f.name
+	if len(f.name) == 1 {
+		opt = "-s " + f.name
+	}
+	fmt.Fprintf(b, "    complete -c $bin -n %s %s", fishQuote(cond), opt)
+	if f.value {
+		b.WriteString(" -r")
+		if len(f.values) > 0 {
+			fmt.Fprintf(b, " -x -a %s", fishQuote(strings.Join(f.values, " ")))
+		}
+	}
+	if f.help != "" {
+		fmt.Fprintf(b, " -d %s", fishQuote(f.help))
+	}
+	b.WriteString("\n")
+}
+
+func (m completionModel) fish() string {
+	var b strings.Builder
+	b.WriteString(`# ROrchestrator fish completion for RO and rorch (generated from the command registry)
+# Save with: RO completion fish > ~/.config/fish/completions/RO.fish
+
+# __rorch_args prints the positional words typed so far (command, subcommand,
+# arguments), skipping flags and the values of global value flags.
+function __rorch_args
+    set -l toks (commandline -opc)
+    set -e toks[1]
+    set -l skip 0
+    for t in $toks
+        if test $skip -eq 1
+            set skip 0
+            continue
+        end
+        switch $t
+`)
+	fmt.Fprintf(&b, "            case %s\n                set skip 1\n", strings.Join(globalValueFlagTokens(), " "))
+	b.WriteString(`            case '-*'
+            case '*'
+                echo $t
+        end
+    end
+end
+
+# __rorch_at N|any CMD [SUB...]: N positional words typed (or any number),
+# the first is CMD and, when SUBs are given, the second is one of them.
+function __rorch_at
+    set -l a (__rorch_args)
+    if test "$argv[1]" != any; and test (count $a) -ne $argv[1]
+        return 1
+    end
+    test (count $a) -ge 1; or return 1
+    test "$a[1]" = "$argv[2]"; or return 1
+    if test (count $argv) -ge 3
+        test (count $a) -ge 2; or return 1
+        contains -- $a[2] $argv[3..-1]; or return 1
+    end
+    return 0
+end
+
+function __rorch_none
+    test (count (__rorch_args)) -eq 0
+end
 
 for bin in RO rorch
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a interactive -d "Launch interactive terminal mode"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a init -d "Initialize ROrchestrator in current project"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a doctor -d "Check dependencies, providers and auth"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a auth -d "Show native provider authentication status"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a providers -d "List AI providers and capabilities"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a accounts -d "Manage provider accounts"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a quota -d "Show plan quota reported by the native CLIs"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a run -d "Run a coding task"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a review -d "Read-only code review"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a stats -d "Usage and Cache Intelligence statistics"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a cache -d "Manage local artifact cache"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a context -d "Inspect context index or explain retrieval"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a config -d "Show or edit configuration"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a session -d "Manage conversation sessions"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a memory -d "Manage project memory"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a update -d "Check for or install updates"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a completion -d "Generate shell completion script"
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a version -d "Show version information"
+`)
+	for _, c := range m.cmds {
+		fmt.Fprintf(&b, "    complete -c $bin -f -n __rorch_none -a %s -d %s\n", c.name, fishQuote(c.summary))
+	}
+	for _, f := range globalFlagSpecs {
+		fishFlag(&b, "__rorch_none", f)
+	}
+	for _, c := range m.cmds {
+		if len(c.spec.subs) == 0 {
+			ctx := c.contexts()[0]
+			if len(ctx.first) > 0 {
+				fmt.Fprintf(&b, "    complete -c $bin -f -n %s -a %s\n", fishQuote("__rorch_at 1 "+c.name), fishQuote(strings.Join(ctx.first, " ")))
+			}
+			for _, f := range ctx.flags {
+				fishFlag(&b, "__rorch_at any "+c.name, f)
+			}
+			continue
+		}
+		fmt.Fprintf(&b, "    complete -c $bin -f -n %s -a %s\n", fishQuote("__rorch_at 1 "+c.name), fishQuote(strings.Join(c.subNames(), " ")))
+		for _, ctx := range c.contexts() {
+			subs := strings.Join(ctx.names, " ")
+			if len(ctx.first) > 0 {
+				fmt.Fprintf(&b, "    complete -c $bin -f -n %s -a %s\n", fishQuote("__rorch_at 2 "+c.name+" "+subs), fishQuote(strings.Join(ctx.first, " ")))
+			}
+			for _, f := range ctx.flags {
+				fishFlag(&b, "__rorch_at any "+c.name+" "+subs, f)
+			}
+		}
+	}
+	b.WriteString("end\n")
+	return b.String()
+}
 
-    complete -c $bin -n "__fish_seen_subcommand_from auth" -a "status"
-    complete -c $bin -n "__fish_seen_subcommand_from accounts" -a "list add login status use default enable disable rename plan model remove doctor"
-    complete -c $bin -n "__fish_seen_subcommand_from quota" -l all -l provider -l refresh -l cached -l json
-    complete -c $bin -n "not __fish_seen_subcommand_from $_rorch_cmds" -a models -d "Show models and thinking-effort support"
-    complete -c $bin -n "__fish_seen_subcommand_from models" -l provider -l refresh -l cached -l json
-    complete -c $bin -n "__fish_seen_subcommand_from cache" -a "stats inspect prune clear"
-    complete -c $bin -n "__fish_seen_subcommand_from context" -a "inspect explain"
-    complete -c $bin -n "__fish_seen_subcommand_from config" -a "show path get set trust"
-    complete -c $bin -n "__fish_seen_subcommand_from session sessions" -a "list current show resume rename note archive export delete transfer recover"
-    complete -c $bin -n "__fish_seen_subcommand_from memory" -a "list add remove"
-    complete -c $bin -n "__fish_seen_subcommand_from completion" -a "bash zsh fish powershell"
-    complete -c $bin -n "__fish_seen_subcommand_from stats" -l cache -l savings -l accounts -l account -l provider -l quota -l since -l json
-    complete -c $bin -n "__fish_seen_subcommand_from update" -l check -l version -l json
-end
-`
+// ---- PowerShell -----------------------------------------------------------
 
-const powershellCompletionScript = `# ROrchestrator PowerShell completion for RO and rorch
+func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+func psArray(words []string) string {
+	q := make([]string, len(words))
+	for i, w := range words {
+		q[i] = psQuote(w)
+	}
+	return "@(" + strings.Join(q, ", ") + ")"
+}
+
+func (m completionModel) powershell() string {
+	var b strings.Builder
+	b.WriteString(`# ROrchestrator PowerShell completion for RO and rorch (generated from the command registry)
 # Add to $PROFILE: RO completion powershell | Out-String | Invoke-Expression
 
 $scriptBlock = {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $tokens = $commandAst.CommandElements
-    $cmds = @(
-        'interactive', 'init', 'doctor', 'auth', 'providers', 'accounts', 'quota', 'run', 'review',
-        'stats', 'cache', 'context', 'config', 'session', 'sessions', 'memory',
-        'update', 'completion', 'version', 'help'
-    )
-    if ($tokens.Count -le 2 -and ($tokens.Count -eq 1 -or $wordToComplete -ne '')) {
-        $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
-            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+`)
+	fmt.Fprintf(&b, "    $globalValueFlags = %s\n", psArray(globalValueFlagTokens()))
+	fmt.Fprintf(&b, "    $top = %s\n", psArray(m.topWords()))
+	// $subs: command -> subcommands; $alias: "cmd alias" -> "cmd sub";
+	// $first: context -> values of its first positional; $flags: context ->
+	// flags; $values: "context|--flag" -> values of a value flag.
+	subs := map[string][]string{}
+	alias := map[string]string{}
+	first := map[string][]string{}
+	flags := map[string][]string{}
+	values := map[string][]string{}
+	for _, c := range m.cmds {
+		if len(c.spec.subs) > 0 {
+			subs[c.name] = c.subNames()
+		}
+		for _, ctx := range c.contexts() {
+			for _, n := range ctx.names {
+				alias[c.name+" "+n] = ctx.key
+			}
+			if len(ctx.first) > 0 {
+				first[ctx.key] = ctx.first
+			}
+			flags[ctx.key] = flagWords(ctx.flags)
+			for _, f := range valueFlags(ctx.flags) {
+				values[ctx.key+"|"+flagToken(f.name)] = f.values
+			}
+		}
+	}
+	for _, f := range valueFlags(globalFlagSpecs) {
+		values["|"+flagToken(f.name)] = f.values
+	}
+	writeTable := func(name string, tbl map[string][]string) {
+		fmt.Fprintf(&b, "    $%s = @{\n", name)
+		keys := make([]string, 0, len(tbl))
+		for k := range tbl {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&b, "        %s = %s\n", psQuote(k), psArray(tbl[k]))
+		}
+		b.WriteString("    }\n")
+	}
+	writeTable("subs", subs)
+	writeTable("first", first)
+	writeTable("flags", flags)
+	writeTable("values", values)
+	b.WriteString("    $alias = @{\n")
+	akeys := make([]string, 0, len(alias))
+	for k := range alias {
+		akeys = append(akeys, k)
+	}
+	sort.Strings(akeys)
+	for _, k := range akeys {
+		fmt.Fprintf(&b, "        %s = %s\n", psQuote(k), psQuote(alias[k]))
+	}
+	b.WriteString(`    }
+    $words = @($commandAst.CommandElements | Select-Object -Skip 1 | ForEach-Object { $_.Extent.Text })
+    if ($wordToComplete -ne '' -and $words.Count -gt 0) { $words = @($words | Select-Object -SkipLast 1) }
+    $pos = @(); $skip = $false
+    foreach ($t in $words) {
+        if ($skip) { $skip = $false; continue }
+        if ($pos.Count -eq 0 -and $globalValueFlags -contains $t) { $skip = $true; continue }
+        if (-not $t.StartsWith('-')) { $pos += $t }
+    }
+    $prev = if ($words.Count -gt 0) { $words[-1] } else { '' }
+    $candidates = @()
+    if ($pos.Count -eq 0) {
+        if ($values.ContainsKey("|$prev")) { $candidates = $values["|$prev"] } else { $candidates = $top }
+    } else {
+        $cmd = $pos[0]
+        $ctx = $cmd
+        $n = $pos.Count
+        if ($subs.ContainsKey($cmd)) {
+            if ($n -eq 1) { $candidates = $subs[$cmd]; $ctx = $null }
+            elseif ($alias.ContainsKey("$cmd $($pos[1])")) { $ctx = $alias["$cmd $($pos[1])"]; $n = $n - 1 }
+            else { $ctx = $null }
         }
-        return
+        if ($ctx) {
+            if ($values.ContainsKey("$ctx|$prev")) { $candidates = $values["$ctx|$prev"] }
+            else {
+                if ($n -eq 1 -and $first.ContainsKey($ctx)) { $candidates += $first[$ctx] }
+                if ($flags.ContainsKey($ctx)) { $candidates += $flags[$ctx] }
+            }
+        }
     }
-    $sub = $tokens[1].Extent.Text
-    $subs = switch ($sub) {
-        'auth'       { @('status') }
-        'accounts'   { @('list', 'add', 'login', 'status', 'use', 'default', 'enable', 'disable', 'rename', 'plan', 'model', 'remove', 'doctor') }
-        'quota'      { @('--all', '--provider', '--refresh', '--cached', '--json') }
-        'cache'      { @('stats', 'inspect', 'prune', 'clear') }
-        'context'    { @('inspect', 'explain') }
-        'config'     { @('show', 'path', 'get', 'set', 'trust') }
-        'session'    { @('list', 'show', 'resume') }
-        'memory'     { @('list', 'add', 'remove') }
-        'completion' { @('bash', 'zsh', 'fish', 'powershell') }
-        'stats'      { @('--cache', '--savings', '--accounts', '--account', '--provider', '--quota', '--since', '--json') }
-        'review'     { @('--mode', '--agent', '--base', '--json') }
-        'update'     { @('--check', '--version', '--json') }
-        'run'        { @('--agent', '--account', '--mode', '--permission', '--dry-run', '--show-prompt', '--no-verify', '--no-review', '--continue', '--session', '--new-session', '--isolate', '--yes', '--json') }
-        default      { @() }
-    }
-    $subs | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+    $candidates | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }
 }
 Register-ArgumentCompleter -Native -CommandName RO, rorch -ScriptBlock $scriptBlock
-`
+`)
+	return b.String()
+}

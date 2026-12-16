@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -271,6 +272,15 @@ func New(provider, root, fingerprint, branch, workDir string) *Session {
 // ErrNotFound is returned when no session matches.
 var ErrNotFound = errors.New("session not found")
 
+// ErrCorrupt is returned when a session record exists but cannot be decoded
+// or fails its checksum.
+var ErrCorrupt = errors.New("session record is corrupt")
+
+// ErrUnsupportedVersion is returned when a session record exists but was
+// written by a newer ROrchestrator (or has a foreign schema). The error also
+// matches fsutil.ErrSchemaMismatch.
+var ErrUnsupportedVersion = errors.New("session record has an unsupported schema version")
+
 func (s *Store) path(id string) string { return filepath.Join(s.dir, id+".json") }
 
 func validID(id string) bool {
@@ -311,10 +321,26 @@ func (s *Store) read(id string) (*Session, error) {
 	var sess Session
 	ver, err := fsutil.ReadVersionedJSON(s.path(id), schemaName, schemaVersion, &sess)
 	if err != nil {
-		return nil, err
+		return nil, classifyReadErr(err)
 	}
 	sess.migrate(ver)
 	return &sess, nil
+}
+
+// classifyReadErr maps a record read failure to the package's errors: a
+// missing file and I/O failures are returned unchanged, a record from a newer
+// schema wraps ErrUnsupportedVersion, anything else (bad JSON, checksum
+// mismatch) wraps ErrCorrupt.
+func classifyReadErr(err error) error {
+	var pe *fs.PathError
+	switch {
+	case errors.As(err, &pe):
+		return err
+	case errors.Is(err, fsutil.ErrSchemaMismatch):
+		return fmt.Errorf("%w: %w", ErrUnsupportedVersion, err)
+	default:
+		return fmt.Errorf("%w: %w", ErrCorrupt, err)
+	}
 }
 
 // Update applies fn to the latest stored copy of session id under its lock
@@ -345,13 +371,18 @@ func (s *Store) Get(id string) (*Session, error) {
 	if id == "" || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
 		return nil, ErrNotFound
 	}
-	// Fast path: an exact ID reads one file.
+	// Fast path: an exact ID reads one file. A record that exists but
+	// cannot be loaded is reported as such, not as missing.
 	if validID(id) {
-		if sess, err := s.read(id); err == nil {
+		sess, err := s.read(id)
+		if err == nil {
 			return sess, nil
 		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
 	}
-	all, err := s.List()
+	all, probs, err := s.Scan()
 	if err != nil {
 		return nil, err
 	}
@@ -366,6 +397,18 @@ func (s *Store) Get(id string) (*Session, error) {
 	}
 	switch len(match) {
 	case 0:
+		// A unique prefix of an unreadable record: say why it cannot load.
+		var bad []Problem
+		for _, p := range probs {
+			if strings.HasPrefix(strings.TrimSuffix(p.File, ".json"), id) {
+				bad = append(bad, p)
+			}
+		}
+		if len(bad) == 1 {
+			if _, rerr := s.read(strings.TrimSuffix(bad[0].File, ".json")); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+				return nil, rerr
+			}
+		}
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	case 1:
 		return match[0], nil
@@ -512,9 +555,7 @@ func (s *Store) RecoverInterrupted(staleAfter time.Duration) []*Session {
 		if x.Status != StatusRunning || x.LastExecution == nil {
 			continue
 		}
-		e := x.LastExecution
-		dead := e.Host == hostID() && e.PID != os.Getpid() && !processAlive(e.PID)
-		if !dead && now.Sub(e.StartedAt) < staleAfter {
+		if !executionAbandoned(x.LastExecution, now, staleAfter) {
 			continue
 		}
 		if got, err := s.Update(x.ID, func(y *Session) error {
@@ -538,6 +579,18 @@ func (s *Store) RecoverInterrupted(staleAfter time.Duration) []*Session {
 		}
 	}
 	return marked
+}
+
+// executionAbandoned reports whether an unfinished execution can no longer
+// be running. On this machine only the recorded process's liveness counts
+// (an execution of this very process is never abandoned, however long it
+// runs); staleAfter bounds trust only in executions recorded on another
+// machine, whose processes cannot be checked. This mirrors RunningElsewhere.
+func executionAbandoned(e *Execution, now time.Time, staleAfter time.Duration) bool {
+	if e.Host == hostID() && e.PID > 0 {
+		return e.PID != os.Getpid() && !processAlive(e.PID)
+	}
+	return now.Sub(e.StartedAt) >= staleAfter
 }
 
 // Current returns the most recently updated, non-archived session of this

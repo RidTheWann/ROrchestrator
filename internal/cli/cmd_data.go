@@ -376,18 +376,29 @@ func (a *App) cmdConfig(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if *project {
-			path = config.ProjectConfigPath(root)
-		}
-		if err := config.SetKey(path, pos[0], config.ParseValue(pos[1])); err != nil {
-			return err
-		}
-		if *project {
-			if err := config.Trust(root); err != nil {
+		if !*project {
+			if err := config.SetKey(path, pos[0], config.ParseValue(pos[1])); err != nil {
 				return err
 			}
+			fmt.Fprintf(a.Stdout, "set %s in %s\n", pos[0], path)
+			return nil
+		}
+		// Re-trust the project config only when it is new or was already
+		// trusted: trusting a pre-existing untrusted file here would approve
+		// restricted settings (commands, permissions) nobody reviewed.
+		path = config.ProjectConfigPath(root)
+		trusted, err := config.SetProjectKey(root, pos[0], config.ParseValue(pos[1]))
+		if err != nil {
+			return err
 		}
 		fmt.Fprintf(a.Stdout, "set %s in %s\n", pos[0], path)
+		if !trusted {
+			msg := fmt.Sprintf("warning: %s was not trusted before this change and is still not trusted; security-relevant settings in it are ignored", path)
+			if !config.ProjectKeyAllowedUntrusted(pos[0]) {
+				msg += fmt.Sprintf(", including %s", pos[0])
+			}
+			fmt.Fprintln(a.Stderr, msg+". Review the whole file, then run `rorch config trust`.")
+		}
 		return nil
 	case "trust":
 		if _, err := os.Stat(config.ProjectConfigPath(root)); err != nil {

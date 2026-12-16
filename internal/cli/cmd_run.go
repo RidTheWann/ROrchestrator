@@ -47,6 +47,8 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	if *effort != "" && !config.ValidEffort(*effort) {
 		return usagef("--effort must be low, medium, high, xhigh or max")
 	}
+	// Effort levels are case-insensitive: `--effort High` and ` MAX ` work.
+	*effort = config.NormalizeEffort(*effort)
 	if *routing != "" && !orchestrator.ValidRoutingMode(*routing) {
 		return usagef("--routing must be manual, auto, model-auto or effort-auto")
 	}
@@ -90,17 +92,21 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	return a.execRun(ctx, root, cfg, opts, *showPrompt)
 }
 
+// bypassWarning is the confirmation prompt for a bypass permission policy.
+func bypassWarning(perm string) string {
+	if perm == provider.PermUltra {
+		return "Permission mode \"ultra bypass\" lets the agent run any command without approval, including the commands RO normally blocks (rm -rf, sudo, git push, curl, ...)."
+	}
+	return "Permission mode \"bypass\" lets the agent run any command without approval."
+}
+
 func (a *App) execRun(ctx context.Context, root string, cfg *config.Loaded, opts orchestrator.RunOptions, showPrompt bool) error {
 	bypass := opts.Permission
 	if bypass == "" {
 		bypass = cfg.Permissions.Policy
 	}
 	if provider.IsBypass(bypass) && !opts.ConfirmFull && !opts.DryRun {
-		msg := "Permission mode \"bypass\" lets the agent run any command without approval."
-		if bypass == provider.PermUltra {
-			msg = "Permission mode \"ultra bypass\" lets the agent run any command without approval, including the commands RO normally blocks (rm -rf, sudo, git push, curl, ...)."
-		}
-		if confirmInteractive(a, a.out.Yellow(msg)) {
+		if confirmInteractive(a, a.out.Yellow(bypassWarning(bypass))) {
 			opts.ConfirmFull = true
 		}
 	}

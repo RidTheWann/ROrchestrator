@@ -23,16 +23,43 @@ var claudeCredentialEnv = []string{
 	"ANTHROPIC_PROFILE",
 }
 
+// claudeRedirectEnv lists environment variables that send Claude Code to
+// another backend or endpoint (Amazon Bedrock, Google Vertex AI, Microsoft
+// Foundry, a custom base URL or gateway headers) instead of the Anthropic
+// account the profile signed in to. An isolated account must use its own
+// login, so they are removed from its child environment too.
+var claudeRedirectEnv = []string{
+	"CLAUDE_CODE_USE_BEDROCK",
+	"CLAUDE_CODE_USE_VERTEX",
+	"CLAUDE_CODE_USE_FOUNDRY",
+	"CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+	"CLAUDE_CODE_SKIP_VERTEX_AUTH",
+	"CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+	"ANTHROPIC_BASE_URL",
+	"ANTHROPIC_BEDROCK_BASE_URL",
+	"ANTHROPIC_VERTEX_BASE_URL",
+	"ANTHROPIC_VERTEX_PROJECT_ID",
+	"ANTHROPIC_FOUNDRY_BASE_URL",
+	"ANTHROPIC_FOUNDRY_RESOURCE",
+	"ANTHROPIC_FOUNDRY_API_KEY",
+	"ANTHROPIC_CUSTOM_HEADERS",
+	"AWS_BEARER_TOKEN_BEDROCK",
+}
+
+// isolatedStripEnv is everything removed from an isolated account's child
+// environment.
+var isolatedStripEnv = append(append([]string{}, claudeCredentialEnv...), claudeRedirectEnv...)
+
 // SensitiveEnvNames are variables whose values are never printed in
-// diagnostics (names only).
-var SensitiveEnvNames = append([]string{}, claudeCredentialEnv...)
+// diagnostics (names only). They are all removed from isolated profiles.
+var SensitiveEnvNames = append([]string{}, isolatedStripEnv...)
 
 // Env returns the child-process environment for an account, derived from
 // base (normally os.Environ()). It never modifies the parent process.
 //
 //   - nil account or native isolation: nil, meaning "inherit unchanged".
-//   - config-dir: base without credential variables, plus the account's
-//     absolute CLAUDE_CONFIG_DIR.
+//   - config-dir: base without credential and backend-redirect variables,
+//     plus the account's absolute CLAUDE_CONFIG_DIR.
 //   - unsupported: provider.ErrNotIsolated.
 func Env(a *Account, profileDir string, base []string) ([]string, error) {
 	if a == nil || a.Isolation == IsolationNative {
@@ -49,7 +76,7 @@ func Env(a *Account, profileDir string, base []string) ([]string, error) {
 		out := make([]string, 0, len(base)+1)
 		for _, kv := range base {
 			name, _, _ := strings.Cut(kv, "=")
-			if isOneOf(name, claudeCredentialEnv) {
+			if isOneOf(name, isolatedStripEnv) {
 				continue
 			}
 			out = append(out, kv)

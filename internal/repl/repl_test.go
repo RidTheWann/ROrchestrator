@@ -181,7 +181,15 @@ func newTestRepo(t *testing.T, scenario string) (root, rec string) {
 	}
 	provider.ResetCache()
 	cp, _ := providertest.Install(t)
-	t.Setenv("PATH", strings.Join([]string{filepath.Dir(cp), filepath.Dir(gitPath), filepath.Dir(goPath)}, string(os.PathListSeparator)))
+	dirs := []string{filepath.Dir(cp), filepath.Dir(gitPath), filepath.Dir(goPath)}
+	// The `!command` tests need sh, which is not next to git everywhere
+	// (on macOS runners git comes from Homebrew, sh from /bin).
+	if runtime.GOOS != "windows" {
+		if shPath, err := exec.LookPath("sh"); err == nil {
+			dirs = append(dirs, filepath.Dir(shPath))
+		}
+	}
+	t.Setenv("PATH", strings.Join(dirs, string(os.PathListSeparator)))
 	t.Setenv("RORCH_CONFIG_DIR", t.TempDir())
 	t.Setenv("RORCH_STATE_DIR", t.TempDir())
 	t.Setenv("NO_COLOR", "1")

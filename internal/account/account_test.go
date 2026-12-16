@@ -251,6 +251,24 @@ func TestEnvIsolationNoLeakage(t *testing.T) {
 	}
 }
 
+// Backend-redirect variables would send an isolated account's requests to
+// Bedrock, Vertex AI or another endpoint instead of its own login.
+func TestEnvStripsBackendRedirects(t *testing.T) {
+	base := []string{"PATH=/bin", "CLAUDE_CODE_USE_BEDROCK=1", "claude_code_use_vertex=1", "CLAUDE_CODE_USE_FOUNDRY=1",
+		"ANTHROPIC_BASE_URL=https://proxy.example", "ANTHROPIC_AUTH_TOKEN=t", "ANTHROPIC_CUSTOM_HEADERS=X-Key: k",
+		"ANTHROPIC_MODEL=opus", "CLAUDE_CODE_MAX_OUTPUT_TOKENS=100"}
+	a := &Account{ID: "claude-max-1", Provider: "claude", Isolation: IsolationConfigDir}
+	dir := filepath.Join(t.TempDir(), "p")
+	env, err := Env(a, dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"PATH=/bin", "ANTHROPIC_MODEL=opus", "CLAUDE_CODE_MAX_OUTPUT_TOKENS=100", "CLAUDE_CONFIG_DIR=" + dir}
+	if strings.Join(env, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("env %v, want %v", env, want)
+	}
+}
+
 func TestSelect(t *testing.T) {
 	r := openTemp(t)
 	if s, err := r.Select(SelectInput{Provider: "claude"}); err != nil || s.Account != nil {

@@ -13,7 +13,7 @@ type fileStatMeta struct {
 	Valid bool
 }
 
-func extractStatMeta(info os.FileInfo) fileStatMeta {
+func extractStatMeta(info os.FileInfo, _ string) fileStatMeta {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || st == nil {
 		return fileStatMeta{}

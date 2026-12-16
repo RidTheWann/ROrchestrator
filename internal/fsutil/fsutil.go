@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -185,30 +186,126 @@ func WithinRoot(root, target string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }
 
-// resolve returns an absolute, symlink-resolved path. For paths that do not
-// exist yet it resolves the deepest existing parent and re-appends the rest.
+// maxSymlinkHops bounds how many symbolic links resolve follows, like the
+// kernel's ELOOP limit, so link cycles cannot loop forever.
+const maxSymlinkHops = 40
+
+// errTooManyLinks is returned by resolve for symlink cycles or chains longer
+// than maxSymlinkHops.
+var errTooManyLinks = errors.New("too many levels of symbolic links")
+
+// resolve returns an absolute, symlink-resolved path. It walks the path one
+// component at a time with os.Lstat, following every symbolic link it meets
+// (relative or absolute, bounded by maxSymlinkHops) and continuing with the
+// rest of the path below the link's target. A link whose target does not
+// exist (a dangling link) is still followed lexically to that target, so a
+// link such as <root>/evil -> /outside resolves outside root even before
+// /outside is created. Components that do not exist and are not links are
+// kept as they are, so paths that will be created later resolve to where
+// they would be created; ".." after such a component is applied lexically.
 func resolve(p string) (string, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
 	}
-	if r, err := filepath.EvalSymlinks(abs); err == nil {
-		return r, nil
+	vol := filepath.VolumeName(abs)
+	cur := vol + string(filepath.Separator)
+	pending := splitPath(abs[len(vol):])
+	hops := 0
+	for len(pending) > 0 {
+		c := pending[0]
+		pending = pending[1:]
+		switch c {
+		case ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, c)
+		fi, err := os.Lstat(next)
+		if err != nil {
+			if missing(err) {
+				cur = next
+				continue
+			}
+			return "", err
+		}
+		if !isLink(fi) {
+			cur = next
+			continue
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			if fi.Mode()&os.ModeSymlink == 0 {
+				// A Windows reparse point that is not a link.
+				cur = next
+				continue
+			}
+			return "", err
+		}
+		hops++
+		if hops > maxSymlinkHops {
+			return "", fmt.Errorf("resolve %s: %w", p, errTooManyLinks)
+		}
+		tvol := filepath.VolumeName(target)
+		rest := target[len(tvol):]
+		switch {
+		case tvol != "":
+			cur = tvol + string(filepath.Separator)
+		case rest != "" && os.IsPathSeparator(rest[0]):
+			// Absolute (or, on Windows, rooted on the current volume).
+			cur = filepath.VolumeName(cur) + string(filepath.Separator)
+		}
+		// A relative target is resolved against the link's directory,
+		// which is cur.
+		pending = append(splitPath(rest), pending...)
 	}
-	parent := filepath.Dir(abs)
-	if parent == abs {
-		return abs, nil
+	return normalize(cur), nil
+}
+
+// normalize canonicalizes the deepest existing prefix of p, which resolve
+// has already freed of symbolic links, with filepath.EvalSymlinks. On Unix
+// this is the identity; on Windows it applies the file system's letter case
+// and expands 8.3 short names, so a root and a target spelled differently
+// still compare equal.
+func normalize(p string) string {
+	rest := ""
+	for q := p; ; {
+		if r, err := filepath.EvalSymlinks(q); err == nil {
+			if rest == "" {
+				return r
+			}
+			return filepath.Join(r, rest)
+		}
+		parent := filepath.Dir(q)
+		if parent == q {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(q), rest)
+		q = parent
 	}
-	rp, err := resolve(parent)
-	if err != nil {
-		return "", err
+}
+
+func splitPath(p string) []string {
+	return strings.FieldsFunc(p, func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) })
+}
+
+// missing reports whether a Lstat error means the path does not exist
+// (ENOENT, or ENOTDIR for a path below a regular file).
+func missing(err error) bool {
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
 	}
-	return filepath.Join(rp, filepath.Base(abs)), nil
+	var pe *fs.PathError
+	return errors.As(err, &pe) && isNotDir(pe.Err)
 }
 
 // SafeJoin joins rel onto root and returns an error if the result escapes root.
 func SafeJoin(root, rel string) (string, error) {
-	if filepath.IsAbs(rel) {
+	// A rooted path ("/etc/passwd", or `\x` on Windows) or one with a volume
+	// name ("C:x") is not relative to the project even where IsAbs says no.
+	if filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" || (rel != "" && os.IsPathSeparator(rel[0])) {
 		return "", fmt.Errorf("path %q must be relative to the project", rel)
 	}
 	p := filepath.Join(root, rel)
@@ -216,4 +313,51 @@ func SafeJoin(root, rel string) (string, error) {
 		return "", fmt.Errorf("path %q escapes the project root", rel)
 	}
 	return p, nil
+}
+
+// ErrSymlinkPath is returned by NoSymlinkParents when a directory on the
+// way to a path is a symbolic link.
+var ErrSymlinkPath = errors.New("path goes through a symbolic link")
+
+// NoSymlinkParents checks that path lies lexically inside root and that
+// none of the directories between root (exclusive) and path (exclusive)
+// is a symbolic link or anything other than a directory, so creating,
+// writing or removing path cannot be redirected elsewhere through a parent.
+// Directories that do not exist yet are fine (os.MkdirAll creates real
+// ones). root itself may be reached through links (e.g. /var on macOS), and
+// the final element of path is not checked: callers replace or remove a
+// link there themselves. The check is not atomic with the caller's later
+// file operation.
+func NoSymlinkParents(root, path string) error {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	p, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(rootAbs, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("path %q escapes %q", path, root)
+	}
+	parts := splitPath(rel)
+	cur := rootAbs
+	for i := 0; i+1 < len(parts); i++ {
+		cur = filepath.Join(cur, parts[i])
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if missing(err) {
+				return nil
+			}
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || isLink(fi) {
+			return fmt.Errorf("%w: %s", ErrSymlinkPath, cur)
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", cur)
+		}
+	}
+	return nil
 }

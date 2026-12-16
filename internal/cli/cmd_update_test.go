@@ -5,9 +5,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -165,5 +167,169 @@ func TestSemverCompare(t *testing.T) {
 		if got := isNewerVersion(tc.cur, tc.latest); got != tc.want {
 			t.Errorf("isNewerVersion(%q, %q) = %v, want %v", tc.cur, tc.latest, got, tc.want)
 		}
+	}
+}
+
+func TestSemverPrereleasePrecedence(t *testing.T) {
+	// Ascending order per semver 2.0.0 section 11.
+	order := []string{
+		"1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2",
+		"1.0.0-beta.11", "1.0.0-rc.1", "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0",
+	}
+	for i := range order {
+		for j := range order {
+			if got, want := isNewerVersion(order[i], order[j]), j > i; got != want {
+				t.Errorf("isNewerVersion(%q, %q) = %v, want %v", order[i], order[j], got, want)
+			}
+		}
+	}
+	if !isNewerVersion("v1.3.1-rc.1", "v1.3.1-rc.2") || isNewerVersion("v1.3.1-rc.2", "v1.3.1-rc.1") {
+		t.Error("rc.1 -> rc.2 must be an update, rc.2 -> rc.1 not")
+	}
+	if !isNewerVersion("1.0.0-rc.99999999999999999999", "1.0.0-rc.100000000000000000000") {
+		t.Error("numeric identifiers beyond uint64 must still compare numerically")
+	}
+}
+
+func TestExtractRejectsOversizedBinary(t *testing.T) {
+	old := maxExtractBytes
+	maxExtractBytes = 16
+	defer func() { maxExtractBytes = old }()
+	for _, isZip := range []bool{false, true} {
+		archive := buildTestReleaseArchive(t, isZip, strings.Repeat("x", 32), "small")
+		if _, err := extractReleaseBinaries(archive, isZip); err == nil || !strings.Contains(err.Error(), "safety limit") {
+			t.Errorf("zip=%v: oversized binary must fail, got %v", isZip, err)
+		}
+		archive = buildTestReleaseArchive(t, isZip, "small-ro", "small-rorch")
+		if bins, err := extractReleaseBinaries(archive, isZip); err != nil || len(bins) != 2 {
+			t.Errorf("zip=%v: small archive: %v %v", isZip, bins, err)
+		}
+	}
+	// A size header that understates the content is caught while reading.
+	if _, err := readCapped(strings.NewReader(strings.Repeat("y", 17)), "RO"); err == nil {
+		t.Error("readCapped must fail beyond the limit instead of truncating")
+	}
+	if data, err := readCapped(strings.NewReader(strings.Repeat("y", 16)), "RO"); err != nil || len(data) != 16 {
+		t.Errorf("readCapped at the limit: %d %v", len(data), err)
+	}
+}
+
+func writeBins(t *testing.T, dir, prefix string) map[string][]byte {
+	t.Helper()
+	bins := map[string][]byte{}
+	for _, name := range releaseBinaryNames() {
+		bins[name] = []byte(prefix + "-" + name)
+		if prefix == "old" {
+			if err := os.WriteFile(filepath.Join(dir, name), bins[name], 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return bins
+}
+
+func assertBins(t *testing.T, dir, prefix string) {
+	t.Helper()
+	for _, name := range releaseBinaryNames() {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(data) != prefix+"-"+name {
+			t.Errorf("%s = %q (%v), want %q", name, data, err, prefix+"-"+name)
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != len(releaseBinaryNames()) {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("leftover files in install dir: %v", names)
+	}
+}
+
+func TestInstallBinariesRollsBackWhenSecondSwapFails(t *testing.T) {
+	dir := t.TempDir()
+	writeBins(t, dir, "old")
+	newBins := writeBins(t, dir, "new")
+	second := releaseBinaryNames()[1]
+	renameFile = func(from, to string) error {
+		if filepath.Base(to) == second {
+			return fmt.Errorf("simulated failure")
+		}
+		return os.Rename(from, to)
+	}
+	defer func() { renameFile = os.Rename }()
+	err := installBinaries(dir, newBins)
+	if err == nil || !strings.Contains(err.Error(), "previous binaries restored") {
+		t.Fatalf("installBinaries error = %v", err)
+	}
+	assertBins(t, dir, "old")
+
+	renameFile = os.Rename
+	if err := installBinaries(dir, newBins); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		assertBins(t, dir, "new")
+	}
+}
+
+func TestInstallBinariesFreshDirAndStaleBackups(t *testing.T) {
+	dir := t.TempDir()
+	newBins := writeBins(t, dir, "new")
+	if err := installBinaries(dir, newBins); err != nil {
+		t.Fatal(err)
+	}
+	assertBins(t, dir, "new")
+
+	ro := releaseBinaryNames()[0]
+	for _, stale := range []string{ro + ".old", ro + ".old.12345"} {
+		if err := os.WriteFile(filepath.Join(dir, stale), []byte("stale"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeStaleBackups(dir)
+	assertBins(t, dir, "new")
+}
+
+func TestReleaseFallbackVerifiesTag(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/o/r/releases/tag/v1.2.3":
+			w.WriteHeader(http.StatusOK)
+		case "/o/r/releases/latest":
+			w.Header().Set("Location", "https://github.com/o/r/releases/tag/v1.2.4")
+			w.WriteHeader(http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	client := srv.Client()
+	ctx := context.Background()
+
+	rel, err := fetchReleaseViaRedirect(ctx, client, srv.URL, "o/r", "1.2.3")
+	if err != nil || rel.TagName != "v1.2.3" {
+		t.Fatalf("existing tag: %+v %v", rel, err)
+	}
+	if rel, err := fetchReleaseViaRedirect(ctx, client, srv.URL, "o/r", "v99.99.99"); err == nil || !errors.Is(err, errReleaseNotFound) {
+		t.Fatalf("missing tag must fail, got %+v %v", rel, err)
+	}
+	if rel, err := fetchReleaseViaRedirect(ctx, client, srv.URL, "o/r", ""); err != nil || rel.TagName != "v1.2.4" {
+		t.Fatalf("latest: %+v %v", rel, err)
+	}
+	srv.Close()
+	// Offline: the fallback must not invent a release.
+	if rel, err := fetchReleaseViaRedirect(ctx, client, srv.URL, "o/r", "v99.99.99"); err == nil {
+		t.Fatalf("offline fallback returned %+v", rel)
+	}
+}
+
+func TestUpdateCheckUnknownVersionReportsError(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	t.Setenv("RORCH_UPDATE_API_BASE", srv.URL)
+	t.Setenv("RORCH_INSTALL_DIR", t.TempDir())
+	r := runCLI(t, "update", "--check", "--version", "v99.99.99")
+	if r.code == ExitOK || strings.Contains(r.stdout, "Update available") || !strings.Contains(r.stderr, "release not found") {
+		t.Fatalf("update --check of a missing release: %+v", r)
 	}
 }

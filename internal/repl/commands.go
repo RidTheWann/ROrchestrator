@@ -694,7 +694,12 @@ func (r *REPL) cmdModel(args []string) {
 		return
 	}
 
-	targetProv := r.providerMode
+	// With no pinned provider (auto or manual routing) the target is
+	// inferred from the model name below.
+	targetProv := r.pinnedProvider()
+	if targetProv == "" {
+		targetProv = "auto"
+	}
 	modelName := args[0]
 	if len(args) >= 2 && (strings.EqualFold(args[0], "claude") || strings.EqualFold(args[0], "antigravity")) {
 		targetProv = strings.ToLower(args[0])
@@ -987,6 +992,8 @@ func (r *REPL) cmdCompete(parentCtx context.Context, args []string) {
 		KeepWorktrees:  true,
 		ModelOverrides: cloneStringMap(r.modelOverrides),
 		Isolation:      isolation,
+		// Bypass/ultra were confirmed when the REPL entered that mode.
+		ConfirmFull: provider.IsBypass(r.mode()),
 	})
 	tr.Flush()
 	if err != nil {
@@ -1162,9 +1169,12 @@ func (r *REPL) cmdExecutePlan(ctx context.Context) {
 		r.out.Println("No pending plan. Run `/plan [--critique] <task>` first.")
 		return
 	}
-	prompt := r.pendingPlan.CombinedPrompt
-	r.pendingPlan = nil
-	r.executeTask(ctx, prompt)
+	plan := r.pendingPlan
+	// The plan stays pending until it ran: a stopped (Ctrl+C, Esc) or
+	// failed run can be retried with /execute.
+	if err := r.executeTask(ctx, plan.CombinedPrompt); err == nil && r.pendingPlan == plan {
+		r.pendingPlan = nil
+	}
 }
 
 func (r *REPL) cmdCheckpoint(ctx context.Context, args []string) {

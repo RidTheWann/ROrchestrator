@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,19 +17,24 @@ func TestParseProfileAuth(t *testing.T) {
 	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
 	other := t.TempDir()
+	// JSON-quote paths: Windows temp dirs contain backslashes.
+	q := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
 	cases := []struct {
 		name, json, expect string
 		exit               int
 		want               provider.AuthState
 		verified           bool
 	}{
-		{"own login", `{"loggedIn":true,"authMethod":"claude.ai","configDirectory":"` + dir + `"}`, dir, 0, provider.AuthOK, true},
-		{"signed out", `{"loggedIn":false,"authMethod":"none","configDirectory":"` + dir + `"}`, dir, 1, provider.AuthMissing, true},
-		{"different dir", `{"loggedIn":true,"authMethod":"claude.ai","configDirectory":"` + other + `"}`, dir, 0, provider.AuthNotIsolated, false},
-		{"env token overrides profile", `{"loggedIn":true,"authMethod":"oauth_token","configDirectory":"` + dir + `"}`, dir, 0, provider.AuthNotIsolated, true},
-		{"api key overrides profile", `{"loggedIn":true,"authMethod":"api_key","configDirectory":"` + dir + `"}`, dir, 0, provider.AuthNotIsolated, true},
-		{"expired", `{"loggedIn":true,"authMethod":"claude.ai","configDirectory":"` + dir + `","loginExpiresAt":"2026-01-01T00:00:00Z"}`, dir, 0, provider.AuthExpired, true},
-		{"not yet expired", `{"loggedIn":true,"authMethod":"claude.ai","configDirectory":"` + dir + `","loginExpiresAt":"2027-01-01T00:00:00Z"}`, dir, 0, provider.AuthOK, true},
+		{"own login", `{"loggedIn":true,"authMethod":"claude.ai","configDirectory":` + q(dir) + `}`, dir, 0, provider.AuthOK, true},
+		{"signed out", `{"loggedIn":false,"authMethod":"none","configDirectory":` + q(dir) + `}`, dir, 1, provider.AuthMissing, true},
+		{"different dir", `{"loggedIn":true,"authMethod":"claude.ai","configDirectory":` + q(other) + `}`, dir, 0, provider.AuthNotIsolated, false},
+		{"env token overrides profile", `{"loggedIn":true,"authMethod":"oauth_token","configDirectory":` + q(dir) + `}`, dir, 0, provider.AuthNotIsolated, true},
+		{"api key overrides profile", `{"loggedIn":true,"authMethod":"api_key","configDirectory":` + q(dir) + `}`, dir, 0, provider.AuthNotIsolated, true},
+		{"expired", `{"loggedIn":true,"authMethod":"claude.ai","configDirectory":` + q(dir) + `,"loginExpiresAt":"2026-01-01T00:00:00Z"}`, dir, 0, provider.AuthExpired, true},
+		{"not yet expired", `{"loggedIn":true,"authMethod":"claude.ai","configDirectory":` + q(dir) + `,"loginExpiresAt":"2027-01-01T00:00:00Z"}`, dir, 0, provider.AuthOK, true},
 		{"old cli without configDirectory", `{"loggedIn":true,"authMethod":"claude.ai"}`, dir, 0, provider.AuthOK, false},
 		{"native login any method", `{"loggedIn":true,"authMethod":"oauth_token"}`, "", 0, provider.AuthOK, false},
 	}

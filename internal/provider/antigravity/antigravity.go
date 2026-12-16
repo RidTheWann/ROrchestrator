@@ -84,10 +84,11 @@ func (a *Adapter) Detect(ctx context.Context) (provider.Installation, error) {
 				inst.Version = v
 			}
 		}
+		help, err := provider.HelpOutput("agy", r, err)
 		if err != nil {
-			return inst, fmt.Errorf("agy --help: %w", err)
+			return inst, err
 		}
-		inst.Capabilities = ParseCapabilities(string(r.Stdout) + "\n" + string(r.Stderr))
+		inst.Capabilities = ParseCapabilities(help)
 		return inst, nil
 	})
 }
@@ -104,6 +105,7 @@ func ParseCapabilities(help string) provider.Capabilities {
 		c.EffortLevels = provider.ParseEffortLevels(help)
 	}
 	c.ModelsCommand = commandListed(help, "models")
+	c.UsageCommand = commandListed(help, "usage")
 	if flags["--mode"] {
 		for _, m := range []string{"accept-edits", "auto", "plan"} {
 			if strings.Contains(help, m) {
@@ -220,7 +222,7 @@ func BuildInvocation(req provider.TaskRequest, caps provider.Capabilities) (Invo
 		if len(req.Prompt) > maxArgPrompt {
 			return inv, fmt.Errorf("%w: prompt of %d bytes exceeds the argument size limit and this agy version lacks --input-format stream-json; lower context.budget_tokens", provider.ErrUnsupported, len(req.Prompt))
 		}
-		inv.Args = []string{"-p", req.Prompt, "--output-format", "stream-json"}
+		inv.Args = []string{"-p", argPrompt(req.Prompt), "--output-format", "stream-json"}
 	}
 	if req.SessionID != "" {
 		if !caps.Resume {
@@ -263,6 +265,16 @@ func BuildInvocation(req provider.TaskRequest, caps provider.Capabilities) (Invo
 	return inv, nil
 }
 
+// argPrompt keeps a prompt passed as the value of -p from being parsed as
+// an option: a prompt that starts with "-" gets a leading space, which
+// changes nothing for the model.
+func argPrompt(prompt string) string {
+	if strings.HasPrefix(prompt, "-") {
+		return " " + prompt
+	}
+	return prompt
+}
+
 // Execute implements provider.Provider.
 func (a *Adapter) Execute(ctx context.Context, req provider.TaskRequest) (<-chan provider.Event, error) {
 	inst, err := a.Detect(ctx)
@@ -281,13 +293,40 @@ func (a *Adapter) Execute(ctx context.Context, req provider.TaskRequest) (<-chan
 	return provider.StreamRun(ctx, spec, &Parser{resumeID: req.SessionID}), nil
 }
 
+// stepUsage totals the usage reported by step updates. agy sends several
+// updates for one step (state changes, text deltas), each of which may
+// repeat that step's usage, so usage is kept per step index (the latest
+// report wins) instead of being added up update by update.
+type stepUsage struct {
+	byStep map[int]provider.Usage
+	order  []int
+}
+
+func (s *stepUsage) record(step int, u provider.Usage) {
+	if s.byStep == nil {
+		s.byStep = map[int]provider.Usage{}
+	}
+	if _, ok := s.byStep[step]; !ok {
+		s.order = append(s.order, step)
+	}
+	s.byStep[step] = u
+}
+
+func (s *stepUsage) total() provider.Usage {
+	var t provider.Usage
+	for _, i := range s.order {
+		t.Add(s.byStep[i])
+	}
+	return t
+}
+
 // Parser converts agy stream-json events into provider events.
 type Parser struct {
 	resumeID  string
 	sessionID string
 	text      strings.Builder
 	result    *provider.Result
-	usage     provider.Usage
+	usage     stepUsage
 	toolSeen  map[int]bool
 	badLines  int
 }
@@ -402,7 +441,7 @@ func (p *Parser) Line(line []byte, truncated bool) []provider.Event {
 			return nil
 		}
 		r := env.Result
-		usage := p.usage
+		usage := p.usage.total()
 		if r.Usage != nil {
 			usage = r.Usage.toUsage()
 		}
@@ -428,7 +467,7 @@ func (p *Parser) step(s *stepUpdate) []provider.Event {
 		p.sessionID = s.ConversationID
 	}
 	if s.Usage != nil {
-		p.usage.Add(s.Usage.toUsage())
+		p.usage.record(s.StepIndex, s.Usage.toUsage())
 	}
 	switch s.StepType {
 	case "agent_response":
@@ -486,7 +525,7 @@ func (p *Parser) Finish(res procexec.Result, runErr error) provider.Event {
 		return provider.Event{Type: provider.EventResult, Result: p.result}
 	}
 	partial := &provider.Result{Text: p.text.String(), IsError: true, SessionID: firstNonEmpty(p.sessionID, p.resumeID),
-		Duration: res.Duration, ExitCode: res.ExitCode, StderrTail: tail(stderr, 2000), PermissionDenials: denials}
+		Usage: p.usage.total(), Duration: res.Duration, ExitCode: res.ExitCode, StderrTail: tail(stderr, 2000), PermissionDenials: denials}
 	if runErr != nil {
 		return provider.Event{Type: provider.EventError, Result: partial, Err: errors.Join(provider.ErrExecution, runErr)}
 	}

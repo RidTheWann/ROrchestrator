@@ -59,6 +59,7 @@ type diskEntry struct {
 	path         string
 	artifactType ArtifactType
 	sizeBytes    int64
+	stat         fileStat // identity of the file version that was listed
 	lastAccessed time.Time
 	expiresAt    time.Time
 	corrupt      bool
@@ -86,7 +87,13 @@ func selectEvictions(entries []diskEntry, policy Policy, now time.Time, expiredO
 		return expired, corrupt, nil
 	}
 	// Sort oldest-accessed first (LRU) with key tie-breaker for determinism.
+	// An entry that alone exceeds MaxBytes can never fit, so it goes first:
+	// otherwise a single oversized entry would evict every other entry.
+	tooBig := func(e diskEntry) bool { return policy.MaxBytes > 0 && e.sizeBytes > policy.MaxBytes }
 	sort.Slice(live, func(i, j int) bool {
+		if bi, bj := tooBig(live[i]), tooBig(live[j]); bi != bj {
+			return bi
+		}
 		if !live[i].lastAccessed.Equal(live[j].lastAccessed) {
 			return live[i].lastAccessed.Before(live[j].lastAccessed)
 		}

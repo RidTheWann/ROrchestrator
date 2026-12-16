@@ -21,8 +21,11 @@ const UsageMinVersion = "1.5.22"
 // `agy usage`. A command list in the help text that names "usage" counts
 // as support; otherwise the version decides. An unknown version is
 // reported as "unknown" so the caller may still try the command once.
+//
+// help may be empty: the command list detected from `agy --help` is kept in
+// inst.Capabilities, so callers need not run the help command again.
 func UsageSupport(inst provider.Installation, help string) (supported bool, reason string) {
-	if strings.Contains(strings.ToLower(help), "usage") && commandListed(help, "usage") {
+	if inst.Capabilities.UsageCommand || commandListed(help, "usage") {
 		return true, "listed in agy --help"
 	}
 	v := inst.Version

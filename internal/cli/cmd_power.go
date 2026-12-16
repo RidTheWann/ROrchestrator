@@ -10,6 +10,7 @@ import (
 	"github.com/RidTheWann/ROrchestrator/internal/checkpoint"
 	"github.com/RidTheWann/ROrchestrator/internal/config"
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
+	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/rules"
 	"github.com/RidTheWann/ROrchestrator/internal/ui"
 )
@@ -20,6 +21,7 @@ func (a *App) cmdCompete(ctx context.Context, args []string) error {
 	noVerify := fs.Bool("no-verify", false, "Skip project verification checks inside arena worktrees or sandboxes")
 	isolation := fs.String("isolation", "", "How each agent is isolated: auto (worktree in a git repository, otherwise a copy) | worktree | copy (default: arena.isolation)")
 	copyMode := fs.Bool("copy", false, "Run the arena on copies of the project folder instead of git worktrees (no git needed; same as --isolation copy)")
+	yes := fs.Bool("yes", false, "Confirm running both agents under a bypass permission policy (required for bypass/ultra in non-interactive use)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -47,12 +49,19 @@ func (a *App) cmdCompete(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	confirm := *yes
+	if perm := cfg.Permissions.Policy; provider.IsBypass(perm) && !confirm {
+		if confirmInteractive(a, a.out.Yellow(bypassWarning(perm))) {
+			confirm = true
+		}
+	}
 	eng := a.engine(ctx, root, cfg)
 	rep, err := eng.Compete(ctx, orchestrator.CompeteOptions{
-		Task:      task,
-		NoVerify:  *noVerify,
-		Apply:     *applyChoice,
-		Isolation: *isolation,
+		Task:        task,
+		NoVerify:    *noVerify,
+		Apply:       *applyChoice,
+		Isolation:   *isolation,
+		ConfirmFull: confirm,
 	})
 	if a.jsonOut {
 		_ = a.printJSON(rep)

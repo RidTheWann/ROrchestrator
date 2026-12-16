@@ -1,14 +1,17 @@
 package cache
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 	"github.com/RidTheWann/ROrchestrator/internal/store"
 )
 
@@ -30,6 +33,24 @@ type Cache struct {
 	// sweepChecked records that this instance has already decided whether
 	// the periodic sweep of expired and corrupt entries is due.
 	sweepChecked bool
+	// meta is the manifest of entry metadata (see manifest.go).
+	meta metaIndex
+}
+
+// ErrEntryTooLarge is returned by Put for an artifact larger than the
+// per-entry limit (a quarter of the cache's MaxBytes). Such an artifact is
+// not cached: storing it would evict most or all other entries.
+var ErrEntryTooLarge = errors.New("artifact too large to cache")
+
+// maxEntryBytes is the largest entry Put stores under policy p (0: no limit).
+func maxEntryBytes(p Policy) int64 {
+	if p.MaxBytes <= 0 {
+		return 0
+	}
+	if m := p.MaxBytes / 4; m > 0 {
+		return m
+	}
+	return 1
 }
 
 // sweepInterval is how often a full sweep of expired and corrupt entries runs
@@ -186,14 +207,12 @@ func (c *Cache) GetValidated(key string, artifactType ArtifactType, out any, val
 
 	c.mu.RLock()
 	now := c.nowFn()
-	entry, diskBytes, mtime, exists, err := c.store.read(key)
+	entry, st, exists, err := c.store.read(key)
 	c.mu.RUnlock()
 
 	if err != nil {
 		if errors.Is(err, ErrCorruptEntry) {
-			c.mu.Lock()
-			c.forgetLocked(c.store.removeQuiet(key))
-			c.mu.Unlock()
+			c.dropIfUnchanged(key, st)
 			c.stats.recordCorruption()
 			c.stats.recordMiss(artifactType, time.Since(start))
 			return false, Metadata{}, nil
@@ -210,27 +229,23 @@ func (c *Cache) GetValidated(key string, artifactType ArtifactType, out any, val
 		return false, Metadata{}, nil
 	}
 	if entry.Meta.IsExpired(now) {
-		c.mu.Lock()
-		c.forgetLocked(c.store.removeQuiet(key))
-		c.mu.Unlock()
-		c.stats.recordInvalidated(1)
+		if c.dropIfUnchanged(key, st) {
+			c.stats.recordInvalidated(1)
+		}
 		c.stats.recordMiss(entry.Meta.ArtifactType, time.Since(start))
 		return false, Metadata{}, nil
 	}
 	if validate != nil && !validate(entry.Meta) {
-		c.mu.Lock()
-		c.forgetLocked(c.store.removeQuiet(key))
-		c.mu.Unlock()
-		c.stats.recordInvalidated(1)
+		if c.dropIfUnchanged(key, st) {
+			c.stats.recordInvalidated(1)
+		}
 		c.stats.recordMiss(entry.Meta.ArtifactType, time.Since(start))
 		return false, Metadata{}, nil
 	}
 	if out != nil {
 		if err := json.Unmarshal(entry.Payload, out); err != nil {
 			// Payload failed to decode into the target type: treat as corrupt.
-			c.mu.Lock()
-			c.forgetLocked(c.store.removeQuiet(key))
-			c.mu.Unlock()
+			c.dropIfUnchanged(key, st)
 			c.stats.recordCorruption()
 			c.stats.recordMiss(entry.Meta.ArtifactType, time.Since(start))
 			return false, Metadata{}, nil
@@ -239,11 +254,32 @@ func (c *Cache) GetValidated(key string, artifactType ArtifactType, out any, val
 
 	// Update LRU recency lazily (at most once per second per entry to avoid
 	// unnecessary metadata syscalls during tight loops).
-	if now.Sub(mtime) > time.Second {
-		c.store.touch(key, now)
+	if now.Sub(st.mod) > time.Second {
+		c.mu.Lock()
+		if cur, ok := c.store.statKey(key); ok && cur.same(st) {
+			if nst, ok := c.store.touch(key, now); ok {
+				c.touchMetaLocked(key, nst)
+			}
+		}
+		c.mu.Unlock()
 	}
-	c.stats.recordHit(entry.Meta.ArtifactType, diskBytes, entry.Meta.PayloadBytes, time.Since(start))
+	c.stats.recordHit(entry.Meta.ArtifactType, st.size, entry.Meta.PayloadBytes, time.Since(start))
 	return true, entry.Meta, nil
+}
+
+// dropIfUnchanged removes the entry for key if it is still the version that
+// was read (st). The read happens without the write lock, so another
+// goroutine or process may have replaced the entry with a fresh one in the
+// meantime; that entry must not be deleted.
+func (c *Cache) dropIfUnchanged(key string, st fileStat) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	removed, size := c.store.removeIfUnchanged(key, st)
+	c.forgetLocked(removed, size)
+	if removed {
+		c.forgetMetaLocked(key)
+	}
+	return removed
 }
 
 // Put computes the deterministic cache key from spec, verifies that payload
@@ -277,6 +313,11 @@ func (c *Cache) Put(spec KeySpec, payload any, opts PutOptions) (string, error) 
 	}
 
 	c.mu.Lock()
+	limit := maxEntryBytes(c.policy)
+	if limit > 0 && int64(len(raw)) > limit {
+		c.mu.Unlock()
+		return "", fmt.Errorf("%w: %d bytes > %d", ErrEntryTooLarge, len(raw), limit)
+	}
 	now := c.nowFn()
 	ttl := c.policy.TTL
 	if opts.TTL > 0 {
@@ -310,6 +351,18 @@ func (c *Cache) Put(spec KeySpec, payload any, opts PutOptions) (string, error) 
 		c.mu.Unlock()
 		return "", err
 	}
+	if limit > 0 && diskBytes > limit {
+		// The on-disk form (envelope, indentation) pushed it over the limit.
+		if removed, _, _ := c.store.remove(key); removed && existed {
+			c.forgetLocked(true, prevSize) // the previous version was counted
+		}
+		c.forgetMetaLocked(key)
+		c.mu.Unlock()
+		return "", fmt.Errorf("%w: %d bytes on disk > %d", ErrEntryTooLarge, diskBytes, limit)
+	}
+	if st, ok := c.store.statKey(key); ok {
+		c.recordMetaLocked(key, st, entry.Meta)
+	}
 	c.stats.recordPut(spec.ArtifactType, diskBytes, time.Since(start))
 
 	// Enforce the policy bounds without reading every entry on every write:
@@ -327,7 +380,7 @@ func (c *Cache) Put(spec KeySpec, payload any, opts PutOptions) (string, error) 
 		c.usage.entries++
 		c.usage.bytes += diskBytes
 	}
-	over := (c.policy.MaxBytes > 0 && (c.usage.bytes > c.policy.MaxBytes || diskBytes > c.policy.MaxBytes/4)) ||
+	over := (c.policy.MaxBytes > 0 && c.usage.bytes > c.policy.MaxBytes) ||
 		(c.policy.MaxEntries > 0 && c.usage.entries > c.policy.MaxEntries)
 	sweep := false
 	if !c.sweepChecked {
@@ -377,7 +430,7 @@ func (c *Cache) Prune(opts PruneOptions) (PruneResult, error) {
 }
 
 func (c *Cache) pruneLocked(opts PruneOptions) PruneResult {
-	entries, err := c.store.scan()
+	entries, err := c.scanLocked()
 	if err != nil {
 		return PruneResult{}
 	}
@@ -396,27 +449,32 @@ func (c *Cache) pruneLocked(opts PruneOptions) PruneResult {
 	for _, e := range entries {
 		totalBefore += e.sizeBytes
 	}
+	// Entries are removed only if unchanged since they were listed, so an
+	// entry rewritten meanwhile (e.g. by another process) is kept.
 	for _, e := range expired {
-		if ok, sz, _ := c.store.removePath(e.path); ok {
+		if ok, sz := c.store.removePathIfUnchanged(e.path, e.stat); ok {
+			c.forgetMetaLocked(e.key)
 			res.ExpiredRemoved++
 			res.BytesFreed += sz
 			c.stats.recordInvalidated(1)
 		}
 	}
 	for _, e := range corrupt {
-		if ok, sz, _ := c.store.removePath(e.path); ok {
+		if ok, sz := c.store.removePathIfUnchanged(e.path, e.stat); ok {
 			res.CorruptRemoved++
 			res.BytesFreed += sz
 			c.stats.recordCorruption()
 		}
 	}
 	for _, e := range evicted {
-		if ok, sz, _ := c.store.removePath(e.path); ok {
+		if ok, sz := c.store.removePathIfUnchanged(e.path, e.stat); ok {
+			c.forgetMetaLocked(e.key)
 			res.EvictedRemoved++
 			res.BytesFreed += sz
 			c.stats.recordEvicted(1)
 		}
 	}
+	c.saveMetaLocked()
 	removed := res.ExpiredRemoved + res.CorruptRemoved + res.EvictedRemoved
 	res.RemainingCount = len(entries) - removed
 	if res.RemainingCount < 0 {
@@ -439,7 +497,8 @@ func (c *Cache) Clear(opts ClearOptions) (ClearResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.usage = usage{}
-	entries, err := c.store.scan()
+	// Clearing needs no metadata: list the entry files and delete them.
+	entries, err := c.store.list()
 	if err != nil {
 		return ClearResult{}, err
 	}
@@ -450,9 +509,16 @@ func (c *Cache) Clear(opts ClearOptions) (ClearResult, error) {
 			res.BytesFreed += sz
 		}
 	}
+	c.meta = metaIndex{loaded: true, records: map[string]metaRecord{}, dirty: true}
+	c.saveMetaLocked()
 	if opts.ResetStats {
 		c.stats.resetSession()
-		_ = removePersistedStats(c.dir)
+		if unlock, err := c.lockStats(); err == nil {
+			_ = removePersistedStats(c.dir)
+			unlock()
+		} else {
+			_ = removePersistedStats(c.dir)
+		}
 	} else if res.EntriesRemoved > 0 {
 		c.stats.recordInvalidated(int64(res.EntriesRemoved))
 	}
@@ -465,10 +531,10 @@ func (c *Cache) Inspect(opts InspectOptions) ([]InspectItem, error) {
 	if c == nil {
 		return nil, nil
 	}
-	c.mu.RLock()
-	entries, err := c.store.scan()
+	c.mu.Lock()
+	entries, err := c.scanLocked()
 	now := c.nowFn()
-	c.mu.RUnlock()
+	c.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -518,52 +584,127 @@ func (c *Cache) SessionStats() Snapshot {
 }
 
 // Stats returns the cumulative cache statistics (persisted + unflushed
-// in-process activity) plus live on-disk entry count and storage size.
+// in-process activity) plus the live on-disk entry count and storage size.
+// The live figures come from directory metadata only: no entry is read.
 func (c *Cache) Stats() Snapshot {
 	if c == nil {
 		return Snapshot{}
 	}
-	c.mu.RLock()
 	persisted := loadPersistedStats(c.dir)
-	entries, _ := c.store.scan()
-	c.mu.RUnlock()
+	live := c.store.usage()
 
 	c.stats.mu.Lock()
 	unflushed := cloneSnapshot(c.stats.unflush)
 	c.stats.mu.Unlock()
 
 	persisted.Add(unflushed)
-	var liveCount int
-	var liveBytes int64
-	for _, de := range entries {
-		if de.corrupt {
-			continue
-		}
-		liveCount++
-		liveBytes += de.sizeBytes
-	}
-	persisted.CurrentEntries = liveCount
-	persisted.CurrentSizeBytes = liveBytes
+	persisted.CurrentEntries = live.entries
+	persisted.CurrentSizeBytes = live.bytes
 	persisted.computeAverages()
 	return persisted
 }
 
-// FlushStats persists any accumulated in-process statistics to disk atomically.
+// Stats file locking: FlushStats read-modify-writes stats.json, so
+// concurrent ROrchestrator processes serialize on an advisory lock file.
+const (
+	statsLockWait  = 2 * time.Second
+	statsLockStale = 30 * time.Second
+)
+
+func (c *Cache) lockStats() (func(), error) {
+	if err := os.MkdirAll(c.dir, 0o700); err != nil {
+		return nil, err
+	}
+	return fsutil.Lock(context.Background(), statsFilePath(c.dir)+".lock", statsLockWait, statsLockStale)
+}
+
+// FlushStats persists any accumulated in-process statistics to disk
+// atomically, under a cross-process lock. If persisting fails, the counters
+// are kept in memory and retried on the next flush. It also saves the entry
+// metadata manifest when it changed.
 func (c *Cache) FlushStats() error {
 	if c == nil {
 		return nil
 	}
+	c.mu.Lock()
+	c.saveMetaLocked()
+	c.mu.Unlock()
+
 	delta := c.stats.takeUnflushed()
 	if delta.Hits == 0 && delta.Misses == 0 && delta.EntriesCreated == 0 &&
 		delta.EntriesInvalidated == 0 && delta.EntriesEvicted == 0 &&
 		delta.CorruptionRecoveries == 0 && delta.BytesRecomputed == 0 {
 		return nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	unlock, err := c.lockStats()
+	if err != nil {
+		c.stats.restoreUnflushed(delta)
+		return err
+	}
+	defer unlock()
 	persisted := loadPersistedStats(c.dir)
 	persisted.Add(delta)
-	return savePersistedStats(c.dir, persisted)
+	if err := savePersistedStats(c.dir, persisted); err != nil {
+		c.stats.restoreUnflushed(delta)
+		return err
+	}
+	return nil
+}
+
+// VerifyResult summarizes a Verify run.
+type VerifyResult struct {
+	Checked        int   `json:"checked"`
+	CorruptRemoved int   `json:"corrupt_removed"`
+	BytesFreed     int64 `json:"bytes_freed"`
+}
+
+// Verify reads every entry in full, checks its structure and payload
+// SHA-256, and removes entries that fail. Normal operation verifies an entry
+// only when Get reads it; Verify is the explicit, whole-cache check (for a
+// command such as `RO cache verify`).
+func (c *Cache) Verify() (VerifyResult, error) {
+	var res VerifyResult
+	if c == nil {
+		return res, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	files, err := c.store.list()
+	if err != nil {
+		return res, err
+	}
+	c.loadMetaLocked()
+	for _, de := range files {
+		res.Checked++
+		st := de.stat
+		bad := de.corrupt
+		if !bad {
+			entry, rst, exists, err := c.store.read(de.key)
+			switch {
+			case err == nil && exists:
+				c.recordMetaLocked(de.key, rst, entry.Meta)
+				continue
+			case err == nil && !exists:
+				c.forgetMetaLocked(de.key)
+				continue
+			case errors.Is(err, ErrCorruptEntry):
+				bad, st = true, rst
+			default:
+				continue
+			}
+		}
+		if bad {
+			if ok, sz := c.store.removePathIfUnchanged(de.path, st); ok {
+				res.CorruptRemoved++
+				res.BytesFreed += sz
+				c.forgetLocked(true, sz)
+				c.forgetMetaLocked(de.key)
+				c.stats.recordCorruption()
+			}
+		}
+	}
+	c.saveMetaLocked()
+	return res, nil
 }
 
 // lowWaterPercent is how full the cache is left, relative to each limit,

@@ -34,7 +34,7 @@ func luauChecks(root string, changed []string) []Check {
 			whole = true
 		case strings.HasSuffix(base, ".lua") || strings.HasSuffix(base, ".luau"):
 			if _, err := os.Stat(filepath.Join(root, c)); err == nil { // deleted files cannot be linted
-				files = append(files, c)
+				files = append(files, fileArg(c))
 			}
 		}
 	}

@@ -9,7 +9,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"text/tabwriter"
 
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 )
@@ -170,11 +169,11 @@ func (p *Printer) Rows(rows [][]string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.endLine()
-	tw := tabwriter.NewWriter(p.w, 0, 2, 2, ' ', 0)
-	for _, r := range rows {
-		fmt.Fprintln(tw, "  "+strings.Join(r, "\t"))
+	// Columns are padded by visible width: text/tabwriter counts the bytes
+	// of color codes as columns and misaligns colored tables.
+	for _, l := range AlignRows(rows, "  ", 2) {
+		fmt.Fprintln(p.w, l)
 	}
-	tw.Flush()
 }
 
 // Stage implements orchestrator.Reporter.

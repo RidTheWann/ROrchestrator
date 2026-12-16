@@ -36,10 +36,13 @@ func TestBuildStructureAndDedup(t *testing.T) {
 			t.Errorf("prompt missing %q\n%s", want, p)
 		}
 	}
-	if strings.Count(p, "Do not add dependencies") != 1 || strings.Count(strings.ToLower(p), "keep the public api stable") != 1 {
+	// Repeated constraints are deduplicated among themselves; a constraint
+	// that the task repeats stays in the stable prefix, which must not depend
+	// on the task.
+	if strings.Count(p, "Do not add dependencies") != 1 || strings.Count(strings.ToLower(p), "keep the public api stable") != 2 {
 		t.Errorf("instructions not deduplicated\n%s", p)
 	}
-	if out.Metrics.InstructionsDeduped != 2 || out.Metrics.ChunksDeduped != 1 || out.Metrics.ChunksIncluded != 1 || out.Metrics.FilesReferenced != 1 {
+	if out.Metrics.InstructionsDeduped != 1 || out.Metrics.ChunksDeduped != 1 || out.Metrics.ChunksIncluded != 1 || out.Metrics.FilesReferenced != 1 {
 		t.Errorf("metrics %+v", out.Metrics)
 	}
 	if out.Metrics.DedupRemovedTokens <= 0 || out.Metrics.CompressionSavedTokens < 0 || out.Metrics.PromptTokens <= 0 {

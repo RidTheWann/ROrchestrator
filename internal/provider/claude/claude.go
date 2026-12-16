@@ -71,10 +71,11 @@ func (a *Adapter) Detect(ctx context.Context) (provider.Installation, error) {
 		if verr == nil && v.ExitCode == 0 {
 			inst.Version = provider.ParseVersion(string(v.Stdout))
 		}
+		help, err := provider.HelpOutput("claude", r, err)
 		if err != nil {
-			return inst, fmt.Errorf("claude --help: %w", err)
+			return inst, err
 		}
-		inst.Capabilities = ParseCapabilities(string(r.Stdout) + "\n" + string(r.Stderr))
+		inst.Capabilities = ParseCapabilities(help)
 		return inst, nil
 	})
 }
@@ -188,8 +189,13 @@ func (a *Adapter) AuthStatus(ctx context.Context) (provider.AuthStatus, error) {
 	return ParseAuthStatus(r.Stdout, r.ExitCode), nil
 }
 
-// ParseAuthStatus interprets `claude auth status --json` output.
+// ParseAuthStatus interprets `claude auth status --json` output. A login
+// whose reported end date has passed is not a valid sign-in.
 func ParseAuthStatus(stdout []byte, exitCode int) provider.AuthStatus {
+	return parseAuthStatusAt(stdout, exitCode, time.Now())
+}
+
+func parseAuthStatusAt(stdout []byte, exitCode int, now time.Time) provider.AuthStatus {
 	var aj authJSON
 	if err := json.Unmarshal(stdout, &aj); err != nil || aj.LoggedIn == nil {
 		if exitCode != 0 {
@@ -201,13 +207,27 @@ func ParseAuthStatus(stdout []byte, exitCode int) provider.AuthStatus {
 	if aj.APIProvider != "" && aj.APIProvider != "firstParty" {
 		st.Detail = "provider: " + aj.APIProvider
 	}
-	if *aj.LoggedIn {
-		st.State = provider.AuthOK
-	} else {
+	switch {
+	case !*aj.LoggedIn:
 		st.State = provider.AuthMissing
 		st.Detail = "run `claude` and sign in, or `claude auth login`"
+	case loginExpired(aj.LoginExpiresAt, now):
+		st.State = provider.AuthExpired
+		st.Detail = "the stored sign-in has passed its expected end date: run `claude` and sign in again, or `claude auth login`"
+	default:
+		st.State = provider.AuthOK
 	}
 	return st
+}
+
+// loginExpired reports whether a reported loginExpiresAt lies before now.
+// A missing or unparseable value is not treated as expired.
+func loginExpired(expiresAt *string, now time.Time) bool {
+	if expiresAt == nil || *expiresAt == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, *expiresAt)
+	return err == nil && t.Before(now)
 }
 
 // ProfileAuth is the verified state of one CLAUDE_CONFIG_DIR profile.
@@ -235,7 +255,7 @@ const ProfileAuthMethod = "claude.ai"
 func ParseProfileAuth(stdout []byte, exitCode int, expectDir string, now time.Time) ProfileAuth {
 	var aj authJSON
 	if err := json.Unmarshal(stdout, &aj); err != nil || aj.LoggedIn == nil {
-		st := ParseAuthStatus(stdout, exitCode)
+		st := parseAuthStatusAt(stdout, exitCode, now)
 		return ProfileAuth{AuthStatus: st}
 	}
 	out := ProfileAuth{ConfigDirectory: aj.ConfigDirectory}
@@ -253,12 +273,10 @@ func ParseProfileAuth(stdout []byte, exitCode int, expectDir string, now time.Ti
 		out.Detail = "not signed in: run `RO accounts login <id>`"
 		return out
 	}
-	if aj.LoginExpiresAt != nil && *aj.LoginExpiresAt != "" {
-		if t, err := time.Parse(time.RFC3339, *aj.LoginExpiresAt); err == nil && t.Before(now) {
-			out.State = provider.AuthExpired
-			out.Detail = "the stored sign-in has passed its expected end date: run `RO accounts login <id>`"
-			return out
-		}
+	if loginExpired(aj.LoginExpiresAt, now) {
+		out.State = provider.AuthExpired
+		out.Detail = "the stored sign-in has passed its expected end date: run `RO accounts login <id>`"
+		return out
 	}
 	if expectDir != "" && aj.AuthMethod != "" && aj.AuthMethod != ProfileAuthMethod {
 		out.State = provider.AuthNotIsolated
@@ -438,8 +456,40 @@ type Parser struct {
 	sessionID string
 	result    *provider.Result
 	text      strings.Builder
-	usage     provider.Usage
+	usage     msgUsage
 	badLines  int
+}
+
+// msgUsage totals the usage of a run's assistant messages. Claude Code
+// emits one stream-json line per content block of a message, each carrying
+// the usage of the whole message, so usage is kept per message ID (the
+// latest report wins) instead of being added up line by line.
+type msgUsage struct {
+	byID  map[string]provider.Usage
+	order []string
+	anon  provider.Usage // messages without an ID
+}
+
+func (m *msgUsage) record(id string, u provider.Usage) {
+	if id == "" {
+		m.anon.Add(u)
+		return
+	}
+	if m.byID == nil {
+		m.byID = map[string]provider.Usage{}
+	}
+	if _, ok := m.byID[id]; !ok {
+		m.order = append(m.order, id)
+	}
+	m.byID[id] = u
+}
+
+func (m *msgUsage) total() provider.Usage {
+	t := m.anon
+	for _, id := range m.order {
+		t.Add(m.byID[id])
+	}
+	return t
 }
 
 type streamLine struct {
@@ -488,6 +538,7 @@ func (r *rateLimitJSON) toInfo() *provider.RateLimitInfo {
 }
 
 type message struct {
+	ID      string          `json:"id"`
 	Content json.RawMessage `json:"content"`
 	Usage   *usageJSON      `json:"usage"`
 }
@@ -573,7 +624,7 @@ func (p *Parser) Line(line []byte, truncated bool) []provider.Event {
 		if sl.Usage != nil {
 			res.Usage = sl.Usage.toUsage()
 		} else {
-			res.Usage = p.usage
+			res.Usage = p.usage.total()
 		}
 		if sl.TotalCostUSD != nil {
 			res.Usage.CostUSD, res.Usage.CostReported = *sl.TotalCostUSD, true
@@ -589,7 +640,7 @@ func (p *Parser) assistant(sl streamLine) []provider.Event {
 		return nil
 	}
 	if sl.Message.Usage != nil {
-		p.usage.Add(sl.Message.Usage.toUsage())
+		p.usage.record(sl.Message.ID, sl.Message.Usage.toUsage())
 	}
 	var blocks []contentBlock
 	if err := json.Unmarshal(sl.Message.Content, &blocks); err != nil {
@@ -648,7 +699,7 @@ func (p *Parser) Finish(res procexec.Result, runErr error) provider.Event {
 	}
 	partial := &provider.Result{
 		Text: p.text.String(), IsError: true, SessionID: firstNonEmpty(p.sessionID, p.resumeID),
-		Usage: p.usage, Duration: res.Duration, ExitCode: res.ExitCode, StderrTail: tail(stderr, 2000),
+		Usage: p.usage.total(), Duration: res.Duration, ExitCode: res.ExitCode, StderrTail: tail(stderr, 2000),
 	}
 	var err error
 	switch {

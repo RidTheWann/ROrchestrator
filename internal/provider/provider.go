@@ -114,6 +114,9 @@ type Capabilities struct {
 	// ModelsCommand is true when the CLI lists a command that prints the
 	// models available to the signed-in account (`agy models`).
 	ModelsCommand bool `json:"models_command,omitempty"`
+	// UsageCommand is true when the CLI lists a command that reports quota
+	// usage (`agy usage`).
+	UsageCommand bool `json:"usage_command,omitempty"`
 	// DocumentedModels are model values the help text of --model names as
 	// accepted (examples such as aliases). They are not verified against
 	// the signed-in account.

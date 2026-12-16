@@ -380,13 +380,25 @@ func (r *REPL) providerOfModel(id string) string {
 	return found
 }
 
+// pinnedProvider returns the provider the session is pinned to ("claude"
+// or "antigravity"), or "" when routing picks it (auto, manual).
+func (r *REPL) pinnedProvider() string {
+	switch r.providerMode {
+	case account.ProviderClaude, account.ProviderAntigravity:
+		return r.providerMode
+	}
+	return ""
+}
+
 // statusLine is the status bar shown above the composer: provider, account,
 // model, effort, routing, quota and branch. Unknown quota is "Quota: N/A".
 func (r *REPL) statusLine() string {
-	prov := r.providerMode
-	parts := []string{strings.ToUpper(prov)}
+	// prov is the pinned provider; "" in auto and manual mode, which show
+	// both providers (manual is a routing mode, not a provider name).
+	prov := r.pinnedProvider()
+	parts := []string{strings.ToUpper(r.providerMode)}
 	shown := []string{account.ProviderClaude, account.ProviderAntigravity}
-	if prov != "auto" {
+	if prov != "" {
 		shown = []string{prov}
 	}
 	for _, p := range shown {
@@ -400,7 +412,7 @@ func (r *REPL) statusLine() string {
 		parts = append(parts, seg)
 	}
 	model := "auto"
-	if prov != "auto" && r.modelOverrides[prov] != "" {
+	if prov != "" && r.modelOverrides[prov] != "" {
 		model = r.modelOverrides[prov]
 	} else if !r.cfg.Router.ModelAuto(r.routingMode()) {
 		model = "manual"
@@ -420,7 +432,7 @@ func (r *REPL) statusLine() string {
 		q := "Quota: N/A"
 		if r.engine.Quota != nil {
 			qp := prov
-			if qp == "auto" {
+			if qp == "" {
 				qp = account.ProviderClaude
 			}
 			q = quota.StatusSegment(r.engine.Quota.Cached(quota.Target{Provider: qp, Account: r.selectedAccount(qp)}))

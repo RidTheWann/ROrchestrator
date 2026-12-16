@@ -136,10 +136,17 @@ func TestDetectRubyRSpecTargeted(t *testing.T) {
 	write(t, root, "Gemfile", "gem 'rspec'\ngem 'rubocop'\n")
 	write(t, root, "spec/a_spec.rb", "")
 	write(t, root, "lib/a.rb", "")
-	checks := detect(root, []string{"spec/a_spec.rb", "lib/a.rb", "spec/gone_spec.rb"})
-	rs := find(t, checks, "rspec")
+	// Only spec files changed: run just those (not the deleted one).
+	rs := find(t, detect(root, []string{"spec/a_spec.rb", "spec/gone_spec.rb"}), "rspec")
 	if got := strings.Join(rs.Argv, " "); got != "bundle exec rspec spec/a_spec.rb" || !rs.Targeted {
 		t.Errorf("%q targeted=%v", got, rs.Targeted)
+	}
+	// An implementation file changed too: its specs are unknown, so the
+	// whole suite runs (running only spec/a_spec.rb would be a false pass).
+	checks := detect(root, []string{"spec/a_spec.rb", "lib/a.rb", "spec/gone_spec.rb"})
+	rs = find(t, checks, "rspec")
+	if got := strings.Join(rs.Argv, " "); got != "bundle exec rspec" || rs.Targeted {
+		t.Errorf("impl change: %q targeted=%v", got, rs.Targeted)
 	}
 	rc := find(t, checks, "rubocop")
 	if got := strings.Join(rc.Argv, " "); got != "bundle exec rubocop spec/a_spec.rb lib/a.rb" || rc.Kind != KindLint {

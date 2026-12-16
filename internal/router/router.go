@@ -90,6 +90,10 @@ type ProviderHistory struct {
 	AvgDurationMS       int64  `json:"avg_duration_ms,omitempty"`
 	RecentFailureStreak int    `json:"recent_failure_streak,omitempty"`
 	LastErrorCategory   string `json:"last_error_category,omitempty"`
+	// TaskObservations / TaskSuccesses count the runs of the task type
+	// being routed; with enough of them they replace the overall rate.
+	TaskObservations int `json:"task_observations,omitempty"`
+	TaskSuccesses    int `json:"task_successes,omitempty"`
 }
 
 // Availability describes the detected, verified state of one provider at
@@ -169,6 +173,17 @@ type Decision struct {
 	ProviderReport *ProviderDecisionReport `json:"provider_report,omitempty"`
 }
 
+// actionVerbs are the change verbs of English and Indonesian requests, as
+// a regular-expression alternation.
+const actionVerbs = `add|implement|create|build|write|fix|change|modify|update|remove|delete|rename|refactor|migrate|replace|introduce|support|convert|upgrade|optimi[sz]e|edit|` +
+	`tambah(kan|in)?|buat(kan|in|lah)?|bikin(kan|in)?|perbaiki|benerin|betulkan|ubah(lah)?|ganti(kan|in)?|hapus(kan|in)?|implementasi(kan)?|tulis(kan|lah)?|` +
+	`pasang(kan)?|perbarui|rapikan|rapihin|modifikasi(kan)?|refaktor(kan|lah)?|sunting`
+
+// hasAction reports whether task asks for a change.
+func hasAction(task string) bool {
+	return actionWords.MatchString(notActionRe.ReplaceAllString(task, " "))
+}
+
 // The classifier understands English and Indonesian.
 var (
 	questionStart = regexp.MustCompile(`(?i)^\s*(what|why|how|where|which|who|when|does|do|is|are|can|could|should|explain|describe|summari[sz]e|tell me|show me|list|` +
@@ -176,9 +191,17 @@ var (
 	// strongQuestion starts are questions even when they mention identifiers
 	// that look like verbs ("Where is Add implemented?").
 	strongQuestion = regexp.MustCompile(`(?i)^\s*(what|why|where|which|who|when|explain|describe|summari[sz]e|how (does|do|is|are|can|did|would)|is there|are there|does|do|` +
+		`(can|could|would) you (please )?(explain|describe|summari[sz]e|tell me|show me)|` +
 		`apa itu|apa maksud|apakah|kenapa|mengapa|dimana|di mana|jelaskan|jelasin|terangkan)\b`)
-	actionWords = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|fix|change|modify|update|remove|delete|rename|refactor|migrate|replace|introduce|support|convert|upgrade|optimi[sz]e|` +
-		`tambah(kan|in)?|buatkan|buatin|bikin(kan|in)?|perbaiki|benerin|betulkan|ubah(lah)?|ganti(kan|in)?|hapus(kan|in)?|implementasi(kan)?|tuliskan|pasang(kan)?|perbarui|rapikan|rapihin)\b`)
+	actionWords = regexp.MustCompile(`(?i)\b(` + actionVerbs + `)\b`)
+	// actionRequest is a question that asks for an action ("Can you fix
+	// this bug?", "Apakah bisa perbaiki bug ini?"): an edit request, not a
+	// read-only question.
+	actionRequest = regexp.MustCompile(`(?i)^\s*(?:(?:can|could|would|will) you(?:\s+please)?|please|pls|kindly|` +
+		`(?:apakah|bisakah|bisa|boleh|bolehkah|mohon|tolong)(?:\s+(?:kamu|anda|kau|lo|lu|bisa|tolong|minta|bantu|dibantu|saya))*)\s+(?:` + actionVerbs + `)\b`)
+	// notActionRe removes phrases in which an action word means something
+	// else ("buat apa" = "what for").
+	notActionRe = regexp.MustCompile(`(?i)\bbuat (apa|apaan|siapa)\b`)
 	// smallTalkRe is a greeting or thanks with nothing to do: it is answered
 	// as a simple question (cheapest model, read-only).
 	smallTalkRe = regexp.MustCompile(`(?i)^\s*(hi|hello|hey|hai|halo|hallo|helo|yo|good (morning|afternoon|evening)|selamat (pagi|siang|sore|malam)|pagi|siang|sore|malam|` +
@@ -195,20 +218,23 @@ var typeKeywords = []struct {
 }{
 	{TypeReview, []string{"review", "audit", "inspect the changes", "code review",
 		"tinjau", "periksa perubahan", "periksa kode", "cek perubahan", "cek kode"}},
-	{TypeArchitecture, []string{"architecture", "architect", "design a", "design the", "system design", "trade-off", "tradeoff", "propose", "evaluate options", "high-level plan", "roadmap",
+	{TypeArchitecture, []string{"architecture", "architect", "design a", "design an", "design the", "system design", "trade-off", "tradeoff", "propose", "evaluate options", "high-level plan", "roadmap",
 		"arsitektur", "rancang", "desain sistem", "rencana tingkat tinggi", "peta jalan", "usulkan", "evaluasi opsi", "bandingkan opsi", "bandingkan pendekatan"}},
-	{TypeBugfix, []string{"fix", "bug", "crash", "error", "exception", "fails", "failing", "broken", "regression", "incorrect", "wrong", "panic", "doesn't work", "does not work", "issue",
+	{TypeBugfix, []string{"fix", "bug", "crash", "error", "exception", "fails", "failing", "broken", "regression", "incorrect", "wrong", "panic*", "doesn't work", "does not work", "issue",
 		"perbaiki", "benerin", "betulkan", "gagal", "rusak", "tidak jalan", "gak jalan", "ga jalan", "nggak jalan", "tidak berfungsi"}},
-	{TypeRefactor, []string{"refactor", "restructure", "rename", "extract", "clean up", "cleanup", "simplify", "deduplicate", "reorganize", "split", "migrate",
+	{TypeRefactor, []string{"refactor", "restructure", "rename", "extract", "clean up", "cleanup", "simplif*", "deduplicate", "reorganize", "split", "migrate",
 		"rapikan", "rapihin", "sederhanakan"}},
 	{TypeTest, []string{"add tests", "write tests", "unit test", "test coverage", "coverage", "integration test", "e2e", "tambahkan tes", "tambahkan test", "buatkan tes", "buatkan test"}},
 	{TypeDocs, []string{"readme", "documentation", "document ", "docstring", "comments", "changelog", "docs", "dokumentasi"}},
-	{TypeFeature, []string{"add", "implement", "create", "build", "support", "introduce", "new feature", "endpoint", "command",
+	{TypeFeature, []string{"add", "implement*", "create", "build", "support", "introduce", "new feature", "endpoint", "command",
 		"tambah", "buatkan", "buatin", "bikin", "implementasi", "fitur baru"}},
 }
 
-var securityWords = []string{"security", "vulnerab", "auth", "login", "password", "credential", "secret", "token", "crypto",
-	"encrypt", "decrypt", "sanitiz", "injection", "xss", "csrf", "permission", "privilege", "access control", "oauth", "jwt",
+// Keyword lists match whole words with common inflections (see
+// containsWord); an entry ending in "*" is a stem that matches any
+// continuation ("vulnerab*" matches "vulnerability").
+var securityWords = []string{"security", "vulnerab*", "auth", "authn", "authz", "authenticat*", "authoriz*", "authoris*", "login", "password", "credential", "secret", "token", "crypto*",
+	"encrypt*", "decrypt*", "sanitiz*", "sanitis*", "injection", "xss", "csrf", "permission", "privilege", "access control", "oauth*", "jwt",
 	"session cookie", "payment", "billing", "migration", "delete data", "drop table",
 	"keamanan", "kerentanan", "autentikasi", "otentikasi", "otorisasi", "kata sandi", "sandi", "kredensial", "rahasia",
 	"enkripsi", "dekripsi", "sanitasi", "injeksi", "hak akses", "izin akses", "pembayaran", "tagihan", "migrasi", "hapus data"}
@@ -220,9 +246,11 @@ var bigWords = []string{"entire", "whole codebase", "all files", "across the", "
 func Classify(task string, candidateFiles int) Classification {
 	l := strings.ToLower(task)
 	c := Classification{Type: TypeFeature}
-	isQuestion := strongQuestion.MatchString(task) ||
-		(questionStart.MatchString(task) || strings.HasSuffix(strings.TrimSpace(task), "?")) && !actionWords.MatchString(task)
-	if smallTalkRe.MatchString(task) {
+	action := hasAction(task)
+	isQuestion := !actionRequest.MatchString(task) && (strongQuestion.MatchString(task) ||
+		(questionStart.MatchString(task) || strings.HasSuffix(strings.TrimSpace(task), "?")) && !action)
+	// A greeting followed by a request ("hi fix login bug") is the request.
+	if smallTalkRe.MatchString(task) && !action {
 		c.Type = TypeQuestion
 		c.Signals = append(c.Signals, "small talk: a greeting or thanks")
 	} else if isQuestion {
@@ -321,14 +349,27 @@ func deriveProfile(task string, c Classification) string {
 func firstContained(s string, words []string) string {
 	for _, w := range words {
 		if containsWord(s, w) {
-			return w
+			return strings.TrimSuffix(w, "*")
 		}
 	}
 	return ""
 }
 
-// containsWord matches w at a word start (so "add" does not match "address").
+// inflections are the word endings a keyword may carry and still match
+// ("fix" matches "fixes" and "fixed", "tambah" matches "tambahkan"), so
+// "auth" does not match "author" nor "add" match "address".
+var inflections = map[string]bool{"s": true, "es": true, "d": true, "ed": true, "ing": true, "ly": true,
+	"kan": true, "an": true, "in": true, "lah": true, "nya": true}
+
+// containsWord matches w as a whole word of s, optionally followed by an
+// inflection. A w ending in "*" is a stem: it matches at a word start with
+// any continuation.
 func containsWord(s, w string) bool {
+	stem := strings.HasSuffix(w, "*")
+	w = strings.TrimSuffix(w, "*")
+	if w == "" {
+		return false
+	}
 	idx := 0
 	for {
 		i := strings.Index(s[idx:], w)
@@ -336,10 +377,21 @@ func containsWord(s, w string) bool {
 			return false
 		}
 		pos := idx + i
-		if pos == 0 || !isWordChar(s[pos-1]) {
+		idx = pos + 1
+		if pos > 0 && isWordChar(s[pos-1]) {
+			continue
+		}
+		end := pos + len(w)
+		if stem || end == len(s) || !isWordChar(s[end-1]) || !isWordChar(s[end]) {
 			return true
 		}
-		idx = pos + 1
+		rest := end
+		for rest < len(s) && isWordChar(s[rest]) {
+			rest++
+		}
+		if inflections[s[end:rest]] {
+			return true
+		}
 	}
 }
 

@@ -149,10 +149,11 @@ func detectEcosystems(root string, changed []string) []Check {
 	if exists(root, "go.mod") {
 		out = append(out, goChecks(root, changed)...)
 	}
-	if exists(root, "package.json") {
+	if exists(root, "package.json") && touches(changed, nodeExts, nodeFiles) {
 		out = append(out, nodeChecks(root)...)
 	}
-	if exists(root, "Cargo.toml") {
+	if exists(root, "Cargo.toml") && touches(changed, []string{".rs"},
+		[]string{"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}) {
 		skip := ""
 		if !onPath("cargo") {
 			skip = "cargo not found on PATH"
@@ -178,6 +179,26 @@ func detectEcosystems(root string, changed []string) []Check {
 	return out
 }
 
+// nodeExts and nodeFiles are the changes that can affect a Node.js project's
+// build, lint or tests (sources, styles and templates a bundler processes,
+// JSON configs, package manager files).
+var (
+	nodeExts = []string{".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".astro",
+		".css", ".scss", ".sass", ".less", ".html", ".json", ".graphql", ".gql"}
+	nodeFiles = []string{"package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+		"yarn.lock", ".yarnrc.yml", "bun.lock", "bun.lockb", ".npmrc", ".nvmrc", ".node-version", ".babelrc",
+		".eslintrc", ".eslintrc.yml", ".eslintrc.yaml", ".prettierrc", ".prettierrc.yml", ".prettierrc.yaml", ".browserslistrc"}
+)
+
+// fileArg makes a project-relative file name safe to pass as a command
+// argument: a name that starts with "-" would be parsed as an option.
+func fileArg(p string) string {
+	if strings.HasPrefix(p, "-") {
+		return "./" + p
+	}
+	return p
+}
+
 func goChecks(root string, changed []string) []Check {
 	skip := ""
 	if !onPath("go") {
@@ -192,11 +213,16 @@ func goChecks(root string, changed []string) []Check {
 			whole = true
 		case strings.HasSuffix(c, ".go"):
 			if _, err := os.Stat(filepath.Join(root, c)); err == nil {
-				goFiles = append(goFiles, c)
+				goFiles = append(goFiles, fileArg(c))
 				pkgs["./"+path.Dir(c)] = true
-			} else {
+			} else if fi, err := os.Stat(filepath.Join(root, path.Dir(c))); err == nil && fi.IsDir() {
 				// Deleted file: its package must still compile.
 				pkgs["./"+path.Dir(c)] = true
+			} else {
+				// The whole package directory is gone: `go vet ./dir`
+				// would fail on the missing directory, and the packages
+				// that imported it may now be broken, so check everything.
+				whole = true
 			}
 		}
 	}
@@ -240,7 +266,7 @@ func nodeChecks(root string) []Check {
 		pm = "pnpm"
 	case exists(root, "yarn.lock"):
 		pm = "yarn"
-	case exists(root, "bun.lockb"):
+	case exists(root, "bun.lock") || exists(root, "bun.lockb"):
 		pm = "bun"
 	}
 	skip := ""
@@ -346,10 +372,8 @@ func Run(ctx context.Context, checks []Check, opts RunOptions) Report {
 					failing[p] = true
 				} else {
 					// Go prints paths relative to the package directory.
-					for known := range opts.KnownFiles {
-						if strings.HasSuffix(known, "/"+p) {
-							failing[known] = true
-						}
+					for _, known := range suffixMatches(opts.KnownFiles, p, c) {
+						failing[known] = true
 					}
 				}
 			}
@@ -374,6 +398,40 @@ func Run(ctx context.Context, checks []Check, opts RunOptions) Report {
 	}
 	rep.FailingPaths = sortedKeys(failing)
 	return rep
+}
+
+// suffixMatches resolves a path printed relative to a package directory
+// ("main.go", "store/db.go") to the known project files it can stand for.
+// A unique match is taken; when several files share the suffix (every
+// "cmd/*/main.go"), only those inside a directory the check ran on are,
+// and nothing when that does not settle it: marking every main.go as
+// failing would send the agent after the wrong files.
+func suffixMatches(known map[string]bool, p string, c Check) []string {
+	var cands []string
+	for k := range known {
+		if strings.HasSuffix(k, "/"+p) {
+			cands = append(cands, k)
+		}
+	}
+	if len(cands) <= 1 {
+		return cands
+	}
+	dirs := map[string]bool{}
+	for _, a := range c.Argv[1:] {
+		if strings.HasPrefix(a, "./") && !strings.HasSuffix(a, "...") {
+			dirs[strings.TrimPrefix(a, "./")] = true
+		}
+	}
+	var out []string
+	for _, k := range cands {
+		if dirs[path.Dir(k)] {
+			out = append(out, k)
+		}
+	}
+	if len(out) == 1 {
+		return out
+	}
+	return nil
 }
 
 func safeName(s string) string {

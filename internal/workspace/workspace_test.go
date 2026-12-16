@@ -105,6 +105,54 @@ func TestCopyLimitsAndLinks(t *testing.T) {
 	}
 }
 
+// TestCopyDropsChainedEscapingLinks: each link looks inside on its own
+// (a/b/hop -> ../.. is the root, a/b/escape -> hop/.. lexically is a/b), but
+// together escape resolves to the parent of the copy.
+func TestCopyDropsChainedEscapingLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs a privilege on Windows")
+	}
+	src := project(t)
+	if err := os.MkdirAll(filepath.Join(src, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		"a/b/hop":     "../..",
+		"a/b/escape":  "hop/..",
+		"a/b/deeper":  "escape/x",
+		"a/b/fine":    "hop/main.go",
+		"a/b/via-dir": "hop/game",
+	} {
+		if err := os.Symlink(target, filepath.Join(src, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !linkStaysInside("a/b/escape", "hop/..") {
+		t.Fatal("precondition: the lexical check alone accepts the chained link")
+	}
+	dst := filepath.Join(t.TempDir(), "s")
+	tree, skipped, err := Copy(src, dst, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(skipped, ","); got != "a/b/deeper,a/b/escape" {
+		t.Fatalf("skipped %q", got)
+	}
+	for _, rel := range []string{"a/b/escape", "a/b/deeper"} {
+		if _, ok := tree[rel]; ok {
+			t.Fatalf("%s still in tree", rel)
+		}
+		if _, err := os.Lstat(filepath.Join(dst, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+			t.Fatalf("%s left in the copy: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{"a/b/hop", "a/b/fine", "a/b/via-dir"} {
+		if e := tree[rel]; !e.IsLink() {
+			t.Fatalf("inside link %s dropped: %+v", rel, e)
+		}
+	}
+}
+
 func TestCopyNeverCopiesItself(t *testing.T) {
 	src := project(t)
 	dst := filepath.Join(src, "sandbox")

@@ -14,33 +14,68 @@ package store
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 )
 
 // Dir returns the .rorch directory for a project root.
 func Dir(root string) string { return filepath.Join(root, ".rorch") }
 
-// Ensure creates the .rorch directory with a .gitignore that keeps local data
-// out of version control (the config file may be committed deliberately).
+// gitignore keeps ROrchestrator's local state out of version control while
+// leaving the files meant to be shared (project config and rules) trackable.
+const gitignore = "# ROrchestrator local data: never commit. Only config.toml and rules.md may be shared.\n*\n!config.toml\n!rules.md\n"
+
+// Ensure creates the .rorch directory and makes sure it holds a .gitignore
+// that keeps local data out of version control (the config file may be
+// committed deliberately). The .gitignore is also added when .rorch already
+// exists without one, e.g. in a repository that ships .rorch/config.toml; an
+// existing .gitignore is never overwritten. created reports whether the
+// directory itself was created.
 func Ensure(root string) (created bool, err error) {
 	d := Dir(root)
-	if _, err := os.Stat(d); err == nil {
-		return false, nil
+	if fi, err := os.Stat(d); err == nil {
+		if !fi.IsDir() {
+			return false, fmt.Errorf("%s exists and is not a directory", d)
+		}
+	} else {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return false, err
+		}
+		created = true
 	}
-	if err := os.MkdirAll(d, 0o700); err != nil {
-		return false, err
+	return created, ensureGitignore(filepath.Join(d, ".gitignore"))
+}
+
+// ensureGitignore writes the default .gitignore unless a file (or link) of
+// that name already exists.
+func ensureGitignore(p string) error {
+	if _, err := os.Lstat(p); err == nil {
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
-	gi := "# ROrchestrator local data: never commit. Only config.toml may be shared.\n*\n!config.toml\n"
-	if err := fsutil.AtomicWrite(filepath.Join(d, ".gitignore"), []byte(gi), 0o644); err != nil {
-		return true, err
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil // created concurrently
+		}
+		return err
 	}
-	return true, nil
+	if _, err := f.WriteString(gitignore); err != nil {
+		_ = f.Close()
+		_ = os.Remove(p)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(p)
+		return err
+	}
+	return nil
 }
 
 // Initialized reports whether .rorch exists.

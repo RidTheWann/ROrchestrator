@@ -16,7 +16,7 @@ import (
 
 func (a *App) cmdCache(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usagef("usage: rorch cache <stats|inspect|prune|clear> [options]")
+		return usagef("usage: rorch cache <stats|inspect|prune|verify|clear> [options]")
 	}
 	sub, rest := args[0], args[1:]
 	root, cfg, err := a.load(ctx)
@@ -184,6 +184,35 @@ func (a *App) cmdCache(ctx context.Context, args []string) error {
 		})
 		return nil
 
+	case "verify":
+		fs := a.newFlags("cache verify", "cache verify [--json]")
+		jsonFlag := fs.Bool("json", false, "output machine-readable JSON")
+		if _, err := parse(fs, rest); err != nil {
+			return err
+		}
+		if *jsonFlag {
+			a.jsonOut = true
+		}
+		res, err := c.Verify()
+		if err != nil {
+			return err
+		}
+		_ = c.FlushStats()
+		if a.jsonOut {
+			return a.printJSON(res)
+		}
+		p := a.out
+		p.Title("Cache verified")
+		p.Rows([][]string{
+			{"Entries checked", ui.Num(int64(res.Checked))},
+			{"Corrupt removed", fmt.Sprint(res.CorruptRemoved)},
+			{"Space freed", formatBytes(res.BytesFreed)},
+		})
+		if res.CorruptRemoved == 0 {
+			p.Println(p.Dim("  Every entry passed its structure and SHA-256 check."))
+		}
+		return nil
+
 	case "clear":
 		fs := a.newFlags("cache clear", "cache clear [--include-index] [--yes] [--json]")
 		includeIndex := fs.Bool("include-index", false, "also remove .rorch/index.json (preserved by default)")
@@ -242,7 +271,7 @@ func (a *App) cmdCache(ctx context.Context, args []string) error {
 		p.Rows(rows)
 		return nil
 	}
-	return usagef("unknown cache subcommand %q (stats | inspect | prune | clear)", sub)
+	return usagef("unknown cache subcommand %q (stats | inspect | prune | verify | clear)", sub)
 }
 
 func indexStatusLabel(requested, removed bool) string {

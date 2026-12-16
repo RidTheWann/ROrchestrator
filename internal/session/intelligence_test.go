@@ -83,8 +83,65 @@ func TestCorruptionDetected(t *testing.T) {
 			t.Fatalf("not flagged corrupt: %+v", p)
 		}
 	}
-	if _, err := st.Get(s.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("corrupt record must not load: %v", err)
+	// A corrupt record must not load, and must not be reported as missing.
+	if _, err := st.Get(s.ID); !errors.Is(err, ErrCorrupt) || errors.Is(err, ErrNotFound) {
+		t.Fatalf("corrupt record: %v", err)
+	}
+	if _, err := st.Get("s-broken"); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("truncated record: %v", err)
+	}
+	if _, err := st.Get("s-bro"); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("truncated record by prefix: %v", err)
+	}
+	if _, err := st.Update(s.ID, func(*Session) error { return nil }); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("update of corrupt record: %v", err)
+	}
+}
+
+func TestGetNewerSchemaIsNotNotFound(t *testing.T) {
+	root := t.TempDir()
+	st := Open(root)
+	id := "s-20991231-000000-ffffff"
+	if err := fsutil.WriteVersionedJSONSum(st.path(id), schemaName, schemaVersion+1, map[string]any{"id": id}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.Get(id)
+	if !errors.Is(err, ErrUnsupportedVersion) || !errors.Is(err, fsutil.ErrSchemaMismatch) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrCorrupt) {
+		t.Fatalf("newer record: %v", err)
+	}
+	if _, err := st.Get("s-missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing record: %v", err)
+	}
+	_, probs, _ := st.Scan()
+	if len(probs) != 1 || probs[0].Corrupt {
+		t.Fatalf("newer record flagged corrupt: %+v", probs)
+	}
+}
+
+// A long-running execution on this machine stays running while its process
+// lives, however old it is: staleAfter only bounds trust in other machines.
+func TestRecoverInterruptedKeepsLongRunningLocalExecutions(t *testing.T) {
+	root := t.TempDir()
+	st := Open(root)
+	old := time.Now().Add(-48 * time.Hour)
+	for _, pid := range []int{os.Getpid(), os.Getppid()} {
+		s := New("claude", root, "fp", "main", root)
+		s.ProviderSessionID = fmt.Sprintf("n-%d", pid)
+		s.Status = StatusRunning
+		s.LastExecution = &Execution{RunID: "r", StartedAt: old, PID: pid, Host: hostID()}
+		saved(t, st, s)
+	}
+	if marked := st.RecoverInterrupted(time.Minute); len(marked) != 0 {
+		t.Fatalf("live local executions marked interrupted: %+v", marked[0].LastExecution)
+	}
+	// The same age on another machine is stale.
+	s := New("claude", root, "fp", "main", root)
+	s.ProviderSessionID = "n-remote"
+	s.Status = StatusRunning
+	s.LastExecution = &Execution{RunID: "r", StartedAt: old, PID: os.Getpid(), Host: "elsewhere"}
+	saved(t, st, s)
+	if marked := st.RecoverInterrupted(time.Minute); len(marked) != 1 || marked[0].ID != s.ID {
+		t.Fatalf("stale remote execution: %d marked", len(marked))
 	}
 }
 
@@ -256,7 +313,7 @@ func TestConcurrentUpdatesAreNotLost(t *testing.T) {
 func TestTransferAndBrief(t *testing.T) {
 	root := t.TempDir()
 	st := Open(root)
-	src := New("claude", root, "fp", "main", root)
+	src := New("claude", root, "fp", "main", filepath.Join(root, ".rorch", "worktrees", "run-1"))
 	src.ProviderSessionID, src.Model, src.AccountID, src.Title = "native-claude", "opus", "work", "Auth"
 	src.State = State{Task: "refactor the auth middleware", FilesTouched: []string{"auth/mw.go", "auth/mw_test.go"},
 		Decisions: []string{"keep the public API"}, PendingWork: []string{"update docs"},
@@ -266,6 +323,9 @@ func TestTransferAndBrief(t *testing.T) {
 	saved(t, st, src)
 
 	dst := NewTransfer(src, "antigravity", "", "claude quota exhausted")
+	if dst.WorkDir != src.WorkDir {
+		t.Fatalf("work dir %q, want %q", dst.WorkDir, src.WorkDir)
+	}
 	if dst.Provider != "antigravity" || dst.ProviderSessionID != "" || dst.ParentSessionID != src.ID || !dst.PendingTransfer() {
 		t.Fatalf("transfer: %+v", dst)
 	}

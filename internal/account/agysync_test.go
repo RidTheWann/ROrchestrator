@@ -106,3 +106,41 @@ func TestPlanAgySync(t *testing.T) {
 		}
 	}
 }
+
+// Display must not show credentials passed in a server's arguments or URL.
+func TestAgyMCPAddArgsDisplayHidesSecrets(t *testing.T) {
+	cases := []struct {
+		name, def string
+		hidden    []string
+		shown     []string
+	}{
+		{"s1", `{"command":"npx","args":["-y","srv","--api-key","abc123","--token=tok999","--port","8080"]}`,
+			[]string{"abc123", "tok999"}, []string{"--api-key ***", "--token=***", "--port 8080", "-y srv"}},
+		{"s2", `{"command":"srv","args":["--upstream","https://user:hunter22@db.example/x?access_token=qqq111&mode=ro","sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV"]}`,
+			[]string{"hunter22", "qqq111", "ABCDEFGHIJKLMNOPQRSTUV"}, []string{"db.example", "mode=ro"}},
+		{"h1", `{"type":"http","url":"https://mcp.example/v1?apiKey=zzz777&region=eu"}`,
+			[]string{"zzz777"}, []string{"mcp.example", "region=eu"}},
+		{"h2", `{"type":"http","url":"https://ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@mcp.example/"}`,
+			[]string{"ghp_aaaa"}, []string{"mcp.example"}},
+	}
+	for _, c := range cases {
+		args, display, err := AgyMCPAddArgs(c.name, json.RawMessage(c.def))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		joined := strings.Join(args, " ")
+		for _, h := range c.hidden {
+			if strings.Contains(display, h) {
+				t.Errorf("%s: display %q shows %q", c.name, display, h)
+			}
+			if !strings.Contains(joined, h) {
+				t.Errorf("%s: real args %q lost %q", c.name, joined, h)
+			}
+		}
+		for _, s := range c.shown {
+			if !strings.Contains(display, s) {
+				t.Errorf("%s: display %q lacks %q", c.name, display, s)
+			}
+		}
+	}
+}

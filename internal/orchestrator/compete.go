@@ -37,6 +37,9 @@ type CompeteOptions struct {
 	ModelOverrides map[string]string
 	// Isolation is auto | worktree | copy ("" = arena.isolation).
 	Isolation string
+	// ConfirmFull confirms running the competitors under a bypass
+	// permission policy (full or ultra), as RunOptions.ConfirmFull does.
+	ConfirmFull bool
 }
 
 // CompeteCandidate holds one competitor's isolated execution and verification results.
@@ -130,11 +133,19 @@ func (e *Engine) ApplyArenaCandidate(ctx context.Context, rep *CompeteReport, ca
 		return fmt.Errorf("%w: %s edited since; run the arena again", ErrArenaStale, strings.Join(conflicts, ", "))
 	}
 	if rep != nil && rep.Isolation == config.ArenaCopy && rep.sandboxRoot != "" && len(cand.ChangedFiles) > 0 {
-		bk, err := backupBeforeApply(e.Root, rep.sandboxRoot, rep.ArenaID, cand)
+		// Without git the originals are kept (outside the project) so the
+		// apply can be undone; each apply gets its own backup directory.
+		dir, err := os.MkdirTemp(rep.sandboxRoot, rep.ArenaID+"-backup-")
 		if err != nil {
 			return fmt.Errorf("back up project files before applying: %w", err)
 		}
-		rep.Backup = bk
+		bk, err := e.applyCandidate(ctx, cand, dir)
+		if bk == nil {
+			_ = removeSandbox(rep.sandboxRoot, dir)
+		} else {
+			rep.Backup = bk
+		}
+		return err
 	}
 	return e.ApplyCompeteCandidate(ctx, cand)
 }
@@ -150,6 +161,12 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 
 	if strings.TrimSpace(opts.Task) == "" {
 		return rep, errors.New("task description is empty")
+	}
+	// Every competitor runs under the configured policy: a bypass policy
+	// needs the same explicit confirmation as a single run.
+	if perm := e.Cfg.Permissions.Policy; provider.IsBypass(perm) && !opts.ConfirmFull {
+		return rep, fmt.Errorf("%w: permission policy %q (%s) lets the agents run any command without approval; re-run with --yes to confirm",
+			ErrNeedsConfirmation, perm, config.PolicyLabel(perm))
 	}
 	iso, err := e.arenaIsolation(ctx, opts.Isolation)
 	if err != nil {
@@ -193,9 +210,14 @@ func (e *Engine) Compete(ctx context.Context, opts CompeteOptions) (*CompeteRepo
 	}
 	targets := usable
 	if len(opts.Providers) > 0 {
+		// Each provider competes once: a repeated name would give two
+		// competitors the same worktree path and branch.
 		targets = nil
+		seen := map[string]bool{}
 		for _, p := range opts.Providers {
-			if usableMap[p] {
+			p = strings.TrimSpace(p)
+			if usableMap[p] && !seen[p] {
+				seen[p] = true
 				targets = append(targets, p)
 			}
 		}
@@ -372,8 +394,9 @@ func (e *Engine) runCompetitor(
 	}
 
 	var snap *gitx.Snapshot
+	var snapErr error
 	if g != nil {
-		snap, _ = g.TakeSnapshot(ctx)
+		snap, snapErr = g.TakeSnapshot(ctx)
 	}
 	pack := contextpack.Build(contextpack.Input{
 		Task:           opts.Task,
@@ -420,15 +443,34 @@ func (e *Engine) runCompetitor(
 	}
 
 	var diff string
+	var inspectErr error
 	switch {
-	case g != nil && snap != nil:
-		cand.ChangedFiles, _ = g.ChangedSince(ctx, snap)
-	case g == nil && slot.tree != nil:
+	case g != nil && snap == nil:
+		inspectErr = fmt.Errorf("could not snapshot the worktree before the run: %w", snapErr)
+	case g != nil:
+		var cerr error
+		if cand.ChangedFiles, cerr = g.ChangedSince(ctx, snap); cerr != nil {
+			inspectErr = fmt.Errorf("could not inspect the worktree's changes: %w", cerr)
+		}
+	case slot.tree != nil:
 		changed, d, cerr := e.copyChanges(slot)
 		if cerr != nil {
-			cand.Error = "could not compare the sandbox: " + cerr.Error()
+			inspectErr = fmt.Errorf("could not compare the sandbox: %w", cerr)
 		}
 		cand.ChangedFiles, diff = changed, d
+	}
+	if inspectErr != nil {
+		// What the competitor changed is unknown: never report that as
+		// "no changes", and never offer it for applying.
+		cand.Status = StatusProviderError
+		cand.Error = inspectErr.Error()
+		cand.ChangedFiles = nil
+		cand.Duration = time.Since(t0)
+		scoreCandidate(&cand)
+		outMu.Lock()
+		e.Out.Warn(fmt.Sprintf("arena [%s]: %s", prov, cand.Error))
+		outMu.Unlock()
+		return cand
 	}
 	for _, c := range cand.ChangedFiles {
 		if security.SensitiveChangePath(c) {
@@ -561,8 +603,9 @@ func (e *Engine) applyArenaChoice(ctx context.Context, rep *CompeteReport, choic
 }
 
 // ApplyCompeteCandidate copies the winning competitor's changed files from its
-// isolated worktree into the main project root safely (rejecting secret paths
-// and path traversal).
+// isolated worktree into the main project root safely: secret paths are
+// skipped, paths and symbolic links that lead outside the project are
+// refused, and a failure part way restores every file already applied.
 func (e *Engine) ApplyCompeteCandidate(ctx context.Context, cand CompeteCandidate) error {
 	if cand.WorkDir == "" {
 		return errors.New("candidate worktree or sandbox is no longer available")
@@ -570,70 +613,18 @@ func (e *Engine) ApplyCompeteCandidate(ctx context.Context, cand CompeteCandidat
 	if len(cand.ChangedFiles) == 0 {
 		return fmt.Errorf("%s made no file changes to apply", cand.Provider)
 	}
-	rootAbs, err := filepath.Abs(e.Root)
+	// The originals are only needed until the apply is complete.
+	dir, err := os.MkdirTemp("", "rorch-apply-")
 	if err != nil {
+		return fmt.Errorf("back up project files before applying: %w", err)
+	}
+	bk, err := e.applyCandidate(ctx, cand, dir)
+	if bk != nil && err != nil {
+		// The rollback was incomplete: the error names the backup.
 		return err
 	}
-	workAbs, err := filepath.Abs(cand.WorkDir)
-	if err != nil {
-		return err
-	}
-	for _, relPath := range cand.ChangedFiles {
-		if security.IsSecretPath(relPath) {
-			continue
-		}
-		src := filepath.Join(workAbs, filepath.FromSlash(relPath))
-		dst := filepath.Join(rootAbs, filepath.FromSlash(relPath))
-		cleanSrc, err := filepath.Abs(src)
-		if err != nil || !strings.HasPrefix(cleanSrc, workAbs+string(filepath.Separator)) {
-			return fmt.Errorf("refusing path outside worktree: %q", relPath)
-		}
-		cleanDst, err := filepath.Abs(dst)
-		if err != nil || !strings.HasPrefix(cleanDst, rootAbs+string(filepath.Separator)) {
-			return fmt.Errorf("refusing path outside project root: %q", relPath)
-		}
-		// Lstat both sides: a symlink in the worktree is copied as a link,
-		// never followed, and a link in the project is replaced, not written
-		// through.
-		info, err := os.Lstat(cleanSrc)
-		if os.IsNotExist(err) {
-			_ = os.Remove(cleanDst)
-			continue
-		}
-		if err != nil || info.IsDir() {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(cleanDst), 0o755); err != nil {
-			return err
-		}
-		if di, err := os.Lstat(cleanDst); err == nil && di.Mode()&os.ModeSymlink != 0 {
-			if err := os.Remove(cleanDst); err != nil {
-				return err
-			}
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(cleanSrc)
-			if err != nil {
-				return err
-			}
-			_ = os.Remove(cleanDst)
-			if err := os.Symlink(target, cleanDst); err != nil {
-				return err
-			}
-			continue
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		data, err := os.ReadFile(cleanSrc)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(cleanDst, data, info.Mode().Perm()); err != nil {
-			return err
-		}
-	}
-	return nil
+	_ = os.RemoveAll(dir)
+	return err
 }
 
 // CleanupCompete removes all ephemeral worktrees, sandboxes and rorch/*

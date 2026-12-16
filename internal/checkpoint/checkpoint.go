@@ -135,7 +135,7 @@ func (s *Store) CreateWith(ctx context.Context, g *gitx.Git, name string, ref *S
 		Session:   ref,
 	}
 	for _, c := range st {
-		if strings.HasPrefix(c.Path, ".rorch/") || security.IsSecretPath(c.Path) {
+		if isStorePath(c.Path) || security.IsSecretPath(c.Path) {
 			continue
 		}
 		full := filepath.Join(g.Root, filepath.FromSlash(c.Path))
@@ -258,12 +258,33 @@ func (s *Store) Restore(ctx context.Context, g *gitx.Git, cp *Checkpoint) (*Rest
 	if err != nil {
 		return nil, err
 	}
+	// safePath maps a repository-relative path to an absolute one that is
+	// lexically inside the repository, outside .rorch/ and .git, and has no
+	// symbolic link among its parent directories (checked again right before
+	// each write or removal, since earlier steps change the tree).
 	safePath := func(rel string) (string, error) {
 		full, err := filepath.Abs(filepath.Join(rootAbs, filepath.FromSlash(rel)))
 		if err != nil || (full != rootAbs && !strings.HasPrefix(full, rootAbs+string(filepath.Separator))) {
 			return "", fmt.Errorf("path outside repository: %q", rel)
 		}
+		if reservedPath(rootAbs, full) {
+			return "", fmt.Errorf("refusing to restore inside .rorch or .git: %q", rel)
+		}
+		if err := fsutil.NoSymlinkParents(rootAbs, full); err != nil {
+			return "", fmt.Errorf("unsafe path %q: %w", rel, err)
+		}
 		return full, nil
+	}
+	// A checkpoint file is plain JSON under .rorch/ that anything able to
+	// edit the project can rewrite: reject it whole, before changing
+	// anything, if it names a path Create would never have recorded.
+	for p := range cp.Files {
+		if security.IsSecretPath(p) {
+			continue
+		}
+		if _, err := safePath(p); err != nil {
+			return nil, fmt.Errorf("checkpoint %s: %w", cp.ID, err)
+		}
 	}
 
 	res := &RestoreResult{}
@@ -280,7 +301,7 @@ func (s *Store) Restore(ctx context.Context, g *gitx.Git, cp *Checkpoint) (*Rest
 	// 1. Clean up any dirty/untracked files that were NOT dirty at checkpoint time.
 	var checkoutClean []string
 	for _, c := range st {
-		if strings.HasPrefix(c.Path, ".rorch/") || security.IsSecretPath(c.Path) {
+		if isStorePath(c.Path) || security.IsSecretPath(c.Path) {
 			continue
 		}
 		if _, inCP := cp.Files[c.Path]; inCP || skipped[c.Path] {
@@ -314,7 +335,7 @@ func (s *Store) Restore(ctx context.Context, g *gitx.Git, cp *Checkpoint) (*Rest
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
-		if security.IsSecretPath(p) {
+		if security.IsSecretPath(p) || isStorePath(p) {
 			continue
 		}
 		sf := cp.Files[p]
@@ -360,8 +381,62 @@ func (s *Store) prune() {
 		return
 	}
 	for _, old := range all[maxCheckpoints:] {
+		// The ID comes from a file anything in the project can edit; only
+		// delete names of the form Create generates.
+		if !validID(old.ID) {
+			continue
+		}
 		_ = os.Remove(filepath.Join(s.dir, old.ID+".json"))
 	}
+}
+
+// validID reports whether id has the form store.NewID("cp") produces
+// ("cp-" followed by letters, digits and dashes), so it is a single,
+// harmless file name element.
+func validID(id string) bool {
+	if !strings.HasPrefix(id, "cp-") || len(id) == 3 || len(id) > 128 {
+		return false
+	}
+	for _, r := range id[3:] {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// isStorePath reports whether a repository-relative (slash) path is the
+// .rorch store or inside it. The comparison ignores case for
+// case-insensitive file systems (Windows, macOS).
+func isStorePath(rel string) bool {
+	first, _, _ := strings.Cut(strings.TrimPrefix(filepath.ToSlash(rel), "./"), "/")
+	return strings.EqualFold(first, ".rorch")
+}
+
+// reservedPath reports whether full (inside rootAbs) is in the .rorch store
+// or in git's metadata (any ".git" element, which also covers nested
+// repositories): restore never writes or deletes there. Besides the
+// lexical check it resolves the parent directory, so a name spelled
+// differently on a case-insensitive file system (or via an 8.3 short name
+// on Windows) that lands in either place is caught too. The final element
+// is not followed: a symbolic link there is replaced, never written
+// through.
+func reservedPath(rootAbs, full string) bool {
+	rel, err := filepath.Rel(rootAbs, full)
+	if err != nil {
+		return true
+	}
+	if isStorePath(rel) {
+		return true
+	}
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if strings.EqualFold(part, ".git") {
+			return true
+		}
+	}
+	parent := filepath.Dir(full)
+	return fsutil.WithinRoot(filepath.Join(rootAbs, ".rorch"), parent) ||
+		fsutil.WithinRoot(filepath.Join(rootAbs, ".git"), parent)
 }
 
 func shortSHA(s string) string {

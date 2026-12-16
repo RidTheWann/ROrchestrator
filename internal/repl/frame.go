@@ -100,6 +100,40 @@ func frameContent(prompt string, buf []rune, cursor, cw int) (rows []string, cur
 type frameView struct {
 	f         *Frame
 	cursorRow int // rows between the top border and the cursor
+	// drawn describes the rows above the cursor, so home finds the top
+	// border again after the terminal was resized.
+	drawn drawing
+	// width, when set, returns the terminal width now (it may differ from
+	// the width of the last render after a resize).
+	width func() int
+}
+
+// drawing remembers the visible widths of the lines drawn above the cursor
+// and the cursor's column, so the cursor can go back to the first line even
+// after the terminal changed width: a terminal that reflows turns a line of
+// w columns into ceil(w/cols) rows when it gets narrower. Every line is
+// drawn narrower than the terminal, so at the drawing width each takes one
+// row.
+type drawing struct {
+	above  []int
+	curCol int
+}
+
+// rowsUp returns how many rows the cursor is below the first line of the
+// drawing on a terminal cols wide.
+func (d drawing) rowsUp(cols int) int {
+	if cols <= 0 {
+		return len(d.above)
+	}
+	n := 0
+	for _, w := range d.above {
+		if w <= cols {
+			n++
+		} else {
+			n += (w + cols - 1) / cols
+		}
+	}
+	return n + d.curCol/cols
 }
 
 func max0(n int) int {
@@ -111,11 +145,15 @@ func max0(n int) int {
 
 // home moves from the cursor back to the start of the top border.
 func (v *frameView) home() string {
-	s := "\r"
-	if v.cursorRow > 0 {
-		s = fmt.Sprintf("\x1b[%dA\r", v.cursorRow)
+	up := v.cursorRow
+	if v.width != nil && up > 0 {
+		up = v.drawn.rowsUp(v.width())
 	}
-	v.cursorRow = 0
+	s := "\r"
+	if up > 0 {
+		s = fmt.Sprintf("\x1b[%dA\r", up)
+	}
+	v.cursorRow, v.drawn = 0, drawing{}
 	return s
 }
 
@@ -162,6 +200,11 @@ func (v *frameView) render(prompt string, buf []rune, cursor, width int, notes, 
 		fmt.Fprintf(&sb, "\x1b[%dC", col)
 	}
 	v.cursorRow = target
+	above := make([]int, target)
+	for i := range above {
+		above[i] = cw + 4
+	}
+	v.drawn = drawing{above: above, curCol: 2 + curCol}
 	return sb.String()
 }
 

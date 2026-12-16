@@ -120,7 +120,10 @@ func TestSetGetKey(t *testing.T) {
 }
 
 func TestForbiddenExtraArg(t *testing.T) {
-	for _, a := range []string{"--dangerously-skip-permissions", "--permission-mode=bypassPermissions", "-p", "--mode", "--resume"} {
+	for _, a := range []string{"--dangerously-skip-permissions", "--permission-mode=bypassPermissions", "-p", "--mode", "--resume",
+		"--mcp-config", "--mcp-config=evil.json", "--plugin-dir", "--plugin-dir=./p", "--add-dir", "--add-dir=/", "--chrome",
+		"--system-prompt", "--system-prompt=x", "--append-system-prompt=x", "--settings=s.json", "--allow-dangerously-skip-permissions",
+		"--permission-prompt-tool=mcp__x", "--disallowedTools=", "--strict-mcp-config", " --ADD-DIR ", "--setting-sources=project"} {
 		if !forbiddenExtraArg(a) {
 			t.Errorf("%q should be forbidden", a)
 		}
@@ -330,5 +333,37 @@ func TestPermissionPolicyNames(t *testing.T) {
 	os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("[permissions]\npolicy = \"ultra\"\n"), 0o600)
 	if l, err = Load(root); err != nil || l.Permissions.Policy != PolicyUltra {
 		t.Fatalf("policy %v", err)
+	}
+}
+
+func TestEffortIgnoresCaseAndSpace(t *testing.T) {
+	for _, s := range []string{"high", "High", " HIGH ", "xHigh", "Max", "low"} {
+		if !ValidEffort(s) {
+			t.Errorf("ValidEffort(%q) = false", s)
+		}
+	}
+	for _, s := range []string{"", "huge", "hi gh"} {
+		if ValidEffort(s) {
+			t.Errorf("ValidEffort(%q) = true", s)
+		}
+	}
+	if got := NormalizeEffort(" XHigh "); got != "xhigh" {
+		t.Errorf("NormalizeEffort = %q", got)
+	}
+	cfgDir, root := isolate(t)
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(`
+[router.thinking_effort]
+default = "High"
+[router.task_profiles.complex]
+effort = "MAX"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Router.ThinkingEffort.Default != "high" || l.Router.Profile("complex").Effort != "max" {
+		t.Errorf("efforts not normalized: default=%q complex=%q", l.Router.ThinkingEffort.Default, l.Router.Profile("complex").Effort)
 	}
 }

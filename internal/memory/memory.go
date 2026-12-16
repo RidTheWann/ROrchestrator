@@ -5,6 +5,7 @@
 package memory
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -42,46 +43,110 @@ type Item struct {
 }
 
 // Memory is the project memory file.
+//
+// A Memory records the changes made through Add and Remove since it was
+// loaded; Save applies them to the latest copy on disk under a cross-process
+// lock, so concurrent ROrchestrator processes never drop each other's items.
 type Memory struct {
 	root  string
 	Items []Item `json:"items"`
+
+	added   []Item          // items added since the last Load or Save
+	removed map[string]bool // IDs removed since the last Load or Save
 }
+
+const (
+	lockWait  = 5 * time.Second
+	lockStale = 30 * time.Second
+)
 
 func path(root string) string { return filepath.Join(store.Dir(root), "memory.json") }
 
 // Load reads project memory (empty when absent).
 func Load(root string) (*Memory, error) {
-	m := &Memory{root: root}
-	if _, err := fsutil.ReadVersionedJSON(path(root), schemaName, schemaVersion, m); err != nil && !errors.Is(err, os.ErrNotExist) {
+	items, err := read(root)
+	if err != nil {
 		return nil, err
 	}
-	m.root = root
-	return m, nil
+	return &Memory{root: root, Items: items}, nil
 }
 
-// Save writes memory atomically.
+// read returns the stored items (none when the file is absent).
+func read(root string) ([]Item, error) {
+	var disk struct {
+		Items []Item `json:"items"`
+	}
+	if _, err := fsutil.ReadVersionedJSON(path(root), schemaName, schemaVersion, &disk); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return disk.Items, nil
+}
+
+// Save applies the items added and removed since Load (or the previous
+// Save) to the stored memory and writes it atomically. The read-modify-write
+// runs under a lock shared by all processes, and Items is refreshed with the
+// merged result.
 func (m *Memory) Save() error {
-	return fsutil.WriteVersionedJSON(path(m.root), schemaName, schemaVersion, m)
+	if _, err := store.Ensure(m.root); err != nil {
+		return err
+	}
+	unlock, err := fsutil.Lock(context.Background(), path(m.root)+".lock", lockWait, lockStale)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cur, err := read(m.root)
+	if err != nil {
+		return err
+	}
+	merged := make([]Item, 0, len(cur)+len(m.added))
+	have := map[string]bool{}
+	for _, x := range cur {
+		if !m.removed[x.ID] {
+			merged = append(merged, x)
+			have[x.ID] = true
+		}
+	}
+	for _, x := range m.added {
+		if !have[x.ID] && !m.removed[x.ID] {
+			merged = append(merged, x)
+		}
+	}
+	merged = trim(merged)
+	out := struct {
+		Items []Item `json:"items"`
+	}{merged}
+	if err := fsutil.WriteVersionedJSON(path(m.root), schemaName, schemaVersion, out); err != nil {
+		return err
+	}
+	m.Items, m.added, m.removed = merged, nil, nil
+	return nil
 }
 
 // Add appends an item (secrets are redacted) and returns it.
 func (m *Memory) Add(kind, text, source string, summary bool) Item {
 	it := Item{ID: store.NewID("m"), Kind: kind, Text: security.Redact(strings.TrimSpace(text)), Source: source, Summary: summary, CreatedAt: time.Now().UTC()}
-	m.Items = append(m.Items, it)
-	if len(m.Items) > maxItems {
-		// Drop oldest task summaries first; decisions and notes are kept.
-		var kept []Item
-		drop := len(m.Items) - maxItems
-		for _, x := range m.Items {
-			if drop > 0 && x.Kind == KindSummary {
-				drop--
-				continue
-			}
-			kept = append(kept, x)
-		}
-		m.Items = kept
-	}
+	m.Items = trim(append(m.Items, it))
+	m.added = append(m.added, it)
 	return it
+}
+
+// trim keeps at most maxItems, dropping the oldest task summaries first;
+// decisions and notes are kept.
+func trim(items []Item) []Item {
+	if len(items) <= maxItems {
+		return items
+	}
+	var kept []Item
+	drop := len(items) - maxItems
+	for _, x := range items {
+		if drop > 0 && x.Kind == KindSummary {
+			drop--
+			continue
+		}
+		kept = append(kept, x)
+	}
+	return kept
 }
 
 // Remove deletes an item by ID.
@@ -89,6 +154,10 @@ func (m *Memory) Remove(id string) bool {
 	for i, x := range m.Items {
 		if x.ID == id {
 			m.Items = append(m.Items[:i], m.Items[i+1:]...)
+			if m.removed == nil {
+				m.removed = map[string]bool{}
+			}
+			m.removed[id] = true
 			return true
 		}
 	}

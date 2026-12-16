@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Version tag to build (e.g. v0.3.0); defaults to git describe"
+        description: "Version tag to build (e.g. v1.3.1). Empty builds a development pre-release (vX.Y.Z-dev.<commit>), never marked Latest"
         required: false
         default: ""
       publish:
@@ -16,8 +16,9 @@ on:
         type: boolean
         default: false
 
+# Read-only by default; only the publish job may write (create the release).
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
@@ -51,6 +52,11 @@ jobs:
   release:
     name: Build and release archives
     needs: verify
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -70,22 +76,40 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: stable
+      # User input reaches the script only through the environment (never
+      # through expression expansion inside the script) and must be a strict
+      # semantic-version tag.
       - name: Determine release version metadata
         id: meta
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          if [[ "${{ github.event_name }}" == "push" ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ inputs.tag }}" ]]; then
-            TAG="${{ inputs.tag }}"
+          COMMIT="$(git rev-parse --short=12 HEAD)"
+          PRERELEASE=false
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
           else
-            TAG="v0.3.0-dev-$(git rev-parse --short=12 HEAD)"
+            # A development build: a pre-release of the version in the
+            # source, never the Latest stable release.
+            BASE="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' internal/version/version.go | head -n 1)"
+            TAG="v${BASE:-0.0.0}-dev.${COMMIT}"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::invalid release tag (expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-PRERELEASE)"
+            exit 1
+          fi
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE=true
           fi
           VERSION="${TAG#v}"
-          COMMIT="$(git rev-parse --short=12 HEAD)"
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
           echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
@@ -166,14 +190,46 @@ jobs:
 
           (cd "$DIST" && sha256sum ROrchestrator_* release-metadata.json > SHA256SUMS)
           cat "${DIST}/SHA256SUMS"
+      - name: Upload archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: release
+    if: github.event_name == 'push' || inputs.publish == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The only job that can write to the repository.
+    permissions:
+      contents: write
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
       - name: Publish GitHub Release
-        if: github.event_name == 'push' || inputs.publish == true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          PRERELEASE: ${{ needs.release.outputs.prerelease }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" dist/* \
-            --title "ROrchestrator ${TAG}" \
-            --generate-notes
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::invalid release tag"
+            exit 1
+          fi
+          flags=(--title "ROrchestrator ${TAG}" --generate-notes)
+          if [[ "$PRERELEASE" == "true" ]]; then
+            # Development and -rc builds never become the Latest release that
+            # install.sh / install.ps1 download.
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$TAG" dist/* "${flags[@]}"

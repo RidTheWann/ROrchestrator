@@ -41,13 +41,31 @@ func gitPath() (string, error) {
 
 // safeConfig is passed to every git invocation. The repository's own
 // .git/config and hooks are writable by an agent that can edit files, so
-// settings that make git run commands are switched off: the filesystem
-// monitor and hooks (ROrchestrator never commits, so no hook is needed).
-// Diffs also pass --no-textconv and --no-ext-diff.
+// settings that make git run commands are switched off: the pager, the
+// filesystem monitor, hooks (ROrchestrator never commits, so no hook is
+// needed), a repository-chosen attributes file and submodule recursion
+// (submodules have their own config). Filter drivers defined by the
+// repository are neutralized per invocation (see filterGuard). Diffs also
+// pass --no-textconv and --no-ext-diff.
 var safeConfig = []string{
+	"--no-pager",
 	"-c", "core.quotepath=off",
 	"-c", "core.fsmonitor=false",
 	"-c", "core.hooksPath=" + os.DevNull,
+	"-c", "core.attributesFile=" + os.DevNull,
+	"-c", "submodule.recurse=false",
+}
+
+func gitEnv() []string {
+	return append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+}
+
+// execGit runs git with safeConfig followed by args.
+func execGit(ctx context.Context, gp, dir string, env, args []string) (procexec.Result, error) {
+	return procexec.Run(ctx, procexec.Spec{
+		Path: gp, Args: append(append([]string{}, safeConfig...), args...), Dir: dir, Env: env,
+		Timeout: 2 * time.Minute, KillGrace: 2 * time.Second, MaxStdout: 64 << 20,
+	})
 }
 
 func run(ctx context.Context, dir string, args ...string) ([]byte, error) {
@@ -55,11 +73,12 @@ func run(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
-	res, err := procexec.Run(ctx, procexec.Spec{
-		Path: gp, Args: append(append([]string{}, safeConfig...), args...), Dir: dir, Env: env,
-		Timeout: 2 * time.Minute, KillGrace: 2 * time.Second, MaxStdout: 64 << 20,
-	})
+	env := gitEnv()
+	guard, err := filterGuard(ctx, gp, dir, env)
+	if err != nil {
+		return nil, err
+	}
+	res, err := execGit(ctx, gp, dir, env, append(guard, args...))
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +86,108 @@ func run(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		return res.Stdout, fmt.Errorf("git %s: exit %d: %s", strings.Join(args, " "), res.ExitCode, strings.TrimSpace(security.Redact(string(res.Stderr))))
 	}
 	return res.Stdout, nil
+}
+
+// filterKeyPattern matches the filter driver settings that run commands.
+const filterKeyPattern = `^filter\..*\.(clean|smudge|process)$`
+
+// trustedConfigScope reports whether a config scope is outside the reach of
+// an agent editing the repository: the user's and the system's own config,
+// and -c / GIT_CONFIG_PARAMETERS given to this process.
+func trustedConfigScope(scope string) bool {
+	return scope == "system" || scope == "global" || scope == "command"
+}
+
+// filterGuard returns -c options that neutralize every filter driver
+// command (filter.<name>.clean/smudge/process) the repository's own config
+// (local or worktree scope, including files it includes) defines. Git runs
+// these for paths a .gitattributes file maps to the driver, on status,
+// diff, checkout and worktree add, and an agent can write both files. A
+// setting the repository overrides falls back to the user's or system's
+// value (so e.g. a global Git LFS setup keeps working), or to empty, which
+// disables it; neutralized drivers are also made non-required. When git is
+// too old to report config scopes (before 2.26), every driver is
+// neutralized.
+func filterGuard(ctx context.Context, gp, dir string, env []string) ([]string, error) {
+	scoped := true
+	res, err := execGit(ctx, gp, dir, env, []string{"config", "-z", "--show-scope", "--get-regexp", filterKeyPattern})
+	if err == nil && res.ExitCode == 129 { // unknown option: no --show-scope
+		scoped = false
+		res, err = execGit(ctx, gp, dir, env, []string{"config", "-z", "--get-regexp", filterKeyPattern})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inspect git filter config: %w", err)
+	}
+	switch res.ExitCode {
+	case 0:
+	case 1: // no filter drivers configured
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("inspect git filter config: exit %d: %s", res.ExitCode, strings.TrimSpace(security.Redact(string(res.Stderr))))
+	}
+	return filterOverrides(string(res.Stdout), scoped)
+}
+
+// filterOverrides builds the -c options for filterGuard from the output of
+// git config -z [--show-scope] --get-regexp.
+func filterOverrides(out string, scoped bool) ([]string, error) {
+	type key struct{ name, v string }
+	trusted := map[key]string{}
+	untrusted := map[key]bool{}
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		scope := ""
+		if scoped {
+			scope = fields[i]
+			i++
+			if i >= len(fields) {
+				break
+			}
+		}
+		entry := fields[i]
+		if entry == "" {
+			continue
+		}
+		k, val, _ := strings.Cut(entry, "\n")
+		dot := strings.LastIndexByte(k, '.')
+		if !strings.HasPrefix(k, "filter.") || dot < len("filter.") {
+			continue
+		}
+		kk := key{name: k[len("filter."):dot], v: k[dot+1:]}
+		if scoped && trustedConfigScope(scope) {
+			trusted[kk] = val
+		} else {
+			untrusted[kk] = true
+		}
+	}
+	if len(untrusted) == 0 {
+		return nil, nil
+	}
+	keys := make([]key, 0, len(untrusted))
+	for k := range untrusted {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].name != keys[j].name {
+			return keys[i].name < keys[j].name
+		}
+		return keys[i].v < keys[j].v
+	})
+	var args []string
+	done := map[string]bool{}
+	for _, k := range keys {
+		// "-c name=value" splits at the first '='; a driver name that
+		// contains one (or a newline) cannot be overridden reliably.
+		if strings.ContainsAny(k.name, "=\n") {
+			return nil, fmt.Errorf("refusing to run git: the repository config defines filter driver %q, which cannot be neutralized", k.name)
+		}
+		args = append(args, "-c", "filter."+k.name+"."+k.v+"="+trusted[k])
+		if !done[k.name] {
+			done[k.name] = true
+			args = append(args, "-c", "filter."+k.name+".required=false")
+		}
+	}
+	return args, nil
 }
 
 // Open finds the repository containing dir.
@@ -184,8 +305,26 @@ func (g *Git) TakeSnapshot(ctx context.Context) (*Snapshot, error) {
 	return s, nil
 }
 
+// hashFile returns the content hash of a regular file, a hash of the target
+// of a symbolic link (never followed), or "" for anything else (missing
+// files, directories, and FIFOs or devices, whose reads could block forever).
 func hashFile(p string) string {
-	f, err := os.Open(p)
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return ""
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(p)
+		if err != nil {
+			return ""
+		}
+		sum := sha256.Sum256([]byte("symlink\x00" + target))
+		return hex.EncodeToString(sum[:])
+	}
+	if !fi.Mode().IsRegular() {
+		return ""
+	}
+	f, err := openRegular(p, fi)
 	if err != nil {
 		return ""
 	}
@@ -195,6 +334,21 @@ func hashFile(p string) string {
 		return ""
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// openRegular opens p, which Lstat reported as the regular file fi, and
+// checks that the file opened is still that file (not a FIFO or link swapped
+// in meanwhile).
+func openRegular(p string, fi os.FileInfo) (*os.File, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	if got, err := f.Stat(); err != nil || !got.Mode().IsRegular() || !os.SameFile(fi, got) {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s changed while being read", p)
+	}
+	return f, nil
 }
 
 // ChangedSince returns paths modified after the snapshot was taken: files
@@ -220,7 +374,7 @@ func (g *Git) ChangedSince(ctx context.Context, s *Snapshot) ([]string, error) {
 		}
 	}
 	if head := g.Head(ctx); head != s.Head && s.Head != "" && head != "" {
-		out, err := g.Run(ctx, "diff", "--name-only", "--no-renames", "-z", s.Head, head)
+		out, err := g.Run(ctx, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z", s.Head, head)
 		if err == nil {
 			for _, f := range bytes.Split(out, []byte{0}) {
 				if len(f) > 0 {
@@ -248,19 +402,34 @@ func (g *Git) Diff(ctx context.Context, base string, paths []string) (string, er
 			base = g.emptyTree(ctx)
 		}
 	}
-	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", base, "--"}
+	// Rename detection is forced on (whatever diff.renames says) so that a
+	// secret file renamed to an innocuous name (.env -> notes.txt) shows up
+	// as one section naming both paths, which stripSecretHunks drops as a
+	// whole; as a deletion plus an addition, the addition would carry the
+	// secret content under the new name.
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", base, "--"}
 	safe := filterSecrets(paths)
 	if len(paths) > 0 && len(safe) == 0 {
 		return "", nil
 	}
-	args = append(args, safe...)
+	st, stErr := g.Status(ctx)
+	if len(paths) > 0 {
+		// Secret paths stay in the pathspec, and every changed secret
+		// path joins it, so that a rename from or to a secret file is
+		// paired (and then dropped) rather than shown as a plain addition.
+		args = append(args, paths...)
+		for _, c := range st {
+			if security.IsSecretPath(c.Path) {
+				args = append(args, c.Path)
+			}
+		}
+	}
 	out, err := g.Run(ctx, args...)
 	if err != nil {
 		return "", err
 	}
 	diff := stripSecretHunks(string(out))
-	st, err := g.Status(ctx)
-	if err != nil {
+	if stErr != nil {
 		return diff, nil
 	}
 	want := map[string]bool{}
@@ -287,12 +456,12 @@ func (g *Git) Diff(ctx context.Context, base string, paths []string) (string, er
 		if !fi.Mode().IsRegular() {
 			continue
 		}
-		content, err := os.ReadFile(full)
+		content, size, err := readUntracked(full, fi)
 		if err != nil || bytes.IndexByte(content, 0) >= 0 {
 			continue
 		}
-		if len(content) > 200<<10 {
-			fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file (untracked, %d bytes, too large to include)\n", c.Path, c.Path, len(content))
+		if size > maxUntrackedDiff {
+			fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file (untracked, %d bytes, too large to include)\n", c.Path, c.Path, size)
 			continue
 		}
 		fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file (untracked)\n--- /dev/null\n+++ b/%s\n", c.Path, c.Path, c.Path)
@@ -301,6 +470,45 @@ func (g *Git) Diff(ctx context.Context, base string, paths []string) (string, er
 		}
 	}
 	return b.String(), nil
+}
+
+// maxUntrackedDiff is the largest untracked file whose content Diff
+// includes; larger files are listed by size only.
+const maxUntrackedDiff = 200 << 10
+
+// binarySniff is how much of a too-large file is read to tell text from
+// binary (as git does, by looking for a NUL byte).
+const binarySniff = 8000
+
+// readUntracked returns the content of the regular file full (Lstat info
+// fi) and its size. Only files up to maxUntrackedDiff are read whole; for
+// larger ones just the first binarySniff bytes are returned, so a huge file
+// is never loaded into memory.
+func readUntracked(full string, fi os.FileInfo) ([]byte, int64, error) {
+	f, err := openRegular(full, fi)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	limit := int64(maxUntrackedDiff)
+	if fi.Size() > limit {
+		limit = binarySniff
+	}
+	// Read one byte more than the limit to notice a file that grew.
+	content, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	size := fi.Size()
+	if int64(len(content)) > limit {
+		content = content[:limit]
+		if size <= maxUntrackedDiff {
+			size = maxUntrackedDiff + 1 // grew past the limit while being read
+		}
+	} else if fi.Size() <= maxUntrackedDiff {
+		size = int64(len(content))
+	}
+	return content, size, nil
 }
 
 // Empty tree object ids for the two object formats git supports.
@@ -328,27 +536,176 @@ func filterSecrets(paths []string) []string {
 	return out
 }
 
-// stripSecretHunks removes per-file diff sections for secret files.
+// stripSecretHunks removes per-file diff sections for secret files. A
+// section is dropped when any path it names (in its "diff --git" header,
+// ---/+++ lines or rename/copy headers) is a secret path; paths with spaces
+// and C-quoted paths (special characters) are decoded first.
 func stripSecretHunks(diff string) string {
 	if diff == "" {
 		return diff
 	}
 	var b strings.Builder
-	skip := false
-	for _, l := range strings.SplitAfter(diff, "\n") {
-		if strings.HasPrefix(l, "diff --git ") {
-			fields := strings.Fields(l)
-			skip = len(fields) >= 4 && security.IsSecretPath(strings.TrimPrefix(fields[3], "b/"))
-			if skip {
-				b.WriteString(strings.TrimRight(l, "\n") + "\n[secret file diff omitted]\n")
+	lines := strings.SplitAfter(diff, "\n")
+	for i := 0; i < len(lines); {
+		if !strings.HasPrefix(lines[i], "diff --git ") {
+			b.WriteString(lines[i])
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(lines) && !strings.HasPrefix(lines[end], "diff --git ") {
+			end++
+		}
+		if sectionHasSecret(lines[i:end]) {
+			b.WriteString(strings.TrimRight(lines[i], "\n") + "\n[secret file diff omitted]\n")
+		} else {
+			for _, l := range lines[i:end] {
+				b.WriteString(l)
 			}
 		}
-		if !skip {
-			b.WriteString(l)
-		}
+		i = end
 	}
 	return b.String()
 }
+
+// sectionHasSecret reports whether one file's section of a diff names a
+// secret path.
+func sectionHasSecret(sec []string) bool {
+	for _, p := range diffHeaderPaths(strings.TrimSuffix(strings.TrimPrefix(sec[0], "diff --git "), "\n")) {
+		if security.IsSecretPath(p) {
+			return true
+		}
+	}
+	for _, l := range sec[1:] {
+		l = strings.TrimSuffix(l, "\n")
+		if strings.HasPrefix(l, "@@") {
+			break // hunk content follows; extended headers are over
+		}
+		var raw string
+		switch {
+		case strings.HasPrefix(l, "--- "), strings.HasPrefix(l, "+++ "):
+			raw = strings.TrimSuffix(l[4:], "\t") // git adds a tab after names with spaces
+			if raw == "/dev/null" {
+				continue
+			}
+			raw = trimDiffPrefix(unquoteOrRaw(raw))
+		case strings.HasPrefix(l, "rename from "), strings.HasPrefix(l, "rename to "),
+			strings.HasPrefix(l, "copy from "), strings.HasPrefix(l, "copy to "):
+			_, rest, _ := strings.Cut(l, " ")
+			_, rest, _ = strings.Cut(rest, " ")
+			raw = unquoteOrRaw(rest)
+		default:
+			continue
+		}
+		if security.IsSecretPath(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+// diffHeaderPaths returns the candidate paths named by the rest of a
+// "diff --git " header line. Unquoted names may contain spaces, so the
+// header is ambiguous in general: every split at " b/" is returned, which
+// is conservative for a secret check.
+func diffHeaderPaths(rest string) []string {
+	if strings.HasPrefix(rest, `"`) {
+		a, tail, ok := cUnquote(rest)
+		if !ok {
+			return nil
+		}
+		tail = strings.TrimPrefix(tail, " ")
+		bp := unquoteOrRaw(tail)
+		return []string{trimDiffPrefix(a), trimDiffPrefix(bp)}
+	}
+	var out []string
+	// "a/<name> b/<name>": an unquoted a-name followed by a quoted b-name.
+	if i := strings.Index(rest, ` "`); i >= 0 {
+		if bp, tail, ok := cUnquote(rest[i+1:]); ok && tail == "" {
+			out = append(out, trimDiffPrefix(rest[:i]), trimDiffPrefix(bp))
+		}
+	}
+	for i := 0; ; {
+		j := strings.Index(rest[i:], " b/")
+		if j < 0 {
+			break
+		}
+		j += i
+		out = append(out, trimDiffPrefix(rest[:j]), rest[j+3:])
+		i = j + 1
+	}
+	if len(out) == 0 {
+		out = append(out, trimDiffPrefix(rest))
+	}
+	return out
+}
+
+func trimDiffPrefix(p string) string {
+	if strings.HasPrefix(p, "a/") || strings.HasPrefix(p, "b/") {
+		return p[2:]
+	}
+	return p
+}
+
+// unquoteOrRaw decodes s when it is a complete C-quoted string, else returns
+// it unchanged.
+func unquoteOrRaw(s string) string {
+	if u, tail, ok := cUnquote(s); ok && tail == "" {
+		return u
+	}
+	return s
+}
+
+// cUnquote decodes the C-style quoted string git writes for names with
+// special characters ("a/\303\251.env"), returning the decoded value and the
+// text after the closing quote.
+func cUnquote(s string) (string, string, bool) {
+	if !strings.HasPrefix(s, `"`) {
+		return "", s, false
+	}
+	var b []byte
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '"':
+			return string(b), s[i+1:], true
+		case '\\':
+			i++
+			if i >= len(s) {
+				return "", s, false
+			}
+			switch e := s[i]; e {
+			case 'a':
+				b = append(b, '\a')
+			case 'b':
+				b = append(b, '\b')
+			case 'f':
+				b = append(b, '\f')
+			case 'n':
+				b = append(b, '\n')
+			case 'r':
+				b = append(b, '\r')
+			case 't':
+				b = append(b, '\t')
+			case 'v':
+				b = append(b, '\v')
+			case '0', '1', '2', '3':
+				if i+2 >= len(s) || !isOctal(s[i+1]) || !isOctal(s[i+2]) {
+					return "", s, false
+				}
+				b = append(b, (e-'0')<<6|(s[i+1]-'0')<<3|(s[i+2]-'0'))
+				i += 2
+			default:
+				b = append(b, e) // \\ and \"
+			}
+		default:
+			b = append(b, c)
+		}
+	}
+	return "", s, false
+}
+
+func isOctal(c byte) bool { return c >= '0' && c <= '7' }
 
 // AddWorktree creates an isolated worktree at dir on a new branch.
 func (g *Git) AddWorktree(ctx context.Context, dir, branch string) error {

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -107,8 +108,9 @@ func TestPrepareInheritedEverything(t *testing.T) {
 		t.Fatalf("servers %v, want %v", in.MCPServers, want)
 	}
 	profile, _ := r.ProfileDir(a)
-	if want := filepath.Join(profile, InheritDirName, "mcp.json"); in.MCPConfig != want {
-		t.Fatalf("mcp config %q, want %q", in.MCPConfig, want)
+	if dir, name := filepath.Split(in.MCPConfig); filepath.Clean(dir) != filepath.Join(profile, InheritDirName) ||
+		!strings.HasPrefix(name, inheritedMCPPrefix) || !strings.HasSuffix(name, ".json") {
+		t.Fatalf("mcp config %q, want %s/mcp-<hash>.json", in.MCPConfig, filepath.Join(profile, InheritDirName))
 	}
 	var cfg struct {
 		MCPServers map[string]map[string]any `json:"mcpServers"`
@@ -128,7 +130,13 @@ func TestPrepareInheritedEverything(t *testing.T) {
 	if want := []string{"a@mkt", "c@mkt"}; !reflect.DeepEqual(in.Plugins, want) {
 		t.Fatalf("plugins %v, want %v", in.Plugins, want)
 	}
-	personalPlugin := filepath.Join(profile, InheritDirName, personalPluginDir)
+	if len(in.PluginDirs) != 3 {
+		t.Fatalf("plugin dirs %v", in.PluginDirs)
+	}
+	personalPlugin := in.PluginDirs[2]
+	if dir, name := filepath.Split(personalPlugin); filepath.Clean(dir) != filepath.Join(profile, InheritDirName) || !strings.HasPrefix(name, personalPluginDir+"-") {
+		t.Fatalf("personal plugin %q", personalPlugin)
+	}
 	if want := []string{f.pluginA, f.pluginC, personalPlugin}; !reflect.DeepEqual(in.PluginDirs, want) {
 		t.Fatalf("plugin dirs %v, want %v", in.PluginDirs, want)
 	}
@@ -179,15 +187,16 @@ func TestPrepareInheritedOptionsAndOtherProject(t *testing.T) {
 	if err != nil || in.MCPConfig == "" {
 		t.Fatalf("%v %+v", err, in)
 	}
-	// Turning everything off removes what an earlier run generated.
+	// Turning everything off passes nothing on, but keeps what an earlier
+	// (possibly still running) run uses.
+	first := in
 	in, err = r.PrepareInherited(a, f.personal, []string{f.project}, InheritOptions{})
 	if err != nil || !in.Empty() {
 		t.Fatalf("%v %+v", err, in)
 	}
-	profile, _ := r.ProfileDir(a)
-	for _, p := range []string{"mcp.json", personalPluginDir} {
-		if _, err := os.Stat(filepath.Join(profile, InheritDirName, p)); !os.IsNotExist(err) {
-			t.Fatalf("%s left behind: %v", p, err)
+	for _, p := range append([]string{first.MCPConfig}, first.PluginDirs...) {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("%s removed while another run may use it: %v", p, err)
 		}
 	}
 	// In another project only user-scope items apply.
@@ -327,5 +336,131 @@ func TestMCPServersNeedingApproval(t *testing.T) {
 		[]string{"Read", "mcp__blender", "mcp__exa__web_search", "mcp__blenderx"})
 	if want := []string{"Roblox_Studio"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v, want %v", got, want)
+	}
+}
+
+// Runs of one account in parallel processes must never change or delete a
+// file another run passed to Claude Code (audit H21).
+func TestPrepareInheritedParallelRunsDoNotClobber(t *testing.T) {
+	f := newPersonalFixture(t)
+	r := openTemp(t)
+	a, _ := r.Add(AddOptions{Provider: ProviderClaude, ID: "claude-max-1"})
+	// Run 1 in the project (local-scope server included).
+	in1, err := r.PrepareInherited(a, f.personal, []string{f.project}, allInherit())
+	if err != nil || in1.MCPConfig == "" {
+		t.Fatalf("%v %+v", err, in1)
+	}
+	before, _ := os.ReadFile(in1.MCPConfig)
+	// Run 2 elsewhere (another server set), from a second process's view
+	// of the registry.
+	r2, _, err := Open(r.Dir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in2, err := r2.PrepareInherited(a, f.personal, []string{t.TempDir()}, allInherit())
+	if err != nil || in2.MCPConfig == "" {
+		t.Fatalf("%v %+v", err, in2)
+	}
+	if in2.MCPConfig == in1.MCPConfig {
+		t.Fatalf("different server sets share %s", in1.MCPConfig)
+	}
+	// Run 3 is read-only: no MCP servers.
+	in3, err := r2.PrepareInherited(a, f.personal, []string{f.project}, InheritOptions{Plugins: true, Personal: true})
+	if err != nil || in3.MCPConfig != "" {
+		t.Fatalf("%v %+v", err, in3)
+	}
+	if after, err := os.ReadFile(in1.MCPConfig); err != nil || string(after) != string(before) {
+		t.Fatalf("run 1's MCP config changed or vanished: %v", err)
+	}
+	// Run 4 has changed personal skills: a new copy, the old one is kept.
+	skill := filepath.Join(f.personal.ConfigDir, "skills", "hello", "SKILL.md")
+	writeFile(t, skill, "changed")
+	later := time.Now().Add(time.Minute)
+	os.Chtimes(skill, later, later)
+	in4, err := r.PrepareInherited(a, f.personal, []string{f.project}, allInherit())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, cur := in1.PluginDirs[len(in1.PluginDirs)-1], in4.PluginDirs[len(in4.PluginDirs)-1]
+	if old == cur {
+		t.Fatal("changed personal files reused the old copy")
+	}
+	if b, _ := os.ReadFile(filepath.Join(old, "skills", "hello", "SKILL.md")); !strings.Contains(string(b), "Say hi.") {
+		t.Fatalf("run 1's personal plugin changed: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(cur, "skills", "hello", "SKILL.md")); string(b) != "changed" {
+		t.Fatalf("new copy not updated: %q", b)
+	}
+}
+
+func TestPrepareInheritedConcurrent(t *testing.T) {
+	f := newPersonalFixture(t)
+	r := openTemp(t)
+	a, _ := r.Add(AddOptions{Provider: ProviderClaude, ID: "claude-max-1"})
+	var wg sync.WaitGroup
+	results := make([]Inherited, 8)
+	errs := make([]error, len(results))
+	for i := range results {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			reg, _, err := Open(r.Dir())
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			results[i], errs[i] = reg.PrepareInherited(a, f.personal, []string{f.project}, allInherit())
+		}(i)
+	}
+	wg.Wait()
+	for i, in := range results {
+		if errs[i] != nil || len(in.Problems) != 0 {
+			t.Fatalf("run %d: %v %v", i, errs[i], in.Problems)
+		}
+		if in.MCPConfig != results[0].MCPConfig || !reflect.DeepEqual(in.PluginDirs, results[0].PluginDirs) {
+			t.Fatalf("run %d got other files: %+v vs %+v", i, in, results[0])
+		}
+		if _, err := os.Stat(filepath.Join(in.PluginDirs[len(in.PluginDirs)-1], "commands", "ship.md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPruneInheritedRemovesOnlyAbandoned(t *testing.T) {
+	base := filepath.Join(t.TempDir(), InheritDirName)
+	old := time.Now().Add(-inheritedStaleAfter - time.Hour)
+	mk := func(name string, dir, stale bool) string {
+		p := filepath.Join(base, name)
+		if dir {
+			writeFile(t, filepath.Join(p, fingerprintFile), "fp")
+			if stale {
+				os.Chtimes(filepath.Join(p, fingerprintFile), old, old)
+			}
+		} else {
+			writeFile(t, p, "{}")
+		}
+		if stale {
+			os.Chtimes(p, old, old)
+		}
+		return p
+	}
+	staleMCP := mk("mcp-0123456789abcdef.json", false, true)
+	legacyMCP := mk(legacyMCPFile, false, true)
+	legacyPlugin := mk(personalPluginDir, true, true)
+	stalePlugin := mk(personalPluginDir+"-0123456789abcdef", true, true)
+	keptStale := mk("mcp-fedcba9876543210.json", false, true)
+	freshMCP := mk("mcp-1111111111111111.json", false, false)
+	freshPlugin := mk(personalPluginDir+"-2222222222222222", true, false)
+	foreign := mk("notes.txt", false, true)
+	pruneInherited(base, map[string]bool{filepath.Base(keptStale): true}, time.Now().Add(-inheritedStaleAfter))
+	for _, p := range []string{staleMCP, legacyMCP, legacyPlugin, stalePlugin} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s not pruned: %v", p, err)
+		}
+	}
+	for _, p := range []string{keptStale, freshMCP, freshPlugin, foreign} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("%s pruned: %v", p, err)
+		}
 	}
 }

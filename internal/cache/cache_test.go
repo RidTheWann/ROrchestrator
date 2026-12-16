@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -102,7 +103,8 @@ func TestStoragePutGetAndAtomicPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("entry file missing: %v", err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	// Windows has no Unix permission bits (files report 0666).
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Errorf("perm = %o, want 0600", st.Mode().Perm())
 	}
 

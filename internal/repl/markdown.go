@@ -63,8 +63,27 @@ func (m *mdRenderer) Line(line string) string {
 	if b := bulletRe.FindStringSubmatch(line); b != nil {
 		line = b[1] + bullet + " " + b[2]
 	}
-	line = boldRe.ReplaceAllStringFunc(line, func(s string) string { return m.out.Bold(s[2 : len(s)-2]) })
-	return inlineCodeRe.ReplaceAllStringFunc(line, func(s string) string { return m.out.Cyan(s) })
+	return m.inline(line)
+}
+
+// inline styles inline code spans and, outside them only, bold text: the
+// text of a code span is shown as written (`**/*.go` keeps its asterisks).
+func (m *mdRenderer) inline(line string) string {
+	var b strings.Builder
+	for {
+		loc := inlineCodeRe.FindStringIndex(line)
+		if loc == nil {
+			b.WriteString(m.emphasis(line))
+			return b.String()
+		}
+		b.WriteString(m.emphasis(line[:loc[0]]))
+		b.WriteString(m.out.Cyan(line[loc[0]:loc[1]]))
+		line = line[loc[1]:]
+	}
+}
+
+func (m *mdRenderer) emphasis(s string) string {
+	return boldRe.ReplaceAllStringFunc(s, func(s string) string { return m.out.Bold(s[2 : len(s)-2]) })
 }
 
 func (m *mdRenderer) diffLine(line string) string {

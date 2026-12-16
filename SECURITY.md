@@ -2,8 +2,9 @@
 
 ## Supported versions
 
-ROrchestrator is pre-1.0. Security fixes go into the latest release and the
-`main` branch.
+Security fixes go into the latest release and the `main` branch. Only the
+latest 1.x release is supported; please upgrade (`RO update`, or re-run the
+installer) before reporting a problem in an older version.
 
 ## Reporting a vulnerability
 

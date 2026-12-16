@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -84,8 +85,7 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 		_, err := io.Copy(out, stdout)
 		return err
 	})
-	res.Stdout = out.Bytes()
-	res.StdoutTruncated = out.truncated
+	res.Stdout, res.StdoutTruncated = out.snapshot()
 	return res, err
 }
 
@@ -120,8 +120,17 @@ func run(ctx context.Context, spec Spec, consume func(io.Reader) error) (Result,
 	if spec.Stdin != nil {
 		cmd.Stdin = spec.Stdin
 	}
-	setProcessGroup(cmd)
-	cmd.Cancel = func() error { return terminateGroup(cmd, spec.KillGrace) }
+	grp := newProcGroup()
+	grp.prepare(cmd)
+	// interrupted records that the run was stopped because ctx ended while
+	// the process was still running (os/exec calls Cancel only then). A
+	// deadline that passes after the process exited on its own is not a
+	// timeout.
+	var interrupted atomic.Bool
+	cmd.Cancel = func() error {
+		interrupted.Store(true)
+		return grp.terminate(cmd, spec.KillGrace)
+	}
 	cmd.WaitDelay = spec.KillGrace + 2*time.Second
 
 	// Pipes are created here rather than with StdoutPipe so that Wait returns
@@ -146,7 +155,16 @@ func run(ctx context.Context, spec Spec, consume func(io.Reader) error) (Result,
 	if startErr != nil {
 		outR.Close()
 		errR.Close()
+		grp.release(cmd)
 		return Result{ExitCode: -1}, fmt.Errorf("start %s: %w", spec.Path, startErr)
+	}
+	defer grp.release(cmd)
+	if err := grp.started(cmd); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		outR.Close()
+		errR.Close()
+		return Result{ExitCode: -1}, fmt.Errorf("start %s: %w", spec.Path, err)
 	}
 
 	stderr := &tailBuffer{max: spec.MaxStderr}
@@ -169,17 +187,22 @@ func run(ctx context.Context, spec Spec, consume func(io.Reader) error) (Result,
 	// Stop whatever the process left running in its group (background
 	// children), then collect the rest of the output. A child that ignores
 	// SIGTERM is killed; if the output still does not end, stop reading.
-	stopLeftovers(cmd, false)
+	grp.stopLeftovers(cmd, false)
 	readersDone := waitDone(spec.KillGrace, outDone, errDone)
 	if !readersDone {
-		stopLeftovers(cmd, true)
+		grp.stopLeftovers(cmd, true)
 		readersDone = waitDone(2*time.Second, outDone, errDone)
+	}
+	if !readersDone {
+		// Something outside the process tree still holds the output open.
+		// Closing unblocks the readers on Unix; a synchronous pipe read on
+		// Windows needs its pending I/O cancelled first.
+		abortPipeRead(outR)
+		abortPipeRead(errR)
 	}
 	outR.Close()
 	errR.Close()
 	if !readersDone {
-		// Closing unblocks the readers on Unix; where it cannot (a
-		// synchronous pipe on Windows), give up on them after a short wait.
 		readersDone = waitDone(2*time.Second, outDone, errDone)
 	}
 	stderrBytes, stderrTruncated := stderr.snapshot()
@@ -191,6 +214,9 @@ func run(ctx context.Context, spec Spec, consume func(io.Reader) error) (Result,
 		Signal:          termSignal(cmd),
 	}
 	switch {
+	case !interrupted.Load():
+		// The process finished on its own, even if a context ended while
+		// the remaining output was being collected.
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
 		res.TimedOut = true
 		return res, fmt.Errorf("%w after %s", ErrTimeout, spec.Timeout)
@@ -273,10 +299,13 @@ func readLines(r io.Reader, max int, fn func([]byte, bool)) error {
 
 // tailBuffer is a size-bounded writer. With keepHead it keeps the first max
 // bytes; otherwise it keeps the last max bytes (useful for stderr where the
-// final error is what matters).
+// final error is what matters) in a fixed-size ring, so a process that
+// writes far more than max costs no more than max bytes of memory and no
+// reallocation per write.
 type tailBuffer struct {
 	mu        sync.Mutex
-	buf       []byte
+	buf       []byte // keepHead: the head; otherwise the ring (len <= max)
+	start     int    // ring only: index of the oldest byte once len(buf) == max
 	max       int
 	keepHead  bool
 	truncated bool
@@ -286,7 +315,17 @@ type tailBuffer struct {
 func (t *tailBuffer) snapshot() ([]byte, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return append([]byte(nil), t.buf...), t.truncated
+	return t.ordered(), t.truncated
+}
+
+// ordered returns a copy of the kept bytes, oldest first. t.mu must be held.
+func (t *tailBuffer) ordered() []byte {
+	if t.keepHead || len(t.buf) < t.max || t.start == 0 {
+		return append([]byte(nil), t.buf...)
+	}
+	out := make([]byte, 0, len(t.buf))
+	out = append(out, t.buf[t.start:]...)
+	return append(out, t.buf[:t.start]...)
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
@@ -306,16 +345,44 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 		t.buf = append(t.buf, p...)
 		return n, nil
 	}
-	t.buf = append(t.buf, p...)
-	if len(t.buf) > t.max {
-		t.buf = append([]byte(nil), t.buf[len(t.buf)-t.max:]...)
-		t.truncated = true
+	if n == 0 {
+		return 0, nil
 	}
+	if t.max <= 0 {
+		t.truncated = true
+		return n, nil
+	}
+	if len(p) >= t.max {
+		// Only the end of p survives.
+		t.truncated = t.truncated || len(t.buf) > 0 || len(p) > t.max
+		if cap(t.buf) < t.max {
+			t.buf = make([]byte, t.max)
+		}
+		t.buf = t.buf[:t.max]
+		copy(t.buf, p[len(p)-t.max:])
+		t.start = 0
+		return n, nil
+	}
+	if room := t.max - len(t.buf); room > 0 {
+		// Still filling up.
+		if len(p) <= room {
+			t.buf = append(t.buf, p...)
+			return n, nil
+		}
+		t.buf = append(t.buf, p[:room]...)
+		p = p[room:]
+		t.start = 0
+	}
+	// Full: overwrite the oldest bytes.
+	t.truncated = true
+	c := copy(t.buf[t.start:], p)
+	copy(t.buf, p[c:])
+	t.start = (t.start + len(p)) % t.max
 	return n, nil
 }
 
 func (t *tailBuffer) Bytes() []byte {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return append([]byte(nil), t.buf...)
+	return t.ordered()
 }

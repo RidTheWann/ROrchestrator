@@ -2,6 +2,7 @@ package repl
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -16,9 +17,24 @@ import (
 	"golang.org/x/term"
 )
 
-// escapeSeqTimeout is how long the editor waits after a lone ESC (0x1b) byte
-// for trailing CSI/SS3 sequence bytes before treating it as a standalone Esc.
-const escapeSeqTimeout = 35 * time.Millisecond
+// escapeSeqTimeout is how long the editor (and the dock) waits after a lone
+// ESC (0x1b) byte for trailing CSI/SS3 sequence bytes before treating it as
+// a standalone Esc: a sequence can arrive split across reads (ssh, slow
+// terminals).
+const escapeSeqTimeout = 50 * time.Millisecond
+
+// escapeSeqContTimeout is how long the editor waits for the rest of a key
+// sequence once it has begun ("ESC [" seen): a sequence is never mistaken
+// for typed text because one of its bytes arrived late.
+const escapeSeqContTimeout = 250 * time.Millisecond
+
+// pasteEndTimeout bounds the wait for the bytes of the end-of-paste marker
+// ("ESC [201~") inside a bracketed paste.
+const pasteEndTimeout = 500 * time.Millisecond
+
+// inputPollInterval is how often the editor, while waiting for a key,
+// checks whether it should stop (context canceled) or redraw (resize).
+const inputPollInterval = 100 * time.Millisecond
 
 // ErrInterrupted is returned when the user presses Ctrl+C while editing input.
 var ErrInterrupted = errors.New("input interrupted")
@@ -47,6 +63,9 @@ type Editor struct {
 	// draft is put in the input when the next line is read (text typed
 	// while a task ran).
 	draft string
+	// ctx, while a prompt is read with ReadPromptContext, stops the read
+	// when canceled (SIGTERM at the prompt).
+	ctx context.Context
 }
 
 // SetDraft puts text in the input the next time a line is read.
@@ -189,6 +208,20 @@ func (e *Editor) Height() int {
 //   - Alt+Enter or Ctrl+J in interactive TTY mode, or
 //   - bracketed paste in interactive TTY mode.
 func (e *Editor) ReadPrompt(prompt, contPrompt string) (string, error) {
+	return e.ReadPromptContext(context.Background(), prompt, contPrompt)
+}
+
+// ReadPromptContext is ReadPrompt that gives up when ctx is canceled: in
+// interactive mode the terminal is restored and ctx's error returned.
+func (e *Editor) ReadPromptContext(ctx context.Context, prompt, contPrompt string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	e.ctx = ctx
+	defer func() { e.ctx = nil }()
 	if !e.interactive {
 		return e.readPlain(prompt, contPrompt)
 	}
@@ -375,7 +408,7 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 
 	var fv *frameView
 	if e.frame != nil {
-		fv = &frameView{f: e.frame}
+		fv = &frameView{f: e.frame, width: e.Width}
 	}
 
 	redraw = func() {
@@ -478,8 +511,33 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 		e.ttyReader = bufio.NewReader(e.inFile)
 	}
 	reader := e.ttyReader
+	ctx := e.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	resize := newResizeWatch(e.Width)
+	defer resize.stop()
+	// nextByte waits for a key without blocking in read: it gives up when
+	// ctx is canceled and redraws the input when the terminal is resized.
+	nextByte := func() (byte, error) {
+		for reader.Buffered() == 0 {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			if waitForInput(e.inFile, inputPollInterval) {
+				break
+			}
+			if resize.resized() {
+				redraw()
+			}
+		}
+		return reader.ReadByte()
+	}
+	// pasteCR is set after a pasted "\r", so the "\n" of a "\r\n" line
+	// break does not start a second line.
+	pasteCR := false
 	for {
-		b, err := reader.ReadByte()
+		b, err := nextByte()
 		if err != nil {
 			finishLine()
 			return "", false, err
@@ -487,18 +545,24 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 
 		// During bracketed paste, accumulate text verbatim (newlines join lines).
 		if inPaste {
+			afterCR := pasteCR
+			pasteCR = false
 			if b == 0x1b {
-				seq := readEscapeSeq(reader, e.inFile)
+				seq := readEscapeSeqTimeout(reader, e.inFile, pasteEndTimeout, pasteEndTimeout)
 				if seq == "[201~" {
 					inPaste = false
 					redraw()
 					continue
 				}
 			}
+			if b == '\n' && afterCR {
+				continue
+			}
 			if b == '\r' || b == '\n' {
 				pastedLines = append(pastedLines, string(buf))
 				buf = nil
 				cursor = 0
+				pasteCR = b == '\r'
 				continue
 			}
 			r := readUTF8Rune(b, reader)
@@ -613,8 +677,9 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 			return string(buf), false, nil
 
 		case '\n': // Ctrl+J -> multiline continuation
-			submitLine(string(buf))
-			return string(buf), true, nil
+			text := strings.Join(append(pastedLines, string(buf)), "\n")
+			submitLine(text)
+			return text, true, nil
 
 		case 0x7f, 0x08: // Backspace
 			if cursor > 0 {
@@ -747,8 +812,9 @@ func (e *Editor) readLineRaw(prompt string, first bool) (string, bool, error) {
 			case "[200~": // Bracketed paste start
 				inPaste = true
 			case "\r", "\n": // Alt+Enter -> multiline continuation
-				submitLine(string(buf))
-				return string(buf), true, nil
+				text := strings.Join(append(pastedLines, string(buf)), "\n")
+				submitLine(text)
+				return text, true, nil
 			case "[A": // Up
 				if e.history != nil {
 					if prev, ok := e.history.Prev(string(buf)); ok {
@@ -834,8 +900,16 @@ func readByteWithTimeout(r *bufio.Reader, inFile *os.File, timeout time.Duration
 	return b, err == nil
 }
 
+// readEscapeSeq reads the rest of a key sequence after ESC ("" for a lone
+// Esc).
 func readEscapeSeq(r *bufio.Reader, inFile *os.File) string {
-	b1, ok := readByteWithTimeout(r, inFile, escapeSeqTimeout)
+	return readEscapeSeqTimeout(r, inFile, escapeSeqTimeout, escapeSeqContTimeout)
+}
+
+// readEscapeSeqTimeout is readEscapeSeq with the wait for the byte after ESC
+// (first) and for the bytes of a sequence once begun (cont).
+func readEscapeSeqTimeout(r *bufio.Reader, inFile *os.File, first, cont time.Duration) string {
+	b1, ok := readByteWithTimeout(r, inFile, first)
 	if !ok {
 		return ""
 	}
@@ -846,7 +920,7 @@ func readEscapeSeq(r *bufio.Reader, inFile *os.File) string {
 		var sb strings.Builder
 		sb.WriteByte('[')
 		for i := 0; i < 8; i++ {
-			b, ok := readByteWithTimeout(r, inFile, escapeSeqTimeout)
+			b, ok := readByteWithTimeout(r, inFile, cont)
 			if !ok {
 				break
 			}
@@ -858,7 +932,7 @@ func readEscapeSeq(r *bufio.Reader, inFile *os.File) string {
 		return sb.String()
 	}
 	if b1 == 'O' {
-		b2, ok := readByteWithTimeout(r, inFile, escapeSeqTimeout)
+		b2, ok := readByteWithTimeout(r, inFile, cont)
 		if !ok {
 			return "O"
 		}
@@ -902,27 +976,6 @@ func insertRune(buf []rune, idx int, r rune) []rune {
 	return buf
 }
 
-// visibleLen returns the printable column width of s, stripping ANSI escape
-// sequences.
-func visibleLen(s string) int {
-	inEsc := false
-	n := 0
-	for _, r := range s {
-		if inEsc {
-			if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
-				inEsc = false
-			}
-			continue
-		}
-		if r == 0x1b {
-			inEsc = true
-			continue
-		}
-		n += runeWidth(r)
-	}
-	return n
-}
-
 func runeDisplayLen(rs []rune) int {
 	n := 0
 	for _, r := range rs {
@@ -931,37 +984,27 @@ func runeDisplayLen(rs []rune) int {
 	return n
 }
 
-func runeWidth(r rune) int {
-	if r < 0x20 || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
-		return 0
-	}
-	// Wide East Asian / emoji code points occupy 2 terminal columns.
-	if r >= 0x1100 && (r <= 0x115f || r == 0x2329 || r == 0x232a ||
-		(r >= 0x2e80 && r <= 0xa4cf && r != 0x303f) ||
-		(r >= 0xac00 && r <= 0xd7a3) ||
-		(r >= 0xf900 && r <= 0xfaff) ||
-		(r >= 0xfe10 && r <= 0xfe19) ||
-		(r >= 0xfe30 && r <= 0xfe6f) ||
-		(r >= 0xff00 && r <= 0xff60) ||
-		(r >= 0xffe0 && r <= 0xffe6) ||
-		(r >= 0x1f300 && r <= 0x1f9ff)) {
-		return 2
-	}
-	return 1
-}
-
+// longestCommonPrefix returns the longest prefix shared by every string in
+// ss, never ending in the middle of a UTF-8 character.
 func longestCommonPrefix(ss []string) string {
 	if len(ss) == 0 {
 		return ""
 	}
 	p := ss[0]
 	for _, s := range ss[1:] {
-		for !strings.HasPrefix(s, p) {
-			if p == "" {
-				return ""
-			}
-			p = p[:len(p)-1]
+		n := 0
+		for n < len(p) && n < len(s) && p[n] == s[n] {
+			n++
 		}
+		p = p[:n]
+	}
+	// Back off to a character boundary: drop the bytes of a character the
+	// strings start alike but end differently.
+	for len(p) > 0 {
+		if r, size := utf8.DecodeLastRuneInString(p); r != utf8.RuneError || size != 1 {
+			break
+		}
+		p = p[:len(p)-1]
 	}
 	return p
 }

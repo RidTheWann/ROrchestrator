@@ -544,9 +544,16 @@ func Default() *Config {
 	}
 }
 
-// ValidEffort reports whether s is a recognized effort level.
+// NormalizeEffort returns the canonical spelling of an effort level:
+// surrounding space trimmed and lower case ("High " becomes "high").
+func NormalizeEffort(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// ValidEffort reports whether s is a recognized effort level, ignoring case
+// and surrounding space. Use NormalizeEffort for the value to pass on.
 func ValidEffort(s string) bool {
-	switch s {
+	switch NormalizeEffort(s) {
 	case "low", "medium", "high", "xhigh", "max":
 		return true
 	}
@@ -771,17 +778,25 @@ func validAccountID(id string) bool {
 }
 
 // forbiddenExtraArg blocks flags that would silently bypass permission
-// controls, authentication handling, or flags ROrchestrator manages itself.
+// controls, authentication or account handling, widen what an agent can
+// reach (extra directories, MCP servers, plugins, the browser), replace the
+// prompts ROrchestrator sends, or that ROrchestrator manages itself. Both
+// `--flag value` and `--flag=value` spellings are caught.
 func forbiddenExtraArg(a string) bool {
 	l := strings.ToLower(strings.TrimSpace(a))
-	if strings.Contains(l, "dangerously") || strings.Contains(l, "bypasspermissions") {
+	if strings.Contains(l, "dangerously") || strings.Contains(l, "bypasspermissions") ||
+		strings.Contains(l, "bypass-permissions") {
 		return true
 	}
 	name, _, _ := strings.Cut(l, "=")
 	switch name {
 	case "-p", "--print", "--prompt", "--permission-mode", "--mode", "--resume", "-r",
 		"--continue", "-c", "--conversation", "--output-format", "--input-format",
-		"--api-key", "--settings", "--allowedtools", "--allowed-tools":
+		"--api-key", "--settings", "--setting-sources", "--allowedtools", "--allowed-tools",
+		"--disallowedtools", "--disallowed-tools", "--permission-prompt-tool", "--permission-prompts",
+		"--mcp-config", "--strict-mcp-config", "--plugin-dir", "--add-dir", "--chrome", "--no-chrome",
+		"--system-prompt", "--system-prompt-file", "--append-system-prompt", "--append-system-prompt-file",
+		"--session-id", "--fork-session", "--config-dir", "--user-data-dir", "--account", "--profile":
 		return true
 	}
 	return false
