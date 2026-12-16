@@ -992,6 +992,8 @@ func (r *REPL) cmdCompete(parentCtx context.Context, args []string) {
 		KeepWorktrees:  true,
 		ModelOverrides: cloneStringMap(r.modelOverrides),
 		Isolation:      isolation,
+		// Bypass/ultra were confirmed when the REPL entered that mode.
+		ConfirmFull: provider.IsBypass(r.mode()),
 	})
 	tr.Flush()
 	if err != nil {
