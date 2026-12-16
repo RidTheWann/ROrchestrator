@@ -21,25 +21,6 @@ import (
 // ProjectDirName is the per-project data directory.
 const ProjectDirName = ".rorch"
 
-// restrictedKeys are settings a repository-provided project config may only
-// set once the user has explicitly trusted that config. They control which
-// commands run and how much autonomy agents receive, so a cloned repository
-// must not be able to grant them to itself.
-var restrictedKeys = []string{
-	"permissions.policy",
-	"permissions.claude_allowed_tools",
-	"permissions.claude_disallowed_tools",
-	"permissions.allow_personal_tools",
-	"computer",
-	"quality.commands",
-	"quality.command_timeout",
-	"security",
-	"providers.claude.path",
-	"providers.claude.extra_args",
-	"providers.antigravity.path",
-	"providers.antigravity.extra_args",
-}
-
 // Loaded is an effective configuration with its provenance.
 type Loaded struct {
 	*Config
@@ -150,29 +131,28 @@ func Load(projectRoot string) (*Loaded, error) {
 				l.Warnings = append(l.Warnings, fmt.Sprintf("ignored [accounts] from project config %s: account settings are only read from your user config", pp))
 			}
 			if !trusted {
-				for _, k := range restrictedKeys {
-					if deleteKey(raw, k) {
-						l.Warnings = append(l.Warnings, fmt.Sprintf("ignored %q from untrusted project config (run `rorch config trust` after reviewing %s)", k, pp))
-					}
+				// Only allowlisted keys apply before the user trusts the
+				// file: see projectSafeKeys.
+				for _, k := range filterUntrusted(raw) {
+					l.Warnings = append(l.Warnings, fmt.Sprintf("ignored %q from untrusted project config (run `rorch config trust` after reviewing %s)", k, pp))
 				}
 			}
 			var buf bytes.Buffer
 			if err := toml.NewEncoder(&buf).Encode(raw); err != nil {
 				return nil, err
 			}
-			before := captureRestricted(cfg)
-			accountsBefore := cfg.Accounts
+			before := cloneConfig(cfg)
 			if err := decodeOnto(buf.Bytes(), cfg); err != nil {
 				return nil, fmt.Errorf("project config %s: %w", pp, err)
 			}
-			// Defense in depth: whatever spelling reached the decoder, an
-			// untrusted project config cannot change a restricted value.
-			if !reflect.DeepEqual(accountsBefore, cfg.Accounts) {
-				cfg.Accounts = accountsBefore
+			// Defense in depth: whatever spelling reached the decoder, a
+			// project config cannot change account settings, and an
+			// untrusted one only allowlisted settings.
+			if !reflect.DeepEqual(before.Accounts, cfg.Accounts) {
+				cfg.Accounts = before.Accounts
 				l.Warnings = append(l.Warnings, fmt.Sprintf("ignored account settings from project config %s", pp))
 			}
-			if !trusted && !reflect.DeepEqual(before, captureRestricted(cfg)) {
-				before.restore(cfg)
+			if !trusted && restoreUntrusted(cfg, before) {
 				l.Warnings = append(l.Warnings, fmt.Sprintf("ignored restricted settings from untrusted project config (run `rorch config trust` after reviewing %s)", pp))
 			}
 			l.ProjectLoaded = true
@@ -278,80 +258,6 @@ func deleteParts(m map[string]any, parts []string) bool {
 		}
 	}
 	return removed
-}
-
-// restrictedValues holds every setting an untrusted project config may not
-// change, so Load can detect and undo a change however it was spelled.
-type restrictedValues struct {
-	Policy        string
-	Allowed       []string
-	Disallowed    []string
-	PersonalTools bool
-	Computer      Computer
-	Commands      Commands
-	Security      Security
-	Timeout       Duration
-	ProviderPaths map[string]string
-	ProviderArgs  map[string][]string
-}
-
-func cloneStrings(s []string) []string {
-	if s == nil {
-		return nil
-	}
-	return append([]string{}, s...)
-}
-
-func cloneArgv(cmds [][]string) [][]string {
-	if cmds == nil {
-		return nil
-	}
-	out := make([][]string, len(cmds))
-	for i, c := range cmds {
-		out[i] = cloneStrings(c)
-	}
-	return out
-}
-
-func captureRestricted(c *Config) restrictedValues {
-	r := restrictedValues{
-		Policy:        c.Permissions.Policy,
-		Allowed:       cloneStrings(c.Permissions.ClaudeAllowedTools),
-		Disallowed:    cloneStrings(c.Permissions.ClaudeDisallowedTools),
-		PersonalTools: c.Permissions.AllowPersonalTools,
-		Computer:      c.Computer,
-		Commands: Commands{Build: cloneArgv(c.Quality.Commands.Build), Test: cloneArgv(c.Quality.Commands.Test),
-			Lint: cloneArgv(c.Quality.Commands.Lint)},
-		Security:      c.Security,
-		Timeout:       c.Quality.CommandTimeout,
-		ProviderPaths: map[string]string{},
-		ProviderArgs:  map[string][]string{},
-	}
-	for name, p := range c.Providers {
-		if p != nil {
-			r.ProviderPaths[name] = p.Path
-			r.ProviderArgs[name] = cloneStrings(p.ExtraArgs)
-		}
-	}
-	return r
-}
-
-func (r restrictedValues) restore(c *Config) {
-	c.Permissions.Policy = r.Policy
-	c.Permissions.ClaudeAllowedTools = cloneStrings(r.Allowed)
-	c.Permissions.ClaudeDisallowedTools = cloneStrings(r.Disallowed)
-	c.Permissions.AllowPersonalTools = r.PersonalTools
-	c.Computer = r.Computer
-	c.Quality.Commands = Commands{Build: cloneArgv(r.Commands.Build), Test: cloneArgv(r.Commands.Test),
-		Lint: cloneArgv(r.Commands.Lint)}
-	c.Security = r.Security
-	c.Quality.CommandTimeout = r.Timeout
-	for name, p := range c.Providers {
-		if p != nil {
-			p.Path = r.ProviderPaths[name]
-			p.ExtraArgs = cloneStrings(r.ProviderArgs[name])
-		}
-	}
 }
 
 // Encode renders a configuration as TOML.
