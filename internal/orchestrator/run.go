@@ -712,9 +712,12 @@ func (e *Engine) projectSummary(idx *index.Index) string {
 // memorySectionsFor separates stable project-wide architecture decisions and
 // unified instruction files (RO.md, AGENTS.md, CLAUDE.md, .rorch/rules.md —
 // placed in the deterministic prompt prefix) from dynamic task-relevant notes
-// and summaries (placed in the dynamic task section).
+// and summaries (placed in the dynamic task section). Instruction files with
+// prompt-injection findings are marked untrusted: contextpack fences them as
+// data and lists their findings in the security notice.
 func (e *Engine) memorySectionsFor(task string) (conventions, dynamic []contextpack.MemoryItem) {
 	if loadedRules := rules.Load(e.Root); len(loadedRules) > 0 {
+		e.warnRuleFindings(loadedRules)
 		conventions = append(conventions, rules.ToConventions(loadedRules)...)
 	}
 	if !e.Cfg.Context.IncludeMemory {

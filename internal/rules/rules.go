@@ -7,9 +7,11 @@ package rules
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/RidTheWann/ROrchestrator/internal/contextpack"
 	"github.com/RidTheWann/ROrchestrator/internal/security"
@@ -41,11 +43,21 @@ type RuleFile struct {
 
 // Load discovers and reads project instruction files from root in deterministic
 // order, redacting inline secrets and scanning for prompt injection.
+//
+// A candidate is read only when it resolves (following symlinks, including
+// the root itself, e.g. /var -> /private/var on macOS) to a regular file
+// inside the resolved root that is not a secret file: a symlink such as
+// RO.md -> .env is refused, and a dangling symlink is skipped. At most the
+// per-file limit plus one byte is read, so a huge file cannot exhaust memory.
 func Load(root string) []RuleFile {
 	if root == "" {
 		return nil
 	}
 	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return nil
+	}
+	rootReal, err := filepath.EvalSymlinks(rootAbs)
 	if err != nil {
 		return nil
 	}
@@ -55,29 +67,13 @@ func Load(root string) []RuleFile {
 		if total >= maxTotalRuleBytes {
 			break
 		}
-		full := filepath.Join(rootAbs, filepath.FromSlash(rel))
-		// Prevent symlink escapes outside the repository root.
-		if resolved, err := filepath.EvalSymlinks(full); err == nil {
-			if resolved != rootAbs && !strings.HasPrefix(resolved, rootAbs+string(filepath.Separator)) {
-				continue
-			}
-		}
-		info, err := os.Stat(full)
-		if err != nil || info.IsDir() || info.Size() == 0 {
-			continue
-		}
-		raw, err := os.ReadFile(full)
-		if err != nil {
-			continue
-		}
-		truncated := false
 		limit := maxRuleFileBytes
 		if rem := maxTotalRuleBytes - total; rem < limit {
 			limit = rem
 		}
-		if len(raw) > limit {
-			raw = raw[:limit]
-			truncated = true
+		raw, truncated, ok := readRuleFile(rootReal, rel, limit)
+		if !ok {
+			continue
 		}
 		text := strings.TrimSpace(string(raw))
 		if text == "" {
@@ -102,6 +98,50 @@ func Load(root string) []RuleFile {
 	return out
 }
 
+// readRuleFile reads at most limit bytes of the candidate rel under the
+// symlink-resolved rootReal. ok is false when the file is missing, empty, a
+// dangling symlink, not a regular file, outside the root, or a secret file.
+// A truncated result never ends in the middle of a UTF-8 sequence.
+func readRuleFile(rootReal, rel string, limit int) (data []byte, truncated, ok bool) {
+	if limit <= 0 {
+		return nil, false, false
+	}
+	full := filepath.Join(rootReal, filepath.FromSlash(rel))
+	resolved, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return nil, false, false // missing or dangling symlink
+	}
+	relResolved, err := filepath.Rel(rootReal, resolved)
+	if err != nil || relResolved == "." || relResolved == ".." || filepath.IsAbs(relResolved) ||
+		strings.HasPrefix(relResolved, ".."+string(filepath.Separator)) {
+		return nil, false, false // escapes the repository root
+	}
+	if security.IsSecretPath(filepath.ToSlash(relResolved)) {
+		return nil, false, false // e.g. RO.md -> .env
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil, false, false // directories, FIFOs and devices are never read
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		return nil, false, false
+	}
+	defer f.Close()
+	data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return nil, false, false
+	}
+	if len(data) > limit {
+		cut := limit
+		for cut > 0 && !utf8.RuneStart(data[cut]) {
+			cut--
+		}
+		data, truncated = data[:cut], true
+	}
+	return data, truncated, true
+}
+
 // ToConventions converts loaded rule files into stable contextpack conventions.
 func ToConventions(files []RuleFile) []contextpack.MemoryItem {
 	if len(files) == 0 {
@@ -113,6 +153,10 @@ func ToConventions(files []RuleFile) []contextpack.MemoryItem {
 			ID:     "rule:" + f.Path,
 			Text:   f.Content,
 			Source: f.Path,
+			// A rule file with prompt-injection findings is fenced as
+			// untrusted data and its findings reach the security notice.
+			Untrusted: len(f.Findings) > 0,
+			Findings:  append([]security.InjectionFinding(nil), f.Findings...),
 		})
 	}
 	return items
