@@ -43,7 +43,12 @@ func lockExcl(ctx context.Context, path string, wait, stale time.Duration) (func
 			}, nil
 		}
 		if !os.IsExist(err) {
-			return nil, fmt.Errorf("lock %s: %w", path, err)
+			// Some systems (Windows) report a directory in the way as
+			// "is a directory" rather than "exists"; anything already at
+			// path is treated as a held lock.
+			if _, lerr := os.Lstat(path); lerr != nil {
+				return nil, fmt.Errorf("lock %s: %w", path, err)
+			}
 		}
 		if fi, serr := os.Stat(path); serr == nil && stale > 0 && time.Since(fi.ModTime()) > stale {
 			if os.Remove(path) == nil {

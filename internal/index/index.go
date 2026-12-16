@@ -271,7 +271,7 @@ func (idx *Index) Update(ctx context.Context, opts Options) (Stats, error) {
 			excluded["too large"]++
 			continue
 		}
-		sm := extractStatMeta(info)
+		sm := extractStatMeta(info, abs)
 		prev := idx.Files[rel]
 		if !opts.VerifyHashes && canReuseStatFastPath(prev, info, sm, start, idx.UpdatedAt) {
 			seen[rel] = true

@@ -5,9 +5,7 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -251,14 +249,12 @@ func TestBashCompletionBehaviour(t *testing.T) {
 		t.Skip("bash not installed")
 	}
 	script, _ := completionScript("bash")
-	file := filepath.Join(t.TempDir(), "ro.bash")
-	if err := os.WriteFile(file, []byte(script), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	complete := func(words ...string) []string {
 		t.Helper()
+		// The script is inlined rather than sourced from a temp file: a
+		// Windows path is not a valid bash path.
 		var b strings.Builder
-		b.WriteString("source " + file + "\nCOMP_WORDS=(")
+		b.WriteString(script + "\nCOMP_WORDS=(")
 		for _, w := range words {
 			b.WriteString(" '" + w + "'")
 		}

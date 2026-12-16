@@ -1,4 +1,4 @@
-//go:build !linux && !darwin && !freebsd && !netbsd && !openbsd
+//go:build !linux && !darwin && !freebsd && !netbsd && !openbsd && !windows
 
 package index
 
@@ -10,6 +10,6 @@ type fileStatMeta struct {
 	Valid bool
 }
 
-func extractStatMeta(os.FileInfo) fileStatMeta {
+func extractStatMeta(os.FileInfo, string) fileStatMeta {
 	return fileStatMeta{}
 }

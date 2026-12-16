@@ -303,7 +303,9 @@ func missing(err error) bool {
 
 // SafeJoin joins rel onto root and returns an error if the result escapes root.
 func SafeJoin(root, rel string) (string, error) {
-	if filepath.IsAbs(rel) {
+	// A rooted path ("/etc/passwd", or `\x` on Windows) or one with a volume
+	// name ("C:x") is not relative to the project even where IsAbs says no.
+	if filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" || (rel != "" && os.IsPathSeparator(rel[0])) {
 		return "", fmt.Errorf("path %q must be relative to the project", rel)
 	}
 	p := filepath.Join(root, rel)

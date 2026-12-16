@@ -349,6 +349,13 @@ func writeInheritedMCP(dir, personalState, profileState string, projectDirs []st
 		return path, names, nil
 	}
 	if err := fsutil.AtomicWrite(path, b, 0o600); err != nil {
+		// Another run may have written the same file meanwhile; on Windows
+		// replacing a file another process has open fails with "Access is
+		// denied", but its content is identical by construction.
+		if old, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(old, b) {
+			touch(path)
+			return path, names, nil
+		}
 		return "", nil, err
 	}
 	return path, names, nil
