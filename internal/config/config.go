@@ -544,9 +544,16 @@ func Default() *Config {
 	}
 }
 
-// ValidEffort reports whether s is a recognized effort level.
+// NormalizeEffort returns the canonical spelling of an effort level:
+// surrounding space trimmed and lower case ("High " becomes "high").
+func NormalizeEffort(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// ValidEffort reports whether s is a recognized effort level, ignoring case
+// and surrounding space. Use NormalizeEffort for the value to pass on.
 func ValidEffort(s string) bool {
-	switch s {
+	switch NormalizeEffort(s) {
 	case "low", "medium", "high", "xhigh", "max":
 		return true
 	}

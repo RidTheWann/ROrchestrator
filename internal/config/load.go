@@ -163,6 +163,12 @@ func Load(projectRoot string) (*Loaded, error) {
 	if p := NormalizePolicy(cfg.Permissions.Policy); p != "" {
 		cfg.Permissions.Policy = p // "manual", "bypass", "ultra-bypass", ...
 	}
+	// Effort levels are matched without regard to case ("High").
+	cfg.Router.ThinkingEffort.Default = NormalizeEffort(cfg.Router.ThinkingEffort.Default)
+	for name, p := range cfg.Router.TaskProfiles {
+		p.Effort = NormalizeEffort(p.Effort)
+		cfg.Router.TaskProfiles[name] = p
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
