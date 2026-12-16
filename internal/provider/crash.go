@@ -29,7 +29,7 @@ func CrashDetail(res procexec.Result, stderr string) string {
 	}
 	runtime, line, conclusive := crashRuntime(stderr)
 	switch {
-	case runtime != "" && (conclusive || crashSignals[res.Signal] || ClassifyStderr(stderr) == ErrExecution):
+	case runtime != "" && (conclusive || crashSignals[res.Signal] || ClassifyStderr(withoutCrashReport(stderr, line)) == ErrExecution):
 	case crashSignals[res.Signal]:
 		runtime, line = "the program", ""
 	case res.Signal == "SIGKILL":
@@ -45,6 +45,30 @@ func CrashDetail(res procexec.Result, stderr string) string {
 		msg += fmt.Sprintf(" (terminated by %s)", res.Signal)
 	}
 	return msg
+}
+
+// stackFrameRe matches the lines of a runtime crash report that are not
+// prose: indented frames ("\t/src/x.go:401 +0x1a", "    at f (x.js:12:3)",
+// " 1: 0x10401a node::Abort()"), Go function lines ("main.main()",
+// "pkg.(*T).Run(0xc000010401, ...)"), goroutine headers, "created by"
+// lines, signal lines and V8 GC trace lines.
+var stackFrameRe = regexp.MustCompile(`^(?:\s+\S+\.(?:go|s|c|js|mjs|cjs|ts):\d+.*|\s+at\s.*|\s*\d+:\s+0x[0-9a-fA-F]+.*|goroutine \d+ \[.*|created by .*|\[signal .*|\[\d+:0x[0-9a-fA-F]+\].*|<--- .* --->|[^\s(]+\(.*\)(?:\s+\+0x[0-9a-fA-F]+)?)$`)
+
+// withoutCrashReport drops the crash line and the stack frames of a crash
+// report from stderr, so that only the surrounding prose is classified:
+// numbers and identifiers inside a trace ("file.go:401", "0x10401a",
+// "unauthorizedHandler") must not turn a crash into a sign-in or
+// availability error.
+func withoutCrashReport(stderr, crashLine string) string {
+	var keep []string
+	for _, l := range strings.Split(strings.ReplaceAll(stderr, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(l)
+		if t == "" || (crashLine != "" && t == crashLine) || stackFrameRe.MatchString(l) {
+			continue
+		}
+		keep = append(keep, l)
+	}
+	return strings.Join(keep, "\n")
 }
 
 // goroutineHeader matches the first line of a Go goroutine dump.

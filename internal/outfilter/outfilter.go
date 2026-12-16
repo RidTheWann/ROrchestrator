@@ -49,6 +49,10 @@ func Filter(output string, opts Options) Result {
 		opts.ContextLines = 2
 	}
 	clean := ansiRe.ReplaceAllString(output, "")
+	// Windows tools (and some PTYs) emit CRLF line endings. Normalize them
+	// first so the bare-"\r" progress handling below does not mistake every
+	// line terminator for a progress overwrite and wipe the whole line.
+	clean = strings.ReplaceAll(clean, "\r\n", "\n")
 	raw := strings.Split(strings.TrimRight(clean, "\n"), "\n")
 	res := Result{OriginalLines: len(raw), OriginalTokens: tokens.Estimate(output)}
 	if opts.Disabled {
@@ -59,6 +63,9 @@ func Filter(output string, opts Options) Result {
 	// Carriage-return progress updates: keep only the final state of a line.
 	lines := make([]string, 0, len(raw))
 	for _, l := range raw {
+		// A trailing "\r" (e.g. "100%\r\r\n") ends the final state; it does
+		// not start a new, empty one.
+		l = strings.TrimRight(l, "\r")
 		if i := strings.LastIndex(l, "\r"); i >= 0 {
 			l = l[i+1:]
 		}

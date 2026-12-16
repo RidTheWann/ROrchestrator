@@ -165,15 +165,35 @@ func Truncate(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
+// statusCodeRe builds a pattern that matches an HTTP status code only where
+// it is reported as one: after "status", "HTTP", "code" or "error" (as in
+// "API Error: 429", `"status":503`, "HTTP/1.1 401") or right before its
+// reason phrase. A bare number is never enough: line numbers ("file.go:401"),
+// addresses ("0x10401a") and byte counts must not be read as API failures.
+func statusCodeRe(codes, reasons string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)(?:\b(?:status(?:[ _]?code)?|http(?:/\d(?:\.\d)?)?|code|error|api error)\b["'\s:=#(\[]{0,4}(?:` + codes + `)\b)|(?:\b(?:` + codes + `)\b[\s:\-]{0,3}(?:` + reasons + `))`)
+}
+
+var (
+	authCodeRe        = statusCodeRe(`401`, `unauthorized|authentication`)
+	unavailableCodeRe = statusCodeRe(`429|503|529`, `too many requests|service unavailable|overloaded|rate limit`)
+	// signInRe matches the phrases CLIs print when a sign-in is required,
+	// not every mention of "sign in" (a model's answer may well say it).
+	signInRe = regexp.MustCompile(`(?i)\b(?:please|must|need to|needs to|to continue,?) sign in\b|\bsign in (?:again|to continue|first|required)\b|\bnot signed in\b`)
+)
+
 // ClassifyStderr maps common failure text to an error category.
 func ClassifyStderr(stderr string) error {
 	l := strings.ToLower(stderr)
 	switch {
 	case containsAny(l, "not logged in", "please log in", "please run /login", "authentication required",
-		"invalid api key", "unauthorized", "401", "login required", "oauth token has expired", "not authenticated", "sign in"):
+		"invalid api key", "unauthorized", "login required", "oauth token has expired", "not authenticated",
+		"authentication_error"),
+		authCodeRe.MatchString(l), signInRe.MatchString(l):
 		return ErrAuth
-	case containsAny(l, "overloaded", "529", "503", "service unavailable", "econnrefused", "enotfound",
-		"network error", "connection refused", "timed out", "rate limit", "429", "unavailable"):
+	case containsAny(l, "overloaded", "service unavailable", "econnrefused", "enotfound",
+		"network error", "connection refused", "timed out", "rate limit", "rate_limit", "too many requests", "unavailable"),
+		unavailableCodeRe.MatchString(l):
 		return ErrUnavailable
 	}
 	return ErrExecution
