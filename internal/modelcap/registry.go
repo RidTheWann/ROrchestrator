@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -37,14 +38,31 @@ type document struct {
 }
 
 // Registry is the thread-safe model capability registry. It is backed by a
-// local JSON cache (never uploaded anywhere); "" keeps it in memory.
+// local JSON cache (never uploaded anywhere); "" keeps it in memory. Writes
+// re-read the file under a cross-process lock, so concurrent ROrchestrator
+// processes do not overwrite each other's discoveries and observations.
 type Registry struct {
 	mu   sync.RWMutex
 	path string
 	doc  document
-	// Now is the clock (tests inject a fixed time).
+	// Now is the clock (tests inject a fixed time). Set it before the
+	// registry is shared, or use SetNow.
 	Now func() time.Time
 }
+
+// SetNow replaces the clock; safe while the registry is in use.
+func (r *Registry) SetNow(now func() time.Time) {
+	r.mu.Lock()
+	r.Now = now
+	r.mu.Unlock()
+}
+
+// Lock timing of cache writes: a write waits this long for another process
+// and takes over a lock file abandoned for longer than lockStale.
+const (
+	lockWait  = 3 * time.Second
+	lockStale = 30 * time.Second
+)
 
 // NewMemory returns an empty in-memory registry.
 func NewMemory() *Registry { return Open("") }
@@ -57,31 +75,76 @@ func Open(path string) *Registry {
 	if path == "" {
 		return r
 	}
+	if d, ok := loadDoc(path); ok {
+		r.doc = d
+	}
+	return r
+}
+
+// loadDoc reads the cache file. JSON null entries (a hand-edited or
+// truncated file) are dropped rather than trusted.
+func loadDoc(path string) (document, bool) {
 	var raw struct {
 		document
 		Entries map[string]*v1Catalog `json:"entries"`
 	}
 	ver, err := fsutil.ReadVersionedJSON(path, schemaName, schemaVersion, &raw)
 	if err != nil {
-		return r
+		return document{}, false
 	}
+	d := emptyDoc()
 	switch ver {
 	case 1:
-		r.doc = migrateV1(raw.Entries)
+		d = migrateV1(raw.Entries)
 	default:
-		if raw.Snapshots != nil {
-			r.doc.Snapshots = raw.Snapshots
+		for k, s := range raw.Snapshots {
+			if s != nil {
+				d.Snapshots[k] = s
+			}
 		}
-		if raw.Observations != nil {
-			r.doc.Observations = raw.Observations
+		for k, byModel := range raw.Observations {
+			clean := map[string]*Observation{}
+			for id, o := range byModel {
+				if o != nil {
+					clean[id] = o
+				}
+			}
+			if len(clean) > 0 {
+				d.Observations[k] = clean
+			}
 		}
 	}
-	for _, s := range r.doc.Snapshots {
+	for _, s := range d.Snapshots {
 		for i := range s.Models {
 			s.Models[i].normalize()
 		}
 	}
-	return r
+	return d, true
+}
+
+// beginWrite takes the cache file's cross-process lock and reloads the
+// document from it so the caller's change applies to the latest state. The
+// caller holds r.mu. It returns the release function and whether the
+// change may be saved (false when the lock could not be taken: the change
+// then stays in this process only).
+func (r *Registry) beginWrite() (func(), bool) {
+	if r.path == "" {
+		return func() {}, true
+	}
+	if fi, err := os.Lstat(r.path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return func() {}, false
+	}
+	if err := os.MkdirAll(filepath.Dir(r.path), 0o700); err != nil {
+		return func() {}, false
+	}
+	unlock, err := fsutil.Lock(context.Background(), r.path+".lock", lockWait, lockStale)
+	if err != nil {
+		return func() {}, false
+	}
+	if d, ok := loadDoc(r.path); ok {
+		r.doc = d
+	}
+	return unlock, true
 }
 
 func emptyDoc() document {
@@ -181,9 +244,13 @@ func (r *Registry) Keys() []string {
 func (r *Registry) Invalidate(key string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.doc.Snapshots[key]; ok {
+	release, ok := r.beginWrite()
+	defer release()
+	if _, found := r.doc.Snapshots[key]; found {
 		delete(r.doc.Snapshots, key)
-		r.save()
+		if ok {
+			r.save()
+		}
 	}
 }
 
@@ -224,8 +291,8 @@ func (r *Registry) Discover(ctx context.Context, key string, list ListFunc, o Di
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now().UTC()
-	prev := r.doc.Snapshots[key]
 	if err != nil {
+		prev := r.doc.Snapshots[key]
 		kind := errorKind(ctx, err)
 		if prev == nil {
 			return &Snapshot{Key: key, Provider: o.Provider, Source: o.Source, CheckedAt: now, Error: err.Error(), ErrorKind: kind}, err
@@ -234,6 +301,9 @@ func (r *Registry) Discover(ctx context.Context, key string, list ListFunc, o Di
 		cp.Error, cp.ErrorKind, cp.Stale = err.Error(), kind, true
 		return cp, err
 	}
+	release, canSave := r.beginWrite()
+	defer release()
+	prev := r.doc.Snapshots[key]
 	s := &Snapshot{Key: key, Provider: o.Provider, Source: o.Source, CheckedAt: now}
 	seen := map[string]bool{}
 	for _, in := range infos {
@@ -268,7 +338,9 @@ func (r *Registry) Discover(ctx context.Context, key string, list ListFunc, o Di
 		sort.Strings(s.Removed)
 	}
 	r.doc.Snapshots[key] = s
-	r.save()
+	if canSave {
+		r.save()
+	}
 	return s.clone(), nil
 }
 
@@ -361,6 +433,8 @@ func (r *Registry) Register(key string, m Model) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	release, canSave := r.beginWrite()
+	defer release()
 	s := r.doc.Snapshots[key]
 	if s == nil {
 		s = &Snapshot{Key: key, Provider: m.Provider, Source: m.Source, CheckedAt: r.now().UTC()}
@@ -373,7 +447,9 @@ func (r *Registry) Register(key string, m Model) error {
 	}
 	m.normalize()
 	s.Models = append(s.Models, m.clone())
-	r.save()
+	if canSave {
+		r.save()
+	}
 	return nil
 }
 
@@ -381,6 +457,8 @@ func (r *Registry) Register(key string, m Model) error {
 func (r *Registry) Update(key, id string, fn func(*Model)) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	release, canSave := r.beginWrite()
+	defer release()
 	m := r.doc.Snapshots[key].Find(id)
 	if m == nil {
 		return fmt.Errorf("%w: %s in %s", ErrUnknownModel, id, key)
@@ -388,7 +466,9 @@ func (r *Registry) Update(key, id string, fn func(*Model)) error {
 	fn(m)
 	m.LastUpdated = r.now().UTC()
 	m.normalize()
-	r.save()
+	if canSave {
+		r.save()
+	}
 	return nil
 }
 
@@ -479,6 +559,8 @@ func (r *Registry) Observe(key, providerName, model string, success bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	release, canSave := r.beginWrite()
+	defer release()
 	byModel := r.doc.Observations[key]
 	if byModel == nil {
 		byModel = map[string]*Observation{}
@@ -505,7 +587,9 @@ func (r *Registry) Observe(key, providerName, model string, success bool) {
 		cp := *o
 		m.Observed = &cp
 	}
-	r.save()
+	if canSave {
+		r.save()
+	}
 }
 
 func evictOldest(byModel map[string]*Observation) {

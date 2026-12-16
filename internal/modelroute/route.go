@@ -170,7 +170,7 @@ func Route(in Input) (Decision, error) {
 	// ---- effort ----
 	var want string
 	switch {
-	case in.EffortOverride != "":
+	case NormalizeEffort(in.EffortOverride) != "":
 		want, d.EffortSource = in.EffortOverride, "override"
 	case in.EffortAuto && in.Class.Ambiguous:
 		want, d.EffortSource = in.DefaultEffort, "default"
@@ -178,6 +178,14 @@ func Route(in Input) (Decision, error) {
 		want, d.EffortSource = in.Class.RecommendedEffort, "auto"
 	default:
 		d.EffortSource = "none"
+	}
+	want = NormalizeEffort(want)
+	if want != "" && effortIndex(want) < 0 {
+		if d.EffortSource == "override" {
+			return d, fmt.Errorf("%w: %q (use %s)", ErrUnknownEffort, want, strings.Join(provider.KnownEffortLevels, ", "))
+		}
+		d.Notes = append(d.Notes, fmt.Sprintf("effort %q is not a recognized level; no effort sent", want))
+		want, d.EffortSource = "", "none"
 	}
 	if want != "" {
 		eff, note := resolveEffort(in, d.Model, want, d.EffortSource == "override")
@@ -253,14 +261,7 @@ func pickModel(in Input, exhausted func(string) bool) (string, string, error) {
 	}
 	catKnown := in.Catalog != nil && len(in.Catalog.Models) > 0
 	if !catKnown {
-		// No model list: only a configured pin may be chosen.
-		if pin := in.TierPins[tier]; pin != "" {
-			return pin, "", nil
-		}
-		if in.Caps.ModelList {
-			return in.Pinned, "model list unavailable: using the default model", nil
-		}
-		return in.Pinned, "", nil
+		return pickPinned(in, tier, exhausted)
 	}
 	var skipped []string
 	for _, t := range tierFallback[tier] {
@@ -293,6 +294,44 @@ func pickModel(in Input, exhausted func(string) bool) (string, string, error) {
 	return in.Pinned, "", nil
 }
 
+// pickPinned chooses among configured tier pins when the CLI reports no
+// model list: the pin of the recommended tier, falling back across tiers
+// (reasoning → balanced → fast) when the reported quota of a pin's pool is
+// exhausted. A tier without a pin uses the configured or CLI default model.
+func pickPinned(in Input, tier string, exhausted func(string) bool) (string, string, error) {
+	var skipped []string
+	for _, t := range tierFallback[tier] {
+		m, pinned := in.TierPins[t], true
+		if m == "" {
+			m, pinned = in.Pinned, false
+		}
+		if exhausted(m) {
+			skipped = append(skipped, m)
+			continue
+		}
+		var notes []string
+		if len(skipped) > 0 {
+			notes = append(notes, fmt.Sprintf("skipped %s (reported quota exhausted)", strings.Join(dedupe(skipped), ", ")))
+			if t != tier {
+				notes = append(notes, fmt.Sprintf("no available %s model, using a %s model", tier, t))
+			}
+		}
+		if !pinned && in.Caps.ModelList {
+			notes = append(notes, "model list unavailable: using the default model")
+		}
+		return m, strings.Join(notes, "; "), nil
+	}
+	return "", "", fmt.Errorf("%w: every configured model has exhausted its reported quota (%s); wait for the reset shown by `RO quota`", ErrNoModelAvailable, strings.Join(dedupe(skipped), ", "))
+}
+
+// ErrUnknownEffort is returned for an explicit effort that is not a
+// recognized level.
+var ErrUnknownEffort = errors.New("unknown effort level")
+
+// NormalizeEffort returns the canonical spelling of an effort level
+// ("High " → "high"). Unrecognized values are returned lower-cased.
+func NormalizeEffort(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
 // resolveEffort validates an effort level against what the CLI and model
 // support, lowering it to the nearest supported level. It returns "" when
 // no supported level can be sent.
@@ -303,10 +342,10 @@ func resolveEffort(in Input, model, want string, explicit bool) (string, string)
 		}
 		return "", ""
 	}
-	levels := in.Caps.EffortLevels
+	levels := normalizeLevels(in.Caps.EffortLevels)
 	modelKnown := false
 	if m := in.Catalog.Find(model); m != nil && len(m.Efforts) > 0 {
-		levels, modelKnown = m.Efforts, true
+		levels, modelKnown = normalizeLevels(m.Efforts), true
 	}
 	if in.Caps.EffortPerModel && !modelKnown && !explicit {
 		return "", "the selected model's effort levels are not reported; no effort sent"
@@ -425,16 +464,25 @@ func effortEvidence(in Input, model, eff string) string {
 	return fmt.Sprintf("effort %s was chosen explicitly; support is not listed", eff)
 }
 
-func nearestLower(levels []string, want string) string {
-	idx := func(s string) int {
-		for i, k := range provider.KnownEffortLevels {
-			if k == s {
-				return i
-			}
+func normalizeLevels(levels []string) []string {
+	out := make([]string, 0, len(levels))
+	for _, l := range levels {
+		if l = NormalizeEffort(l); l != "" {
+			out = append(out, l)
 		}
-		return -1
 	}
+	return out
+}
+
+// nearestLower returns the highest supported level at or below want, else
+// the lowest supported level above it. An unrecognized want has no place
+// in the order and yields "" (never a silent drop to the lowest level).
+func nearestLower(levels []string, want string) string {
+	idx := effortIndex
 	w := idx(want)
+	if w < 0 {
+		return ""
+	}
 	best, bestIdx := "", -1
 	for _, l := range levels {
 		if i := idx(l); i >= 0 && i <= w && i > bestIdx {

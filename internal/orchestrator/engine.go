@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -206,10 +205,12 @@ func assessCapabilities(p provider.Provider, caps provider.Capabilities) provide
 
 // providerQuotaState computes provider-level quota state strictly from cached,
 // CLI-reported snapshots without making extra network calls or estimating from
-// token counts. For multi-pool providers (Antigravity), the provider is
-// EXHAUSTED only when every fresh reported pool is exhausted; partial pool
-// exhaustion is reported as LOW so model-level quota routing can still pick an
-// available pool. Unknown or stale snapshots remain UNKNOWN / STALE.
+// token counts, by quota.Summarize (the rule account selection uses too). An
+// exhausted account-wide window makes the provider EXHAUSTED; a partly
+// exhausted list of Antigravity pools is LOW; an exhausted per-family window
+// (Claude's weekly Opus limit) leaves the provider AVAILABLE, and model-level
+// quota routing moves those tasks to another family. Unknown or stale
+// snapshots remain UNKNOWN / STALE.
 func (e *Engine) providerQuotaState(providerName string, acc *account.Account) (string, string) {
 	if e.Quota == nil || !e.Cfg.ProviderConfig(providerName).QuotaAwareRouting {
 		return router.QuotaUnknown, ""
@@ -218,69 +219,15 @@ func (e *Engine) providerQuotaState(providerName string, acc *account.Account) (
 	if len(view.Snapshots) == 0 {
 		return router.QuotaUnknown, ""
 	}
-
-	var freshModelPools, exhaustedModelPools, lowModelPools int
-	var freshGlobal, exhaustedGlobal, lowGlobal int
-	var staleCount int
-	var exhaustedGroups []string
-
-	for _, s := range view.Snapshots {
-		lvl := s.Level()
-		if lvl == quota.LevelStale {
-			staleCount++
-			continue
-		}
-		if lvl == quota.LevelUnknown {
-			continue
-		}
-		if s.LimitType == quota.LimitModel {
-			freshModelPools++
-			switch lvl {
-			case quota.LevelExhausted:
-				exhaustedModelPools++
-				exhaustedGroups = append(exhaustedGroups, s.ResourceGroup)
-			case quota.LevelLow:
-				lowModelPools++
-			}
-		} else {
-			// Window-based limits (e.g. Claude five_hour / seven_day).
-			isModelWindow := strings.HasPrefix(s.ResourceGroup, "seven_day_") && s.ResourceGroup != "seven_day_overage_included"
-			if isModelWindow {
-				freshModelPools++
-				if lvl == quota.LevelExhausted {
-					exhaustedModelPools++
-					exhaustedGroups = append(exhaustedGroups, s.ResourceGroup)
-				} else if lvl == quota.LevelLow {
-					lowModelPools++
-				}
-			} else {
-				freshGlobal++
-				if lvl == quota.LevelExhausted {
-					exhaustedGlobal++
-					exhaustedGroups = append(exhaustedGroups, s.ResourceGroup)
-				} else if lvl == quota.LevelLow {
-					lowGlobal++
-				}
-			}
-		}
-	}
-
-	if exhaustedGlobal > 0 {
-		return router.QuotaExhausted, fmt.Sprintf("window exhausted: %s", strings.Join(exhaustedGroups, ", "))
-	}
-	if freshModelPools > 0 && exhaustedModelPools == freshModelPools {
-		return router.QuotaExhausted, fmt.Sprintf("all reported pools exhausted: %s", strings.Join(exhaustedGroups, ", "))
-	}
-	if exhaustedModelPools > 0 {
-		return router.QuotaLow, fmt.Sprintf("some pools exhausted (%s); other pools available", strings.Join(exhaustedGroups, ", "))
-	}
-	if lowGlobal > 0 || lowModelPools > 0 {
-		return router.QuotaLow, "reported remaining quota is low"
-	}
-	if freshGlobal > 0 || freshModelPools > 0 {
-		return router.QuotaAvailable, ""
-	}
-	if staleCount > 0 {
+	sum := quota.Summarize(view.Snapshots)
+	switch sum.Level {
+	case quota.LevelExhausted:
+		return router.QuotaExhausted, sum.Reason
+	case quota.LevelLow:
+		return router.QuotaLow, sum.Reason
+	case quota.LevelAvailable:
+		return router.QuotaAvailable, sum.Reason
+	case quota.LevelStale:
 		return router.QuotaStale, ""
 	}
 	return router.QuotaUnknown, ""
@@ -319,6 +266,8 @@ func (e *Engine) routerAvailability(statuses []ProviderStatus, taskType string) 
 				AvgDurationMS:       perf.AvgDurationMS,
 				RecentFailureStreak: perf.RecentFailureStreak,
 				LastErrorCategory:   perf.LastErrorCategory,
+				TaskObservations:    perf.TaskObservations,
+				TaskSuccesses:       perf.TaskSuccesses,
 			}
 		}
 		avail = append(avail, av)
@@ -351,9 +300,14 @@ func recentRuns(recs []metrics.Record, n int) map[string]int {
 			runs[r.RunID] = ru
 			order = append(order, r.RunID)
 		}
+		// The scan runs backwards: the first record seen of a role is the
+		// run's last call of it, the one that carried the run (after a
+		// failover, the backup rather than the primary that failed).
 		if r.Role == "implement" {
-			ru.impl = r.Provider
-		} else {
+			if ru.impl == "" {
+				ru.impl = r.Provider
+			}
+		} else if ru.answer == "" {
 			ru.answer = r.Provider
 		}
 	}

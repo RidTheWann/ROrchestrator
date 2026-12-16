@@ -98,7 +98,7 @@ func (e *Engine) quotaLevelFunc(providerName string, a *account.Account) func(st
 	return func(model string) string {
 		level := ""
 		for _, s := range view.Snapshots {
-			if !snapshotCovers(s, model) {
+			if !quota.Covers(s, model) {
 				continue
 			}
 			l := s.Level()
@@ -111,15 +111,6 @@ func (e *Engine) quotaLevelFunc(providerName string, a *account.Account) func(st
 		}
 		return level
 	}
-}
-
-func snapshotCovers(s quota.Snapshot, model string) bool {
-	for _, m := range s.Models {
-		if strings.EqualFold(m, model) {
-			return true
-		}
-	}
-	return strings.EqualFold(s.ResourceGroup, model)
 }
 
 // routeModel decides the model and reasoning effort of a provider call and
