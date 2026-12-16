@@ -260,7 +260,11 @@ func TestBashCompletionBehaviour(t *testing.T) {
 		}
 		b.WriteString(" )\n")
 		b.WriteString("COMP_CWORD=" + strconv.Itoa(len(words)-1) + "\n_rorch_complete\nprintf '%s\\n' \"${COMPREPLY[@]}\"\n")
-		out, err := exec.Command(bash, "--norc", "--noprofile", "-c", b.String()).CombinedOutput()
+		// Fed on stdin: Windows command-line quoting mangles a long
+		// multi-line -c argument for MSYS bash.
+		cmd := exec.Command(bash, "--norc", "--noprofile", "-s")
+		cmd.Stdin = strings.NewReader(b.String())
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("bash: %v\n%s", err, out)
 		}
