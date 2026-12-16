@@ -3,9 +3,12 @@ package account
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/RidTheWann/ROrchestrator/internal/security"
 )
 
 // The Antigravity CLI (`agy`) has no per-session flag for extra MCP servers
@@ -126,7 +129,7 @@ func AgyMCPAddArgs(name string, def json.RawMessage) (args []string, display str
 		args = append(args, name, "--", s.Command)
 		args = append(args, s.Args...)
 		shown = append(shown, name, "--", s.Command)
-		shown = append(shown, s.Args...)
+		shown = append(shown, displayArgs(s.Args)...)
 	case "http":
 		if s.URL == "" {
 			return nil, "", fmt.Errorf("http server without a url")
@@ -138,7 +141,7 @@ func AgyMCPAddArgs(name string, def json.RawMessage) (args []string, display str
 			shown = append(shown, "--header", k+": ***")
 		}
 		args = append(args, name, s.URL)
-		shown = append(shown, name, s.URL)
+		shown = append(shown, name, displayURL(s.URL))
 	default:
 		return nil, "", fmt.Errorf("agy supports only stdio and http MCP servers, not %s", typ)
 	}
@@ -146,6 +149,85 @@ func AgyMCPAddArgs(name string, def json.RawMessage) (args []string, display str
 		shown[i] = quoteArg(shown[i])
 	}
 	return args, strings.Join(shown, " "), nil
+}
+
+// secretName reports whether a flag, query parameter or similar name
+// suggests that its value is a credential.
+func secretName(name string) bool {
+	n := strings.ToLower(strings.TrimLeft(name, "-/"))
+	for _, w := range []string{"key", "token", "secret", "pass", "pwd", "auth", "credential", "cookie", "session", "signature", "sig"} {
+		if strings.Contains(n, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// displayArgs hides credentials in a server's command arguments: values of
+// secret-named flags (--api-key X, --token=X), URLs with secrets, and
+// anything the secret redactor recognizes.
+func displayArgs(args []string) []string {
+	out := make([]string, len(args))
+	hideNext := false
+	for i, a := range args {
+		switch {
+		case hideNext && !strings.HasPrefix(a, "-"):
+			out[i] = "***"
+			hideNext = false
+			continue
+		case strings.HasPrefix(a, "-"):
+			name, _, hasValue := strings.Cut(a, "=")
+			hideNext = !hasValue && secretName(name)
+			if hasValue && secretName(name) {
+				out[i] = name + "=***"
+				continue
+			}
+		default:
+			hideNext = false
+		}
+		if strings.Contains(a, "://") {
+			out[i] = displayURL(a)
+		} else {
+			out[i] = security.Redact(a)
+		}
+	}
+	return out
+}
+
+// displayURL hides the user information, secret-named query values and
+// whatever else the secret redactor recognizes in a URL.
+func displayURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Opaque != "" {
+		return security.Redact(raw)
+	}
+	if u.User != nil {
+		if _, ok := u.User.Password(); ok {
+			u.User = url.UserPassword(u.User.Username(), "***")
+		} else {
+			u.User = url.User("***")
+		}
+	}
+	u.Path, u.RawPath = security.Redact(u.Path), ""
+	u.Fragment, u.RawFragment = security.Redact(u.Fragment), ""
+	if u.RawQuery != "" {
+		q := u.Query()
+		for k, vs := range q {
+			for i := range vs {
+				if secretName(k) {
+					vs[i] = "***"
+				} else {
+					vs[i] = security.Redact(vs[i])
+				}
+			}
+		}
+		u.RawQuery = q.Encode()
+	}
+	shown, err := url.PathUnescape(u.String())
+	if err != nil {
+		return u.String()
+	}
+	return shown
 }
 
 func quoteArg(s string) string {

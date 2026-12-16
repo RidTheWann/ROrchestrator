@@ -1,6 +1,7 @@
 package account
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +69,14 @@ func OpenDefault() (*Registry, []string, error) {
 	return Open(d)
 }
 
+// Cross-process lock on registry.json: every change re-reads the stored
+// registry and saves it while holding the lock, so parallel ROrchestrator
+// processes never overwrite each other's changes.
+const (
+	registryLockWait  = 15 * time.Second
+	registryLockStale = 2 * time.Minute
+)
+
 // Open loads the registry stored in dir. A missing registry is empty. A
 // corrupt registry is moved aside (registry.json.corrupt-<time>) and an
 // empty one is used; the returned warnings say so. A registry written by a
@@ -75,39 +84,60 @@ func OpenDefault() (*Registry, []string, error) {
 func Open(dir string) (*Registry, []string, error) {
 	r := &Registry{dir: dir, path: filepath.Join(dir, "registry.json")}
 	r.doc.Defaults, r.doc.Active = map[string]string{}, map[string]string{}
-	var warnings []string
 	if err := checkNoSymlink(r.path); err != nil {
 		return nil, nil, err
 	}
-	var doc document
-	_, err := fsutil.ReadVersionedJSON(r.path, schemaName, schemaVersion, &doc)
+	doc, readOnly, warnings, err := loadDocument(r.path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if doc != nil {
+		r.doc = *doc
+	}
+	r.readOnly = readOnly
+	return r, warnings, nil
+}
+
+// loadDocument reads and sanitizes the registry at path. doc is nil when the
+// file is missing or was corrupt (and has been moved aside).
+func loadDocument(path string) (doc *document, readOnly bool, warnings []string, err error) {
+	var d document
+	_, rerr := fsutil.ReadVersionedJSON(path, schemaName, schemaVersion, &d)
 	switch {
-	case err == nil:
-		r.doc = doc
-	case errors.Is(err, os.ErrNotExist):
-	case errors.Is(err, fsutil.ErrSchemaMismatch) && newerSchema(r.path):
-		r.readOnly = true
-		warnings = append(warnings, fmt.Sprintf("%s was written by a newer ROrchestrator; accounts are read-only until you upgrade", r.path))
-		_ = json.Unmarshal(dataOf(r.path), &r.doc)
+	case rerr == nil:
+	case errors.Is(rerr, os.ErrNotExist):
+		d = document{}
+	case errors.Is(rerr, fsutil.ErrSchemaMismatch) && newerSchema(path):
+		readOnly = true
+		warnings = append(warnings, fmt.Sprintf("%s was written by a newer ROrchestrator; accounts are read-only until you upgrade", path))
+		d = document{}
+		_ = json.Unmarshal(dataOf(path), &d)
 	default:
-		aside := r.path + ".corrupt-" + time.Now().UTC().Format("20060102T150405Z")
-		if rerr := os.Rename(r.path, aside); rerr != nil {
-			return nil, nil, fmt.Errorf("account registry %s is unreadable (%v) and could not be moved aside: %w", r.path, err, rerr)
+		aside := path + ".corrupt-" + time.Now().UTC().Format("20060102T150405Z")
+		if mvErr := os.Rename(path, aside); mvErr != nil {
+			return nil, false, nil, fmt.Errorf("account registry %s is unreadable (%v) and could not be moved aside: %w", path, rerr, mvErr)
 		}
-		warnings = append(warnings, fmt.Sprintf("account registry was unreadable (%v); moved to %s and started empty", err, aside))
+		warnings = append(warnings, fmt.Sprintf("account registry was unreadable (%v); moved to %s and started empty", rerr, aside))
+		return nil, false, warnings, nil
 	}
-	if r.doc.Defaults == nil {
-		r.doc.Defaults = map[string]string{}
+	warnings = append(warnings, sanitize(&d)...)
+	return &d, readOnly, warnings, nil
+}
+
+// sanitize drops entries that cannot be valid (hand-edited files), including
+// any configuration the provider's official CLI cannot support (a second
+// Antigravity account, or one that is not its native login).
+func sanitize(d *document) []string {
+	var warnings []string
+	if d.Defaults == nil {
+		d.Defaults = map[string]string{}
 	}
-	if r.doc.Active == nil {
-		r.doc.Active = map[string]string{}
+	if d.Active == nil {
+		d.Active = map[string]string{}
 	}
-	// Drop entries that cannot be valid (hand-edited files), including any
-	// configuration the provider's official CLI cannot support (a second
-	// Antigravity account, or one that is not its native login).
-	kept := r.doc.Accounts[:0]
+	kept := d.Accounts[:0]
 	single := map[string]bool{}
-	for _, a := range r.doc.Accounts {
+	for _, a := range d.Accounts {
 		if a == nil || ValidateID(a.ID) != nil || !ValidProvider(a.Provider) {
 			if a != nil {
 				warnings = append(warnings, fmt.Sprintf("ignored invalid account entry %q", a.ID))
@@ -130,8 +160,44 @@ func Open(dir string) (*Registry, []string, error) {
 		}
 		kept = append(kept, a)
 	}
-	r.doc.Accounts = kept
-	return r, warnings, nil
+	d.Accounts = kept
+	return warnings
+}
+
+// beginWrite starts a change (caller holds mu): it takes the cross-process
+// lock and reloads the stored registry, so the change applies to what other
+// processes saved since Open. The returned function releases the lock; the
+// caller must save before calling it.
+func (r *Registry) beginWrite() (func(), error) {
+	if r.readOnly {
+		return nil, fmt.Errorf("account registry %s was written by a newer ROrchestrator; refusing to overwrite it", r.path)
+	}
+	if err := ensurePrivateDir(r.dir); err != nil {
+		return nil, err
+	}
+	if err := checkNoSymlink(r.path); err != nil {
+		return nil, err
+	}
+	unlock, err := fsutil.Lock(context.Background(), r.path+".lock", registryLockWait, registryLockStale)
+	if err != nil {
+		return nil, fmt.Errorf("account registry is busy (another ROrchestrator process is changing it): %w", err)
+	}
+	doc, readOnly, _, err := loadDocument(r.path)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	if readOnly {
+		r.readOnly = true
+		unlock()
+		return nil, fmt.Errorf("account registry %s was written by a newer ROrchestrator; refusing to overwrite it", r.path)
+	}
+	// A corrupt file was moved aside: keep the last state this process
+	// knew, which the caller's save writes back.
+	if doc != nil {
+		r.doc = *doc
+	}
+	return unlock, nil
 }
 
 func newerSchema(path string) bool {
@@ -275,6 +341,11 @@ func (r *Registry) Add(o AddOptions) (*Account, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	unlock, err := r.beginWrite()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if !caps.SupportsMultipleAccounts {
 		for _, x := range r.doc.Accounts {
 			if x.Provider == o.Provider {
@@ -316,6 +387,11 @@ func (r *Registry) Add(o AddOptions) (*Account, error) {
 func (r *Registry) Update(id string, fn func(a *Account) error) (*Account, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	unlock, err := r.beginWrite()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	a := r.find(id)
 	if a == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
@@ -370,6 +446,11 @@ func (r *Registry) RecordStatus(id string, st Status) error {
 func (r *Registry) SetDefault(id string) (*Account, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	unlock, err := r.beginWrite()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	a := r.find(id)
 	if a == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
@@ -389,6 +470,11 @@ func (r *Registry) SetDefault(id string) (*Account, error) {
 func (r *Registry) Use(id string) (*Account, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	unlock, err := r.beginWrite()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	a := r.find(id)
 	if a == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
@@ -438,6 +524,11 @@ type RemoveResult struct {
 func (r *Registry) Remove(id string, deleteProfile bool) (RemoveResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	unlock, err := r.beginWrite()
+	if err != nil {
+		return RemoveResult{}, err
+	}
+	defer unlock()
 	idx := -1
 	for i, a := range r.doc.Accounts {
 		if a.ID == id {
@@ -542,23 +633,72 @@ func checkNoSymlink(path string) error {
 }
 
 // removeProfileDir deletes a profile directory after checking that it is a
-// real directory strictly inside the registry directory.
+// real directory strictly inside the registry directory: neither it nor
+// the provider directory between it and the registry may be a symbolic
+// link (or a Windows junction), and the resolved path must still lie
+// inside the resolved registry directory. The directory is first moved to
+// a unique name directly below the registry directory and checked again,
+// so a component swapped for a link after the checks cannot redirect the
+// deletion.
 func removeProfileDir(root, dir string) error {
+	refuse := func(why string) error {
+		return fmt.Errorf("refusing to delete %s: %s", dir, why)
+	}
 	rel, err := filepath.Rel(root, dir)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) || len(strings.Split(filepath.ToSlash(rel), "/")) != 2 {
-		return fmt.Errorf("refusing to delete %s: not an account profile directory", dir)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return refuse("not an account profile directory")
 	}
-	fi, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) != 2 || !ValidProvider(parts[0]) || ValidateID(parts[1]) != nil {
+		return refuse("not an account profile directory")
 	}
+	providerDir := filepath.Join(root, parts[0])
+	for i, p := range []string{providerDir, dir} {
+		fi, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !isRealDir(fi) {
+			if i == 0 {
+				return refuse(providerDir + " is not a regular directory")
+			}
+			return refuse("not a regular directory")
+		}
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return fmt.Errorf("refusing to delete %s: not a regular directory", dir)
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
 	}
-	return os.RemoveAll(dir)
+	if r, err := filepath.Rel(realRoot, realDir); err != nil || filepath.ToSlash(r) != parts[0]+"/"+parts[1] {
+		return refuse("it resolves outside the account registry")
+	}
+	trash := filepath.Join(root, fmt.Sprintf(".removing-%s-%s-%d", parts[0], parts[1], time.Now().UnixNano()))
+	if err := os.Rename(dir, trash); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(trash)
+	if err != nil {
+		return err
+	}
+	if !isRealDir(fi) {
+		// Put back whatever was swapped in; never follow it.
+		_ = os.Rename(trash, dir)
+		return refuse("it changed while being deleted")
+	}
+	return os.RemoveAll(trash)
+}
+
+// isRealDir reports whether fi (from Lstat) is a directory that is not a
+// symbolic link or another kind of reparse point.
+func isRealDir(fi os.FileInfo) bool {
+	return fi.IsDir() && fi.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0
 }
 
 // Summary counts accounts per provider.

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 )
@@ -27,6 +28,13 @@ import (
 
 // InheritDirName is the directory, inside an isolated profile directory, that
 // holds what the account inherits. It is rebuilt before runs as needed.
+//
+// Several ROrchestrator processes can run the same account at once, so the
+// files a run hands to Claude Code are content-addressed and never
+// rewritten in place or deleted while they may be in use: the MCP config is
+// mcp-<hash>.json and the personal plugin personal-plugin-<hash>, where the
+// hash covers their content. Each run marks the files it uses as fresh;
+// only files no run has used for inheritedStaleAfter are removed.
 const InheritDirName = "ro-inherited"
 
 // PersonalPluginName is the name of the plugin that carries the personal
@@ -34,8 +42,14 @@ const InheritDirName = "ro-inherited"
 const PersonalPluginName = "personal"
 
 const (
-	inheritedMCPFile      = "mcp.json"
+	// legacyMCPFile and personalPluginDir are the fixed names older
+	// versions used in a profile (personalPluginDir is still the stable
+	// directory prepared for agy, which imports it once).
+	legacyMCPFile         = "mcp.json"
+	inheritedMCPPrefix    = "mcp-"
 	personalPluginDir     = "personal-plugin"
+	inheritedHashLen      = 16
+	inheritedStaleAfter   = 48 * time.Hour
 	fingerprintFile       = ".ro-fingerprint"
 	maxClaudeStateBytes   = 64 << 20
 	maxPersonalCopyBytes  = 256 << 20
@@ -129,14 +143,15 @@ func (r *Registry) PrepareInherited(a *Account, personal PersonalClaude, project
 	problem := func(what string, err error) {
 		in.Problems = append(in.Problems, fmt.Sprintf("%s: %v", what, err))
 	}
+	// What other runs of this account use is never removed here: a run that
+	// inherits less (a read-only run has no MCP servers) simply does not
+	// pass it on.
 	if opts.MCPServers {
-		path, names, err := writeInheritedMCP(filepath.Join(base, inheritedMCPFile), personal.StateFile, filepath.Join(profile, ".claude.json"), projectDirs)
+		path, names, err := writeInheritedMCP(base, personal.StateFile, filepath.Join(profile, ".claude.json"), projectDirs)
 		if err != nil {
 			problem("MCP servers", err)
 		}
 		in.MCPConfig, in.MCPServers = path, names
-	} else {
-		_ = os.Remove(filepath.Join(base, inheritedMCPFile))
 	}
 	if opts.Plugins {
 		dirs, names, err := InheritedPlugins(personal.ConfigDir, profile, projectDirs)
@@ -145,19 +160,86 @@ func (r *Registry) PrepareInherited(a *Account, personal PersonalClaude, project
 		}
 		in.PluginDirs, in.Plugins = dirs, names
 	}
+	keep := map[string]bool{}
+	if in.MCPConfig != "" {
+		keep[filepath.Base(in.MCPConfig)] = true
+	}
 	if opts.Personal {
-		dir, counts, err := syncPersonalPlugin(personal.ConfigDir, filepath.Join(base, personalPluginDir))
+		dir, counts, err := syncPersonalPluginShared(personal.ConfigDir, base)
 		if err != nil {
 			problem("skills, commands and agents", err)
 		}
 		if dir != "" {
 			in.PluginDirs = append(in.PluginDirs, dir)
 			in.Personal = counts
+			keep[filepath.Base(dir)] = true
 		}
-	} else {
-		_ = os.RemoveAll(filepath.Join(base, personalPluginDir))
 	}
+	pruneInherited(base, keep, time.Now().Add(-inheritedStaleAfter))
 	return in, nil
+}
+
+// pruneInherited removes what earlier runs generated in base (an
+// ro-inherited folder of a profile) and no run has used since cutoff,
+// except the entries named in keep. Files in use are refreshed by every run
+// that uses them, so only abandoned ones are old enough to go.
+func pruneInherited(base string, keep map[string]bool, cutoff time.Time) {
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if keep[name] || !generatedInherited(name) {
+			continue
+		}
+		p := filepath.Join(base, name)
+		fi, err := os.Lstat(p)
+		if err != nil || !lastUsed(p, fi).Before(cutoff) {
+			continue
+		}
+		if fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+			_ = removeInherited(p)
+		} else {
+			_ = os.Remove(p) // a file, or a link itself (never its target)
+		}
+	}
+}
+
+// generatedInherited reports whether name is something PrepareInherited (or
+// an older version of it) generates: MCP configs, personal plugin copies
+// and their temporary files.
+func generatedInherited(name string) bool {
+	switch {
+	case name == legacyMCPFile, name == personalPluginDir:
+		return true
+	case strings.HasPrefix(name, inheritedMCPPrefix) && strings.HasSuffix(name, ".json"):
+		return true
+	case strings.HasPrefix(name, personalPluginDir+"-"):
+		return true
+	case strings.HasPrefix(name, ".personal-"), strings.HasPrefix(name, "."+inheritedMCPPrefix), strings.HasPrefix(name, "."+legacyMCPFile):
+		return true
+	}
+	return false
+}
+
+// lastUsed is when a run last used an inherited entry: its modification
+// time, or for a plugin copy the later of the directory's and its
+// fingerprint file's (which every run that reuses the copy refreshes).
+func lastUsed(p string, fi os.FileInfo) time.Time {
+	t := fi.ModTime()
+	if fi.IsDir() {
+		if f, err := os.Stat(filepath.Join(p, fingerprintFile)); err == nil && f.ModTime().After(t) {
+			t = f.ModTime()
+		}
+	}
+	return t
+}
+
+// touch marks path as used now.
+func touch(path string) {
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
 }
 
 // ---- MCP servers ------------------------------------------------------------
@@ -241,18 +323,14 @@ func InheritedMCPServers(personalState, profileState string, projectDirs []strin
 	return inherited, nil
 }
 
-// writeInheritedMCP writes the inherited servers to path (owner-only: server
-// definitions can hold API keys) and returns it with the sorted names. With
-// nothing to inherit it removes path and returns "".
-func writeInheritedMCP(path, personalState, profileState string, projectDirs []string) (string, []string, error) {
-	if err := checkNoSymlink(path); err != nil {
-		return "", nil, err
-	}
+// writeInheritedMCP writes the inherited servers to a content-addressed
+// file in dir (owner-only: server definitions can hold API keys) and returns
+// its path with the sorted names. The file is written atomically and never
+// changed afterwards, so runs that use other servers at the same time never
+// see it change. With nothing to inherit it returns "" and writes nothing.
+func writeInheritedMCP(dir, personalState, profileState string, projectDirs []string) (string, []string, error) {
 	servers, err := InheritedMCPServers(personalState, profileState, projectDirs)
 	if err != nil || len(servers) == 0 {
-		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) && err == nil {
-			err = rmErr
-		}
 		return "", nil, err
 	}
 	names := sortedKeys(servers)
@@ -260,7 +338,17 @@ func writeInheritedMCP(path, personalState, profileState string, projectDirs []s
 	if err != nil {
 		return "", nil, err
 	}
-	if err := fsutil.AtomicWrite(path, append(b, '\n'), 0o600); err != nil {
+	b = append(b, '\n')
+	sum := sha256.Sum256(b)
+	path := filepath.Join(dir, inheritedMCPPrefix+hex.EncodeToString(sum[:])[:inheritedHashLen]+".json")
+	if err := checkNoSymlink(path); err != nil {
+		return "", nil, err
+	}
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, b) {
+		touch(path)
+		return path, names, nil
+	}
+	if err := fsutil.AtomicWrite(path, b, 0o600); err != nil {
 		return "", nil, err
 	}
 	return path, names, nil
@@ -430,6 +518,8 @@ func pluginEnabled(name, personalConfig string, projectDirs []string) bool {
 // folders into dest as a plugin named PersonalPluginName and returns dest
 // with the number of entries per folder. The copy is rebuilt only when the
 // source files changed. With nothing to copy it removes dest and returns "".
+// dest keeps its name, so it suits a copy that is imported once (agy); runs
+// use syncPersonalPluginShared.
 func syncPersonalPlugin(personalConfig, dest string) (string, map[string]int, error) {
 	files, counts, err := scanPersonal(personalConfig)
 	if err != nil {
@@ -442,32 +532,11 @@ func syncPersonalPlugin(personalConfig, dest string) (string, map[string]int, er
 	if b, err := os.ReadFile(filepath.Join(dest, fingerprintFile)); err == nil && string(b) == fp {
 		return dest, counts, nil
 	}
-	parent := filepath.Dir(dest)
-	tmp, err := os.MkdirTemp(parent, ".personal-*")
+	tmp, err := buildPersonalPlugin(filepath.Dir(dest), files, fp)
 	if err != nil {
 		return "", nil, err
 	}
 	defer os.RemoveAll(tmp)
-	manifest, _ := json.MarshalIndent(map[string]string{
-		"name":        PersonalPluginName,
-		"version":     personalPluginVersion,
-		"description": "Your personal Claude Code skills, commands and agents, passed on by ROrchestrator.",
-	}, "", "  ")
-	if err := writeFileIn(tmp, filepath.Join(".claude-plugin", "plugin.json"), append(manifest, '\n')); err != nil {
-		return "", nil, err
-	}
-	for _, f := range files {
-		b, err := os.ReadFile(f.src)
-		if err != nil {
-			return "", nil, err
-		}
-		if err := writeFileIn(tmp, f.rel, b); err != nil {
-			return "", nil, err
-		}
-	}
-	if err := os.WriteFile(filepath.Join(tmp, fingerprintFile), []byte(fp), 0o600); err != nil {
-		return "", nil, err
-	}
 	if err := removeInherited(dest); err != nil {
 		return "", nil, err
 	}
@@ -479,6 +548,77 @@ func syncPersonalPlugin(personalConfig, dest string) (string, map[string]int, er
 		return "", nil, err
 	}
 	return dest, counts, nil
+}
+
+// syncPersonalPluginShared is syncPersonalPlugin for runs: the copy is
+// base/personal-plugin-<fingerprint>, built once under a temporary name and
+// renamed into place, never changed or removed while runs may use it. A
+// run whose personal files changed gets a new copy; the old one stays for
+// the runs still using it until pruneInherited finds it abandoned. With
+// nothing to copy it returns "".
+func syncPersonalPluginShared(personalConfig, base string) (string, map[string]int, error) {
+	files, counts, err := scanPersonal(personalConfig)
+	if err != nil || len(files) == 0 {
+		return "", nil, err
+	}
+	fp := fingerprint(files)
+	dest := filepath.Join(base, personalPluginDir+"-"+fp[:inheritedHashLen])
+	if err := checkNoSymlink(dest); err != nil {
+		return "", nil, err
+	}
+	fpFile := filepath.Join(dest, fingerprintFile)
+	if b, err := os.ReadFile(fpFile); err == nil && string(b) == fp {
+		touch(fpFile)
+		return dest, counts, nil
+	}
+	tmp, err := buildPersonalPlugin(base, files, fp)
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.RemoveAll(tmp)
+	if err := os.Rename(tmp, dest); err != nil {
+		// Another run built the same copy meanwhile.
+		if b, rerr := os.ReadFile(fpFile); rerr == nil && string(b) == fp {
+			touch(fpFile)
+			return dest, counts, nil
+		}
+		return "", nil, err
+	}
+	return dest, counts, nil
+}
+
+// buildPersonalPlugin writes the plugin for files into a new temporary
+// directory in parent and returns it.
+func buildPersonalPlugin(parent string, files []personalFile, fp string) (string, error) {
+	tmp, err := os.MkdirTemp(parent, ".personal-*")
+	if err != nil {
+		return "", err
+	}
+	fail := func(err error) (string, error) {
+		_ = os.RemoveAll(tmp)
+		return "", err
+	}
+	manifest, _ := json.MarshalIndent(map[string]string{
+		"name":        PersonalPluginName,
+		"version":     personalPluginVersion,
+		"description": "Your personal Claude Code skills, commands and agents, passed on by ROrchestrator.",
+	}, "", "  ")
+	if err := writeFileIn(tmp, filepath.Join(".claude-plugin", "plugin.json"), append(manifest, '\n')); err != nil {
+		return fail(err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f.src)
+		if err != nil {
+			return fail(err)
+		}
+		if err := writeFileIn(tmp, f.rel, b); err != nil {
+			return fail(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tmp, fingerprintFile), []byte(fp), 0o600); err != nil {
+		return fail(err)
+	}
+	return tmp, nil
 }
 
 type personalFile struct {
