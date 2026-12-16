@@ -1,11 +1,14 @@
 package memory
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 )
 
 func TestMemory(t *testing.T) {
@@ -70,9 +73,12 @@ func TestConcurrentSavesKeepAllItems(t *testing.T) {
 	if len(m.Items) != n {
 		t.Fatalf("%d items stored, want %d", len(m.Items), n)
 	}
-	if _, err := os.Stat(path(root) + ".lock"); !os.IsNotExist(err) {
-		t.Fatal("lock file left behind")
+	// The lock file may stay on disk (OS advisory lock); it must be free.
+	unlock, err := fsutil.Lock(context.Background(), path(root)+".lock", 0, 0)
+	if err != nil {
+		t.Fatalf("memory lock still held: %v", err)
 	}
+	unlock()
 }
 
 // A stale copy saving its removal must not drop items saved meanwhile.

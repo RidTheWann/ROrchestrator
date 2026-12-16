@@ -298,7 +298,7 @@ func TestIsolatedAccountInheritsPersonalClaudeConfig(t *testing.T) {
 	inherited := filepath.Join(profile, account.InheritDirName)
 	args := strings.Join(taskRecord(t, e.rec).Args, " ")
 	for _, want := range []string{
-		"--mcp-config " + filepath.Join(inherited, "mcp.json"),
+		"--mcp-config " + filepath.Join(inherited, "mcp-"),
 		"--plugin-dir " + plugin,
 		"--plugin-dir " + filepath.Join(inherited, "personal-plugin"),
 	} {

@@ -1,12 +1,15 @@
 package cache
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 )
 
 func specN(i int) KeySpec {
@@ -180,17 +183,22 @@ func TestFlushStatsRetainsCountersOnFailure(t *testing.T) {
 	if got := loadPersistedStats(dir).Misses; got != 1 {
 		t.Fatalf("persisted misses = %d, want 1 (counters lost on failed flush)", got)
 	}
-	if _, err := os.Stat(statsFilePath(dir) + ".lock"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("stats lock not released")
+	// fsutil.Lock keeps the lock file on disk (OS advisory lock); it must
+	// simply be free again.
+	unlock, err := fsutil.Lock(context.Background(), statsFilePath(dir)+".lock", 0, 0)
+	if err != nil {
+		t.Fatalf("stats lock not released: %v", err)
 	}
+	unlock()
 }
 
 func TestFlushStatsWaitsForLock(t *testing.T) {
 	dir := t.TempDir()
 	c, _ := OpenDir(dir, DefaultPolicy())
 	c.RecordRecomputed(10)
-	lock := statsFilePath(dir) + ".lock"
-	if err := os.WriteFile(lock, []byte("other"), 0o600); err != nil {
+	// Another process holding the stats lock.
+	release, err := fsutil.Lock(context.Background(), statsFilePath(dir)+".lock", 0, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -199,7 +207,7 @@ func TestFlushStatsWaitsForLock(t *testing.T) {
 	if loadPersistedStats(dir).BytesRecomputed != 0 {
 		t.Fatal("stats written while another process held the lock")
 	}
-	_ = os.Remove(lock)
+	release()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
