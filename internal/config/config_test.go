@@ -335,3 +335,35 @@ func TestPermissionPolicyNames(t *testing.T) {
 		t.Fatalf("policy %v", err)
 	}
 }
+
+func TestEffortIgnoresCaseAndSpace(t *testing.T) {
+	for _, s := range []string{"high", "High", " HIGH ", "xHigh", "Max", "low"} {
+		if !ValidEffort(s) {
+			t.Errorf("ValidEffort(%q) = false", s)
+		}
+	}
+	for _, s := range []string{"", "huge", "hi gh"} {
+		if ValidEffort(s) {
+			t.Errorf("ValidEffort(%q) = true", s)
+		}
+	}
+	if got := NormalizeEffort(" XHigh "); got != "xhigh" {
+		t.Errorf("NormalizeEffort = %q", got)
+	}
+	cfgDir, root := isolate(t)
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(`
+[router.thinking_effort]
+default = "High"
+[router.task_profiles.complex]
+effort = "MAX"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Router.ThinkingEffort.Default != "high" || l.Router.Profile("complex").Effort != "max" {
+		t.Errorf("efforts not normalized: default=%q complex=%q", l.Router.ThinkingEffort.Default, l.Router.Profile("complex").Effort)
+	}
+}
