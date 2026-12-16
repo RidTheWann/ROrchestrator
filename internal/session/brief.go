@@ -272,7 +272,13 @@ func truncateRunes(s string, n int) string {
 // caller records the change on src (RecordTransfer) and saves both.
 func NewTransfer(src *Session, targetProvider, targetAccount, reason string) *Session {
 	now := time.Now().UTC()
-	dst := New(targetProvider, src.ProjectRoot, src.Fingerprint, src.Branch, src.ProjectRoot)
+	// Keep the source's working directory (e.g. an isolated worktree the
+	// work lives in); only a record without one falls back to the root.
+	workDir := src.WorkDir
+	if workDir == "" {
+		workDir = src.ProjectRoot
+	}
+	dst := New(targetProvider, src.ProjectRoot, src.Fingerprint, src.Branch, workDir)
 	dst.AccountID = targetAccount
 	dst.ParentSessionID = src.ID
 	dst.Title = src.Title
