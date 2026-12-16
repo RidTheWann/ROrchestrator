@@ -120,7 +120,10 @@ func TestSetGetKey(t *testing.T) {
 }
 
 func TestForbiddenExtraArg(t *testing.T) {
-	for _, a := range []string{"--dangerously-skip-permissions", "--permission-mode=bypassPermissions", "-p", "--mode", "--resume"} {
+	for _, a := range []string{"--dangerously-skip-permissions", "--permission-mode=bypassPermissions", "-p", "--mode", "--resume",
+		"--mcp-config", "--mcp-config=evil.json", "--plugin-dir", "--plugin-dir=./p", "--add-dir", "--add-dir=/", "--chrome",
+		"--system-prompt", "--system-prompt=x", "--append-system-prompt=x", "--settings=s.json", "--allow-dangerously-skip-permissions",
+		"--permission-prompt-tool=mcp__x", "--disallowedTools=", "--strict-mcp-config", " --ADD-DIR ", "--setting-sources=project"} {
 		if !forbiddenExtraArg(a) {
 			t.Errorf("%q should be forbidden", a)
 		}

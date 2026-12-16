@@ -94,3 +94,35 @@ func GetKey(c *Config, dotted string) (any, error) {
 	}
 	return cur, nil
 }
+
+// SetProjectKey sets a dotted key in the project config of root. It keeps
+// the file trusted only when the user's own edits are all it holds: the
+// file did not exist before (this call created it) or it was already
+// trusted. A pre-existing untrusted file, for example one that came with a
+// cloned repository, stays untrusted so that changing one harmless setting
+// never approves restricted settings the user has not reviewed. It reports
+// whether the file is trusted afterwards.
+func SetProjectKey(root, dotted string, value any) (trusted bool, err error) {
+	path := ProjectConfigPath(root)
+	keepTrust := false
+	switch b, err := os.ReadFile(path); {
+	case err == nil:
+		if keepTrust, err = IsTrusted(root, b); err != nil {
+			return false, err
+		}
+	case errors.Is(err, os.ErrNotExist):
+		keepTrust = true
+	default:
+		return false, err
+	}
+	if err := SetKey(path, dotted, value); err != nil {
+		return false, err
+	}
+	if !keepTrust {
+		return false, nil
+	}
+	if err := Trust(root); err != nil {
+		return false, err
+	}
+	return true, nil
+}
