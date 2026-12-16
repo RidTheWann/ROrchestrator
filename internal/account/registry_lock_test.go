@@ -1,6 +1,7 @@
 package account
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 )
 
 // Two processes holding the registry open must not overwrite each other's
@@ -48,9 +51,13 @@ func TestRegistryKeepsChangesOfOtherProcesses(t *testing.T) {
 	if r.ActiveID("claude") != "" || r.DefaultID("claude") != "claude-b" {
 		t.Fatalf("active %q default %q", r.ActiveID("claude"), r.DefaultID("claude"))
 	}
-	if _, err := os.Stat(r.Path() + ".lock"); !os.IsNotExist(err) {
-		t.Fatalf("lock file left behind: %v", err)
+	// The lock file itself may stay on disk: fsutil.Lock uses OS advisory
+	// locks and deliberately keeps the file, so the lock must simply be free.
+	unlock, err := fsutil.Lock(context.Background(), r.Path()+".lock", 0, 0)
+	if err != nil {
+		t.Fatalf("registry lock still held: %v", err)
 	}
+	unlock()
 }
 
 func TestRegistryParallelWritersLoseNothing(t *testing.T) {

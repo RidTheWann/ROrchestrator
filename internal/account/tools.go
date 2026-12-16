@@ -140,10 +140,11 @@ func PluginMCPServers(dir string) []string {
 			addFile(one)
 		case json.Unmarshal(m.MCPServers, &list) == nil:
 			for _, item := range list {
+				var itemInline map[string]json.RawMessage
 				if json.Unmarshal(item, &one) == nil {
 					addFile(one)
-				} else if json.Unmarshal(item, &inline) == nil {
-					for n := range serverMap(inline) {
+				} else if json.Unmarshal(item, &itemInline) == nil {
+					for n := range serverMap(itemInline) {
 						names[n] = true
 					}
 				}
