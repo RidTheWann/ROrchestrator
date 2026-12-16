@@ -44,6 +44,14 @@ How it works:
 - `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_PROFILE` and an inherited `CLAUDE_CONFIG_DIR` are removed from an
   isolated account's environment. Otherwise they would override the profile's own login.
+  So are the variables that send Claude Code to another backend or endpoint
+  (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`,
+  `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS` and the Bedrock, Vertex AI
+  and Foundry base URL and key variables): an isolated account always uses
+  its own Anthropic login.
+- The account registry (`<config>/accounts/registry.json`) is changed under a
+  lock (`registry.json.lock`) and re-read first, so ROrchestrator processes
+  running at the same time do not undo each other's changes.
 - An account counts as signed in only when `claude auth status --json`
   reports a `claude.ai` login. When the CLI also reports `configDirectory`
   (Claude Code 2.1.268+), ROrchestrator checks that it is the account's own directory.
@@ -59,17 +67,21 @@ passes it on with Claude Code's per-session flags:
 
 | What | From | Passed with |
 |---|---|---|
-| MCP servers | user scope (`claude mcp add -s user`), and local scope of this project (`claude mcp add`) in `.claude.json` | `--mcp-config <profile>/ro-inherited/mcp.json` |
+| MCP servers | user scope (`claude mcp add -s user`), and local scope of this project (`claude mcp add`) in `.claude.json` | `--mcp-config <profile>/ro-inherited/mcp-<hash>.json` |
 | Plugins | `plugins/installed_plugins.json`, when enabled for this project (`settings.json`, or the project's `.claude/settings.json` / `.claude/settings.local.json`) | `--plugin-dir <install path>` for each plugin, which brings its MCP servers, skills, commands, agents and hooks |
-| Skills, commands, agents | `skills/`, `commands/`, `agents/` | a copy in `<profile>/ro-inherited/personal-plugin`, loaded as plugin `personal` (so a skill `hello` is `personal:hello`) |
+| Skills, commands, agents | `skills/`, `commands/`, `agents/` | a copy in `<profile>/ro-inherited/personal-plugin-<hash>`, loaded as plugin `personal` (so a skill `hello` is `personal:hello`) |
 
 - The personal configuration is only read, never changed. Project `.mcp.json`
   servers are not involved: Claude Code reads them from the project itself.
 - What the account has itself wins: a server or plugin with the same name in
   the account's own profile is not passed on.
-- `mcp.json` is owner-only because server definitions can hold API keys. The
-  skills copy is refreshed only when a source file changed; symbolic links
+- The MCP config is owner-only because server definitions can hold API keys.
+  The skills copy is rebuilt only when a source file changed; symbolic links
   (for example a skill linked to a checkout) are followed.
+- Both are named after a hash of their content and never changed or deleted
+  while a run may use them, so several runs of the same account (in one or
+  more RO processes) can use different servers or skills at once. Copies no
+  run has used for 48 hours are removed.
 - Read-only runs get no MCP servers: their tools could not be used there.
 - Hooks and permissions from your personal `settings.json` are **not**
   inherited, and an MCP server that signs in with OAuth must be signed in

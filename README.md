@@ -764,7 +764,7 @@ Notes:
 - **Arena copy isolation** (no git): dependency and cache folders (`node_modules`, `.venv`, ...) and secret files such as `.env` are not copied into the sandboxes, so checks that need them can fail in the arena. Symbolic links that point outside the project are not copied.
 - **Session recovery on Windows**: crashed-process detection uses `OpenProcess`/`GetExitCodeProcess`; it is cross-compiled and vetted but not covered by the automated tests, which run on Linux.
 - **Claude quota**: only rate-limit events Claude Code emits during runs; otherwise `N/A` with a link to https://claude.ai/settings/usage.
-- **Status line**: printed above the composer before each prompt (not a fixed bottom bar); PgUp/PgDn use the terminal's own scrollback.
+- **Status line**: shown under the input box with the permission mode and the token-savings bar (`[repl] show_status_bar`). While a task runs, the activity line, the input box and a hint stay docked at the bottom of the terminal and output scrolls above them; there is no full-screen view, so PgUp/PgDn use the terminal's own scrollback.
 
 ---
 

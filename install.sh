@@ -28,6 +28,17 @@ need_cmd() {
     command -v "$1" >/dev/null 2>&1
 }
 
+# Every download is HTTPS-only (redirects included) with TLS 1.2 or newer.
+CURL_SECURE="--proto =https --proto-redir =https --tlsv1.2"
+
+# wget_secure checks that wget can enforce the same (GNU wget; BusyBox wget
+# cannot) and refuses otherwise.
+wget_secure() {
+    if ! wget --help 2>&1 | grep -q -- '--secure-protocol'; then
+        err "this wget cannot enforce HTTPS with TLS 1.2+; install curl (or GNU wget) and retry"
+    fi
+}
+
 detect_os() {
     os="$(uname -s)"
     case "$os" in
@@ -49,9 +60,11 @@ detect_arch() {
 fetch_text() {
     url="$1"
     if need_cmd curl; then
-        curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: ROrchestrator-Installer" "$url"
+        # shellcheck disable=SC2086 # CURL_SECURE is a list of options
+        curl $CURL_SECURE -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: ROrchestrator-Installer" "$url"
     elif need_cmd wget; then
-        wget -qO- --header="Accept: application/vnd.github+json" --header="User-Agent: ROrchestrator-Installer" "$url"
+        wget_secure
+        wget --https-only --secure-protocol=TLSv1_2 -qO- --header="Accept: application/vnd.github+json" --header="User-Agent: ROrchestrator-Installer" "$url"
     else
         err "neither 'curl' nor 'wget' was found; install one of them and retry"
     fi
@@ -61,9 +74,11 @@ download_file() {
     url="$1"
     dest="$2"
     if need_cmd curl; then
-        curl -fsSL -H "User-Agent: ROrchestrator-Installer" -o "$dest" "$url"
+        # shellcheck disable=SC2086 # CURL_SECURE is a list of options
+        curl $CURL_SECURE -fsSL -H "User-Agent: ROrchestrator-Installer" -o "$dest" "$url"
     elif need_cmd wget; then
-        wget -q --header="User-Agent: ROrchestrator-Installer" -O "$dest" "$url"
+        wget_secure
+        wget --https-only --secure-protocol=TLSv1_2 -q --header="User-Agent: ROrchestrator-Installer" -O "$dest" "$url"
     else
         err "neither 'curl' nor 'wget' was found; install one of them and retry"
     fi
@@ -97,7 +112,8 @@ if [ -z "$VERSION" ]; then
     fi
     # Fall back to GitHub's web redirect (no API rate limit) if api.github.com returned 403/429.
     if [ -z "$TAG" ] && need_cmd curl; then
-        FINAL_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+        # shellcheck disable=SC2086 # CURL_SECURE is a list of options
+        FINAL_URL="$(curl $CURL_SECURE -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
         case "$FINAL_URL" in
             */releases/tag/*) TAG="${FINAL_URL##*/releases/tag/}" ;;
         esac
@@ -116,6 +132,12 @@ fi
 if [ -z "$TAG" ]; then
     err "could not determine release tag from GitHub response"
 fi
+case "$TAG" in
+    *[!0-9A-Za-z.+-]*) err "unexpected release tag '${TAG}' (expected vMAJOR.MINOR.PATCH)" ;;
+esac
+if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+    err "unexpected release tag '${TAG}' (expected vMAJOR.MINOR.PATCH)"
+fi
 
 VER_NO_V="${TAG#v}"
 ARCHIVE_NAME="ROrchestrator_${VER_NO_V}_${OS}_${ARCH}.tar.gz"
@@ -123,8 +145,13 @@ CHECKSUM_NAME="SHA256SUMS"
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t rorch-install)"
+RO_STAGED=""
+RORCH_STAGED=""
 cleanup() {
     rm -rf "$TMP_DIR"
+    # Staged copies left by a failed install (removed once renamed).
+    [ -z "$RO_STAGED" ] || rm -f "$RO_STAGED"
+    [ -z "$RORCH_STAGED" ] || rm -f "$RORCH_STAGED"
 }
 trap cleanup EXIT INT TERM
 
@@ -172,15 +199,20 @@ fi
 say "Installing into ${INSTALL_DIR}"
 mkdir -p "$INSTALL_DIR"
 
-# Stage into temporary files in INSTALL_DIR and atomically rename so existing
-# working binaries are preserved if anything fails.
-cp "$RO_SRC" "${INSTALL_DIR}/.RO.tmp.$$"
-chmod 0755 "${INSTALL_DIR}/.RO.tmp.$$"
-cp "$RORCH_SRC" "${INSTALL_DIR}/.rorch.tmp.$$"
-chmod 0755 "${INSTALL_DIR}/.rorch.tmp.$$"
+# Stage into unpredictable temporary files (mktemp) in INSTALL_DIR and
+# atomically rename so existing working binaries are preserved if anything
+# fails.
+RO_STAGED="$(mktemp "${INSTALL_DIR}/.RO.tmp.XXXXXXXX")" || err "cannot create a temporary file in ${INSTALL_DIR}"
+RORCH_STAGED="$(mktemp "${INSTALL_DIR}/.rorch.tmp.XXXXXXXX")" || err "cannot create a temporary file in ${INSTALL_DIR}"
+cp "$RO_SRC" "$RO_STAGED"
+chmod 0755 "$RO_STAGED"
+cp "$RORCH_SRC" "$RORCH_STAGED"
+chmod 0755 "$RORCH_STAGED"
 
-mv -f "${INSTALL_DIR}/.RO.tmp.$$" "${INSTALL_DIR}/RO"
-mv -f "${INSTALL_DIR}/.rorch.tmp.$$" "${INSTALL_DIR}/rorch"
+mv -f "$RO_STAGED" "${INSTALL_DIR}/RO"
+RO_STAGED=""
+mv -f "$RORCH_STAGED" "${INSTALL_DIR}/rorch"
+RORCH_STAGED=""
 
 printf '\nROrchestrator %s installed successfully!\n' "$TAG"
 printf '  Primary command : RO (case-sensitive uppercase)\n'

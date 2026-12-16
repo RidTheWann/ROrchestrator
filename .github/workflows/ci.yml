@@ -103,6 +103,45 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.go == 'stable'
         run: go test -race -count=1 ./...
 
+  # Native Windows run (path handling, CRLF, process control). A new job, so
+  # the existing required checks keep their names.
+  test-windows:
+    name: Test (windows-latest, Go stable)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # This repository uses SHA-256 object IDs, which actions/checkout@v4 does
+      # not handle (it fails with "couldn't find remote ref <64-hex id>"), so
+      # fetch the exact commit with plain git (Git for Windows' bash) instead.
+      - name: Checkout (SHA-256 repository)
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          SHA: ${{ github.sha }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          # Keep files byte-for-byte as committed (gofmt, golden files).
+          git config core.autocrlf false
+          git config core.eol lf
+          git remote add origin "$REPO_URL"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" fetch --no-tags --depth=1 origin "$SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SHA"
+          git log -1 --format='checked out %H'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - name: go vet
+        run: go vet ./...
+      # Tests use fake provider executables only: no network, no provider quota.
+      - name: go test
+        run: go test -count=1 ./...
+
   cross-build:
     name: Cross-build
     runs-on: ubuntu-latest

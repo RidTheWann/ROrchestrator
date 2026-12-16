@@ -49,15 +49,22 @@ toolchain to verify generated projects. No provider CLI, account or network
 access is needed: tests use the fake `claude` and `agy` executables in
 `internal/provider/providertest`.
 
-Before you open a pull request:
+Before you open a pull request, run `make check`, which runs the same
+checks as CI (gofmt, `go vet`, pinned staticcheck and govulncheck, and the
+tests with the race detector), or by hand:
 
 ```sh
 gofmt -l .        # must print nothing
 go vet ./...
-go test ./...
+go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+go test -race -count=1 ./...
 # cross-platform build checks
 GOOS=windows go build ./... && GOOS=darwin go build ./...
 ```
+
+CI also runs the tests natively on Windows for every pull request, and on
+macOS for pull requests that touch platform-specific code.
 
 ## Code guidelines
 

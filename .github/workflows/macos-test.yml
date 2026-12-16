@@ -6,6 +6,20 @@ on:
     # Weekly Monday 04:00 UTC native macOS validation (decoupled from PR/push CI
     # so GitHub macOS arm64 runner queue delays never block PRs or CI status).
     - cron: "0 4 * * 1"
+  # Also on pull requests that touch platform-specific code. This check is
+  # not required by branch protection, so a slow macOS queue still never
+  # blocks a merge.
+  pull_request:
+    branches: [main]
+    paths:
+      - "internal/repl/**"
+      - "internal/rules/**"
+      - "internal/procexec/**"
+      - "internal/fsutil/**"
+      - "**/*_darwin.go"
+      - "**/*_unix.go"
+      - "**/*_bsd.go"
+      - ".github/workflows/macos-test.yml"
 
 permissions:
   contents: read
