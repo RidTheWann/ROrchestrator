@@ -167,7 +167,7 @@ func rubyChecks(root string, changed []string) []Check {
 		for _, c := range changed {
 			if strings.HasSuffix(c, ".rb") || strings.HasSuffix(c, ".rake") {
 				if _, err := os.Stat(filepath.Join(root, c)); err == nil { // skip deleted files
-					rb = append(rb, c)
+					rb = append(rb, fileArg(c))
 				}
 			}
 		}
@@ -183,20 +183,39 @@ func rubyChecks(root string, changed []string) []Check {
 	switch {
 	case exists(root, "spec") && (exists(root, ".rspec") || fileMentions(root, "Gemfile", "rspec")):
 		argv := []string{"bundle", "exec", "rspec"}
-		var specs []string
-		for _, c := range changed {
-			if strings.HasSuffix(c, "_spec.rb") {
-				if _, err := os.Stat(filepath.Join(root, c)); err == nil {
-					specs = append(specs, c)
-				}
-			}
+		specs, targeted := rspecTargets(root, changed)
+		if targeted {
+			argv = append(argv, specs...)
 		}
-		argv = append(argv, specs...)
-		out = append(out, Check{Kind: KindTest, Name: "rspec", Argv: argv, Targeted: len(specs) > 0, SkipReason: skip})
+		out = append(out, Check{Kind: KindTest, Name: "rspec", Argv: argv, Targeted: targeted, SkipReason: skip})
 	case exists(root, "Rakefile") || exists(root, "test"):
 		out = append(out, Check{Kind: KindTest, Name: "rake test", Argv: []string{"bundle", "exec", "rake", "test"}, SkipReason: skip})
 	}
 	return out
+}
+
+// rspecTargets returns the changed spec files to run on their own. Only a
+// change set whose Ruby changes are all spec files is targeted: a changed
+// implementation file, spec helper or config can break specs anywhere, and
+// which ones is not known, so the whole suite runs. Deleted spec files are
+// not passed.
+func rspecTargets(root string, changed []string) (specs []string, targeted bool) {
+	if changed == nil {
+		return nil, false
+	}
+	for _, c := range changed {
+		base := path.Base(c)
+		switch {
+		case strings.HasSuffix(base, "_spec.rb"):
+			if _, err := os.Stat(filepath.Join(root, c)); err == nil {
+				specs = append(specs, fileArg(c))
+			}
+		case touches([]string{c}, []string{".rb", ".rake", ".gemspec", ".ru", ".erb"},
+			[]string{"Gemfile", "Gemfile.lock", "Rakefile", ".rspec"}):
+			return nil, false
+		}
+	}
+	return specs, len(specs) > 0
 }
 
 // onlyRubySources reports whether every Ruby-relevant change is a .rb/.rake

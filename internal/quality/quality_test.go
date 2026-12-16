@@ -116,3 +116,72 @@ func TestRunSkipsAndPolicy(t *testing.T) {
 		t.Fatal("policy not applied")
 	}
 }
+
+func TestDetectEcosystemFilters(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "go.mod", "module x\n\ngo 1.22\n")
+	write(t, root, "a/a.go", "package a\n")
+	write(t, root, "package.json", `{"scripts":{"test":"jest"}}`)
+	write(t, root, "Cargo.toml", "[package]\nname = \"x\"\n")
+	q := config.Default().Quality
+	for _, c := range Detect(root, q, []string{"a/a.go"}) {
+		if strings.HasPrefix(c.Name, "cargo") || strings.Contains(c.Name, "run test") {
+			t.Errorf("Go-only change ran %q", c.Name)
+		}
+	}
+	var names []string
+	for _, c := range Detect(root, q, []string{"web/app.ts", "src/lib.rs"}) {
+		names = append(names, c.Name)
+	}
+	got := "," + strings.Join(names, ",") + ","
+	if !strings.Contains(got, ",npm run test,") || !strings.Contains(got, ",cargo test,") || strings.Contains(got, ",go test,") {
+		t.Errorf("checks for ts+rs change: %s", got)
+	}
+}
+
+func TestDetectNodeBunTextLockfile(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "package.json", `{"scripts":{"test":"bun test"}}`)
+	write(t, root, "bun.lock", "{}")
+	checks := Detect(root, config.Default().Quality, nil)
+	if len(checks) != 1 || checks[0].Name != "bun run test" {
+		t.Fatalf("%+v", checks)
+	}
+}
+
+func TestDetectGoDeletedPackageDir(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "go.mod", "module x\n\ngo 1.22\n")
+	write(t, root, "a/a.go", "package a\n")
+	var got []string
+	for _, c := range Detect(root, config.Default().Quality, []string{"gone/gone.go", "a/a.go"}) {
+		got = append(got, c.String())
+	}
+	s := strings.Join(got, " | ")
+	if strings.Contains(s, "./gone") || !strings.Contains(s, "go vet ./...") || !strings.Contains(s, "go test ./...") {
+		t.Fatalf("deleted package dir: %s", s)
+	}
+}
+
+func TestSuffixMatchesAmbiguousMain(t *testing.T) {
+	known := map[string]bool{"cmd/a/main.go": true, "cmd/b/main.go": true, "store/db.go": true}
+	if m := suffixMatches(known, "db.go", Check{Argv: []string{"go", "test", "./..."}}); len(m) != 1 || m[0] != "store/db.go" {
+		t.Errorf("unique suffix: %v", m)
+	}
+	if m := suffixMatches(known, "main.go", Check{Argv: []string{"go", "test", "./..."}}); len(m) != 0 {
+		t.Errorf("ambiguous main.go matched %v", m)
+	}
+	if m := suffixMatches(known, "main.go", Check{Argv: []string{"go", "test", "./cmd/b"}}); len(m) != 1 || m[0] != "cmd/b/main.go" {
+		t.Errorf("targeted package: %v", m)
+	}
+}
+
+func TestFileArgDash(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "go.mod", "module x\n\ngo 1.22\n")
+	write(t, root, "-x.go", "package x\n")
+	c := find(t, Detect(root, config.Default().Quality, []string{"-x.go"}), "gofmt")
+	if c.Argv[len(c.Argv)-1] != "./-x.go" {
+		t.Fatalf("%+v", c)
+	}
+}
