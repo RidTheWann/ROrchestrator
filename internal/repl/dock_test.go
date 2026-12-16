@@ -38,13 +38,19 @@ func TestDockFeedPasteKeepsLineBreaks(t *testing.T) {
 
 func TestDockFeedEscape(t *testing.T) {
 	d := newTestDock()
-	if _, stop := d.feed([]byte("abc\x1b")); stop {
+	// A trailing Esc waits for what may follow; the reader settles it with
+	// flushEsc once nothing more arrives.
+	if _, stop := d.feed([]byte("abc\x1b")); stop || !d.pendingEsc() {
+		t.Fatal("a trailing Esc must be held back")
+	}
+	if _, stop := d.flushEsc(); stop {
 		t.Fatal("Esc with text should only clear it")
 	}
 	if _, draft := d.take(); draft != "" {
 		t.Fatalf("Esc did not clear: %q", draft)
 	}
-	if _, stop := d.feed([]byte("\x1b")); !stop {
+	d.feed([]byte("\x1b"))
+	if _, stop := d.flushEsc(); !stop {
 		t.Fatal("Esc with nothing typed should stop the task")
 	}
 	if _, stop := d.feed([]byte("\x1bb")); stop {

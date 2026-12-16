@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RidTheWann/ROrchestrator/internal/orchestrator"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
@@ -176,21 +177,6 @@ func shortenHome(p string) string {
 		return "~" + cleanP[len(cleanHome):]
 	}
 	return p
-}
-
-func truncateText(s string, maxCols int) string {
-	if maxCols <= 0 || visibleLen(s) <= maxCols {
-		return s
-	}
-	// Strip-safe truncation for plain text.
-	rs := []rune(s)
-	if len(rs) <= maxCols {
-		return s
-	}
-	if maxCols <= 1 {
-		return "…"
-	}
-	return string(rs[:maxCols-1]) + "…"
 }
 
 // TaskReporter implements orchestrator.Reporter for interactive runs. Each
@@ -645,9 +631,11 @@ func (r *Renderer) statusMark(status string) string {
 	}
 }
 
+// shortID shortens an ID to its first 13 characters (never cutting a
+// UTF-8 character in half).
 func shortID(s string) string {
-	if len(s) > 13 {
-		return s[:13] + "…"
+	if utf8.RuneCountInString(s) > 13 {
+		return string([]rune(s)[:13]) + "…"
 	}
 	return s
 }
