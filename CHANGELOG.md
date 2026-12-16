@@ -5,6 +5,81 @@ All notable changes to ROrchestrator are listed here. Versions follow
 
 ## [Unreleased]
 
+## [1.3.2] — 2026-12-16
+
+Security and reliability release from a full audit of 1.3.1. It closes
+several ways an untrusted repository could run commands or read secrets,
+fixes Windows and macOS breakage, and corrects quota routing. Sessions,
+caches and `--json` output from 1.3.1 keep working; see **Changed** for
+the few configuration changes.
+
+### Security
+
+- `RO config set --project` no longer trusts a repository's existing,
+  untrusted `.rorch/config.toml`.
+- Untrusted project configs may only set an allowlist of non-security
+  keys; everything else (permissions, quality switches and commands,
+  isolation, provider paths and `extra_args`, …) waits for
+  `RO config trust`.
+- Rule files (`RO.md`, `AGENTS.md`, `CLAUDE.md`) with prompt-injection
+  findings are fenced as untrusted data and reported in the security
+  notice.
+- The command policy closes bypasses through wrappers (`env`, `timeout`,
+  `xargs`, `npx`, …), `env -S`, dangerous environment variables,
+  `find -fprint*` and inline interpreter code.
+- Git filter drivers defined in a repository's own config no longer run
+  during RO's internal git calls.
+- Symlink escapes closed in path confinement, workspace copies,
+  checkpoint restore and Arena apply (now transactional with rollback).
+- Secret files stay out of diffs for paths with spaces, quoted paths and
+  renames; redaction covers JSON `Authorization` headers, password-only
+  URLs and quoted values with spaces.
+- The release workflow no longer interpolates inputs into shell, and dev
+  builds are published only as prereleases.
+
+### Fixed
+
+- Windows: command output with CRLF line endings is no longer erased;
+  whole process trees are stopped (Job Objects); a lone `Esc` no longer
+  hangs; `install.ps1` works under StrictMode.
+- macOS: project rule files load again (`/var` → `/private/var`).
+- An exhausted Opus pool now routes Claude to Sonnet instead of retrying
+  Opus.
+- A long-running local session is no longer marked interrupted.
+- Line numbers or addresses containing 401/429/503 no longer hide crashes
+  or look like auth/rate-limit errors.
+- `SIGTERM` at the prompt restores the terminal and exits; coloured text
+  and wide characters are truncated correctly.
+- Session context dedup is only saved after a successful call; failover
+  only switches once the backup is ready; git errors are no longer
+  reported as "no changes"; worktree runs verify the worktree's code.
+- Cross-process locks now use OS file locks, and the account registry,
+  quota, model, memory and cache-stats files are updated under them.
+- The local cache no longer reads and hashes every entry at startup.
+- `/undo` keeps file modes, does not write through symlinks and removes
+  staged new files; split escape sequences no longer cancel a task.
+- Indonesian and English requests such as "halo perbaiki bug login" or
+  "Can you fix this bug?" are routed as edits; `--effort High` works.
+- `RO update`: no silent truncation, atomic RO + rorch swap with rollback,
+  correct prerelease ordering.
+- `--json` output of `init` and `accounts remove` stays valid JSON;
+  `doctor`'s status matches its exit code.
+
+### Added
+
+- `RO cache verify` checks every cache entry.
+- `RO compete --yes` confirms bypass/ultra arenas.
+- Windows CI job; shell completions are generated from one table and
+  cover every command.
+
+### Changed
+
+- `providers.*.extra_args` rejects more agent flags (`--add-dir`,
+  `--append-system-prompt`, `--mcp-config`, `--plugin-dir`, …) in every
+  config. A config that sets one of them no longer loads.
+- `install.sh` requires curl, or a wget that can enforce HTTPS-only.
+- Cache artifacts larger than a quarter of `max_size_mb` are not stored.
+
 ## [1.3.1] — 2026-12-15
 
 A headless run that agy (or Claude Code) could not finish because an
