@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/RidTheWann/ROrchestrator/internal/ui"
 )
 
 // screen is the writer behind the interactive printer. In a terminal it
@@ -56,7 +58,7 @@ func (s *screen) Write(p []byte) (int, error) {
 	}
 	var b strings.Builder
 	if s.dock != nil {
-		b.WriteString(s.dock.erase())
+		b.WriteString(s.dock.eraseAt(s.cols()))
 	}
 	s.format(&b, string(p))
 	if s.dock != nil && !s.midLine {
@@ -107,7 +109,7 @@ func (s *screen) redraw() {
 	if s.dock == nil || s.midLine {
 		return
 	}
-	_, _ = io.WriteString(s.w, s.dock.erase()+s.dock.draw(s.cols(), !s.blank))
+	_, _ = io.WriteString(s.w, s.dock.eraseAt(s.cols())+s.dock.draw(s.cols(), !s.blank))
 }
 
 // attach shows d below the output until detach.
@@ -129,7 +131,7 @@ func (s *screen) detach() {
 	if s.dock == nil {
 		return
 	}
-	_, _ = io.WriteString(s.w, s.dock.erase())
+	_, _ = io.WriteString(s.w, s.dock.eraseAt(s.cols()))
 	s.dock = nil
 }
 
@@ -183,28 +185,6 @@ func hangingIndent(line string) int {
 	return n
 }
 
-func stripANSI(s string) string {
-	if !strings.Contains(s, "\x1b") {
-		return s
-	}
-	var b strings.Builder
-	inEsc := false
-	for _, r := range s {
-		if inEsc {
-			if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
-				inEsc = false
-			}
-			continue
-		}
-		if r == 0x1b {
-			inEsc = true
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
 // wrapLine word-wraps line (which may hold color codes) to rows of at most
 // limit columns. Rows after the first start at the line's hanging indent;
 // a word longer than a row is split.
@@ -236,13 +216,7 @@ func wrapLine(line string, limit int) []string {
 	}
 	for i := 0; i < len(line); {
 		if line[i] == 0x1b { // a color code sticks to the token it is in
-			j := i + 1
-			for j < len(line) && !((line[j] >= 'A' && line[j] <= 'Z') || (line[j] >= 'a' && line[j] <= 'z')) {
-				j++
-			}
-			if j < len(line) {
-				j++
-			}
+			j := ui.SkipANSI(line, i)
 			cur.WriteString(line[i:j])
 			i = j
 			continue
@@ -313,13 +287,7 @@ func stripVisible(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
-			j := i + 1
-			for j < len(s) && !((s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= 'a' && s[j] <= 'z')) {
-				j++
-			}
-			if j < len(s) {
-				j++
-			}
+			j := ui.SkipANSI(s, i)
 			b.WriteString(s[i:j])
 			i = j
 			continue
@@ -340,13 +308,7 @@ func splitWidth(s string, first, rest int) []string {
 	w, max := 0, first
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
-			j := i + 1
-			for j < len(s) && !((s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= 'a' && s[j] <= 'z')) {
-				j++
-			}
-			if j < len(s) {
-				j++
-			}
+			j := ui.SkipANSI(s, i)
 			b.WriteString(s[i:j])
 			i = j
 			continue

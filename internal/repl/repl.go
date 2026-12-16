@@ -79,6 +79,8 @@ type REPL struct {
 	// task ran, sent one by one after it.
 	screen *screen
 	queued []string
+	// idxCache holds the project index's file list for @file completion.
+	idxCache indexFileCache
 }
 
 // New constructs a ready-to-run interactive REPL instance.
@@ -281,7 +283,7 @@ func (r *REPL) Run(ctx context.Context) error {
 			input, r.queued = r.queued[0], r.queued[1:]
 			r.out.Println(r.echoPrompt(input, true))
 		} else {
-			input, err = r.editor.ReadPrompt(prompt, cont)
+			input, err = r.editor.ReadPromptContext(ctx, prompt, cont)
 			if err == nil && r.editor.frame != nil {
 				// The box echoes the prompt followed by a blank line.
 				r.screen.markBlank()
@@ -292,6 +294,11 @@ func (r *REPL) Run(ctx context.Context) error {
 				if r.editor.Interactive() {
 					r.out.Println("Goodbye.")
 				}
+				return nil
+			}
+			if ctx.Err() != nil {
+				// Stopped (SIGTERM) while waiting at the prompt: the editor
+				// has already restored the terminal.
 				return nil
 			}
 			if errors.Is(err, ErrInterrupted) {
@@ -359,7 +366,8 @@ func (r *REPL) refreshProviders(ctx context.Context) {
 // executeTask runs a natural-language prompt through the existing orchestrator
 // pipeline, preserving per-provider session continuity and isolating Ctrl+C
 // cancellation to the running task so the REPL returns to its prompt cleanly.
-func (r *REPL) executeTask(parentCtx context.Context, task string) {
+// It returns the run's error (nil when the task ran to completion).
+func (r *REPL) executeTask(parentCtx context.Context, task string) error {
 	taskCtx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
@@ -384,6 +392,23 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 	rep0 := NewTaskReporter(r.out, r.opts.Quiet, r.opts.Verbose)
 	r.engine.Out = rep0
 	var dk *dock
+	// finishDock stops the dock and gives the terminal its input mode back.
+	// It is deferred too, so a panic in the run never leaves the terminal
+	// in key-at-a-time mode with the box drawn.
+	finishDock := func() (queued []string, draft string) {
+		if dk == nil {
+			return nil, ""
+		}
+		d := dk
+		dk = nil
+		d.finish()
+		r.screen.detach()
+		return d.take()
+	}
+	defer func() {
+		rep0.StopActivity()
+		finishDock()
+	}()
 	if r.editor.frame != nil && !r.opts.Quiet {
 		// The input box stays below the output while the task runs.
 		dk = newDock(r.out, r.editor.Height)
@@ -392,7 +417,7 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 		}
 		rep0.SetActivity(dk.setLabel)
 		r.screen.attach(dk)
-		dk.run(r.editor.inFile, r.screen.redraw, cancel)
+		dk.run(r.editor.inFile, r.editor.ttyReader, r.screen.redraw, cancel)
 	} else if r.editor.Interactive() {
 		rep0.StartActivity()
 	}
@@ -426,9 +451,7 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 	rep, err := r.engine.Run(taskCtx, runOpts)
 	rep0.StopActivity()
 	if dk != nil {
-		dk.finish()
-		r.screen.detach()
-		queued, draft := dk.take()
+		queued, draft := finishDock()
 		if taskCtx.Err() != nil {
 			// Stopped: nothing is sent; what was typed comes back in the input.
 			queued = append(queued, draft)
@@ -458,6 +481,10 @@ func (r *REPL) executeTask(parentCtx context.Context, task string) {
 		}
 		r.out.Println()
 	}
+	if err == nil {
+		err = taskCtx.Err()
+	}
+	return err
 }
 
 func cloneStringMap(m map[string]string) map[string]string {

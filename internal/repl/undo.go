@@ -16,10 +16,12 @@ const maxUndoFileBytes = 2 << 20 // 2 MiB cap per pre-dirty file backup
 
 type preTurnState struct {
 	head       string
-	dirtyBytes map[string][]byte // path -> exact pre-turn content for already-dirty files
-	untracked  map[string]bool   // paths that were untracked before the turn
-	deleted    map[string]bool   // tracked paths that were already deleted before the turn
-	dirty      map[string]bool   // every path git reported as changed before the turn
+	dirtyBytes map[string][]byte      // path -> exact pre-turn content for already-dirty files
+	dirtyModes map[string]os.FileMode // path -> pre-turn permission bits of dirtyBytes files
+	dirtyLinks map[string]string      // path -> pre-turn target of already-dirty symbolic links
+	untracked  map[string]bool        // paths that were untracked before the turn
+	deleted    map[string]bool        // tracked paths that were already deleted before the turn
+	dirty      map[string]bool        // every path git reported as changed before the turn
 }
 
 type undoFileAction struct {
@@ -27,9 +29,11 @@ type undoFileAction struct {
 	removeNew    bool   // file was created during the turn -> remove it
 	restoreBytes []byte // file had pre-existing edits -> write exact bytes back
 	hasBytes     bool
-	gitCheckout  bool   // tracked clean file -> git checkout HEAD -- path
-	restoreFile  string // backup copy to write back (no git)
-	restoreLink  string // symbolic link target to recreate (no git)
+	restoreMode  os.FileMode // permission bits for restoreBytes (0 means 0o644)
+	unstage      bool        // removeNew of a file the turn staged (git add): drop it from the index too
+	gitCheckout  bool        // tracked clean file -> git checkout HEAD -- path
+	restoreFile  string      // backup copy to write back (no git)
+	restoreLink  string      // symbolic link target to recreate (no git)
 }
 
 // undoFromArenaBackup builds an undo for an arena apply from the backup the
@@ -77,6 +81,8 @@ func capturePreTurn(ctx context.Context, g *gitx.Git) *preTurnState {
 	ps := &preTurnState{
 		head:       g.Head(ctx),
 		dirtyBytes: map[string][]byte{},
+		dirtyModes: map[string]os.FileMode{},
+		dirtyLinks: map[string]string{},
 		untracked:  map[string]bool{},
 		deleted:    map[string]bool{},
 		dirty:      map[string]bool{},
@@ -90,9 +96,22 @@ func capturePreTurn(ctx context.Context, g *gitx.Git) *preTurnState {
 			ps.deleted[c.Path] = true
 		}
 		full := filepath.Join(g.Root, filepath.FromSlash(c.Path))
-		if info, err := os.Stat(full); err == nil && !info.IsDir() && info.Size() <= maxUndoFileBytes {
+		info, err := os.Lstat(full)
+		if err != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			// Back up the link itself, not the file it points to: restoring
+			// the target's bytes would write through the link.
+			if target, err := os.Readlink(full); err == nil {
+				ps.dirtyLinks[c.Path] = target
+			}
+			continue
+		}
+		if info.Mode().IsRegular() && info.Size() <= maxUndoFileBytes {
 			if data, err := os.ReadFile(full); err == nil {
 				ps.dirtyBytes[c.Path] = data
+				ps.dirtyModes[c.Path] = info.Mode().Perm()
 			}
 		}
 	}
@@ -112,16 +131,24 @@ func buildTurnUndo(ctx context.Context, g *gitx.Git, pre *preTurnState, task str
 		return nil
 	}
 	nowUntracked := map[string]bool{}
+	nowAdded := map[string]bool{} // new files the turn staged ("A " / "AM")
 	for _, c := range st {
 		if c.Code == "??" {
 			nowUntracked[c.Path] = true
+		}
+		if c.Code[0] == 'A' {
+			nowAdded[c.Path] = true
 		}
 	}
 
 	u := &turnUndo{head: pre.head, task: task}
 	for _, p := range changed {
 		if data, ok := pre.dirtyBytes[p]; ok {
-			u.actions = append(u.actions, undoFileAction{path: p, restoreBytes: data, hasBytes: true})
+			u.actions = append(u.actions, undoFileAction{path: p, restoreBytes: data, hasBytes: true, restoreMode: pre.dirtyModes[p]})
+			continue
+		}
+		if target, ok := pre.dirtyLinks[p]; ok {
+			u.actions = append(u.actions, undoFileAction{path: p, restoreLink: target})
 			continue
 		}
 		if pre.dirty[p] && !pre.deleted[p] {
@@ -133,6 +160,12 @@ func buildTurnUndo(ctx context.Context, g *gitx.Git, pre *preTurnState, task str
 		}
 		if nowUntracked[p] && !pre.untracked[p] {
 			u.actions = append(u.actions, undoFileAction{path: p, removeNew: true})
+			continue
+		}
+		if nowAdded[p] && !pre.dirty[p] {
+			// Created and staged (git add) during the turn: HEAD has no copy
+			// to check out, so remove it and drop it from the index.
+			u.actions = append(u.actions, undoFileAction{path: p, removeNew: true, unstage: true})
 			continue
 		}
 		if pre.deleted[p] {
@@ -164,7 +197,7 @@ func applyTurnUndo(ctx context.Context, g *gitx.Git, u *turnUndo) (restored []st
 		return nil, nil, err
 	}
 
-	var checkoutPaths []string
+	var checkoutPaths, unstagePaths []string
 	for _, act := range u.actions {
 		full := filepath.Join(rootAbs, filepath.FromSlash(act.path))
 		clean, err := filepath.Abs(full)
@@ -176,12 +209,16 @@ func applyTurnUndo(ctx context.Context, g *gitx.Git, u *turnUndo) (restored []st
 			if rerr := os.Remove(clean); rerr != nil && !os.IsNotExist(rerr) {
 				return restored, removed, fmt.Errorf("remove %s: %w", act.path, rerr)
 			}
+			if act.unstage {
+				unstagePaths = append(unstagePaths, act.path)
+			}
 			removed = append(removed, act.path)
 		case act.hasBytes:
-			if merr := os.MkdirAll(filepath.Dir(clean), 0o755); merr != nil {
-				return restored, removed, fmt.Errorf("restore %s: %w", act.path, merr)
+			mode := act.restoreMode
+			if mode == 0 {
+				mode = 0o644
 			}
-			if werr := os.WriteFile(clean, act.restoreBytes, 0o644); werr != nil {
+			if werr := writeRestored(clean, act.restoreBytes, mode); werr != nil {
 				return restored, removed, fmt.Errorf("restore %s: %w", act.path, werr)
 			}
 			restored = append(restored, act.path)
@@ -194,11 +231,7 @@ func applyTurnUndo(ctx context.Context, g *gitx.Git, u *turnUndo) (restored []st
 			if fi, serr := os.Stat(act.restoreFile); serr == nil {
 				mode = fi.Mode().Perm()
 			}
-			if merr := os.MkdirAll(filepath.Dir(clean), 0o755); merr != nil {
-				return restored, removed, fmt.Errorf("restore %s: %w", act.path, merr)
-			}
-			_ = removeIfLink(clean)
-			if werr := os.WriteFile(clean, data, mode); werr != nil {
+			if werr := writeRestored(clean, data, mode); werr != nil {
 				return restored, removed, fmt.Errorf("restore %s: %w", act.path, werr)
 			}
 			restored = append(restored, act.path)
@@ -216,6 +249,12 @@ func applyTurnUndo(ctx context.Context, g *gitx.Git, u *turnUndo) (restored []st
 		}
 	}
 
+	if len(unstagePaths) > 0 && g != nil {
+		args := append([]string{"rm", "--cached", "--quiet", "--ignore-unmatch", "--"}, unstagePaths...)
+		if _, cerr := g.Run(ctx, args...); cerr != nil {
+			return restored, removed, fmt.Errorf("git unstage failed: %w", cerr)
+		}
+	}
 	if len(checkoutPaths) > 0 && g == nil {
 		return restored, removed, fmt.Errorf("git is needed to restore %s", strings.Join(checkoutPaths, ", "))
 	}
@@ -227,6 +266,23 @@ func applyTurnUndo(ctx context.Context, g *gitx.Git, u *turnUndo) (restored []st
 		restored = append(restored, checkoutPaths...)
 	}
 	return restored, removed, nil
+}
+
+// writeRestored writes data to p as a regular file with the given
+// permission bits: a symbolic link at p is replaced (never written through)
+// and an existing file gets its mode back (os.WriteFile keeps the mode of a
+// file that exists).
+func writeRestored(p string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	if err := removeIfLink(p); err != nil {
+		return err
+	}
+	if err := os.WriteFile(p, data, mode); err != nil {
+		return err
+	}
+	return os.Chmod(p, mode)
 }
 
 // removeIfLink removes p when it is a symbolic link, so a restore writes a

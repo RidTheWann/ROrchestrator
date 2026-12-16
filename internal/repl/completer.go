@@ -3,8 +3,8 @@ package repl
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -114,14 +114,36 @@ func (r *REPL) completeAtFile(line string) []string {
 	return matches
 }
 
-func (r *REPL) completionFiles() []string {
-	if idx := index.Load(r.root); idx != nil && len(idx.Files) > 0 {
-		out := make([]string, 0, len(idx.Files))
-		for p := range idx.Files {
-			out = append(out, p)
+// indexFileCache keeps the file list of the project index between Tab
+// presses; it is reloaded only when index.json changes (mtime or size).
+type indexFileCache struct {
+	valid   bool
+	modTime time.Time
+	size    int64
+	files   []string
+}
+
+// indexFiles returns the sorted paths of the project index, or nil when
+// there is no usable index.
+func (r *REPL) indexFiles() []string {
+	fi, err := os.Stat(index.Path(r.root))
+	if err != nil {
+		r.idxCache = indexFileCache{}
+		return nil
+	}
+	c := &r.idxCache
+	if !c.valid || !c.modTime.Equal(fi.ModTime()) || c.size != fi.Size() {
+		*c = indexFileCache{valid: true, modTime: fi.ModTime(), size: fi.Size()}
+		if idx := index.Load(r.root); idx != nil && len(idx.Files) > 0 {
+			c.files = idx.SortedPaths()
 		}
-		sort.Strings(out)
-		return out
+	}
+	return c.files
+}
+
+func (r *REPL) completionFiles() []string {
+	if files := r.indexFiles(); len(files) > 0 {
+		return files
 	}
 	if r.engine != nil && r.engine.Git != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
