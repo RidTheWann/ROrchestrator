@@ -145,6 +145,13 @@ func Classify(task string, rc router.Classification, candidateFiles int, rt conf
 		}
 	}
 	c.Profile = categoryProfile[c.TaskCategory]
+	// An explicitly in-depth request (a comprehensive review, an exhaustive
+	// bug hunt) needs the strongest profile whatever its type.
+	if c.Profile != "extreme" && extremeRe.MatchString(task) {
+		c.Profile = "extreme"
+		reason = append(reason, "in-depth analysis requested")
+		signals++
+	}
 	if rc.Risk == router.High && c.Profile != "extreme" && c.Profile != "critical" {
 		c.Profile = bump(c.Profile)
 		reason = append(reason, "high-risk area")
@@ -197,7 +204,7 @@ func bump(profile string) string {
 }
 
 var actionRe = regexp.MustCompile(`(?i)\b(add|implement|create|build|write|support|introduce|endpoint|command|feature|` +
-	`tambah(kan|in)?|buatkan|buatin|bikin(kan|in)?|implementasi(kan)?|tuliskan|fitur)\b`)
+	`tambah(kan|in)?|buat(kan|in|lah)?|bikin(kan|in)?|implementasi(kan)?|tulis(kan|lah)?|modifikasi(kan)?|refaktor(kan)?|fitur)\b`)
 
 func actionHint(task string) bool { return actionRe.MatchString(task) }
 

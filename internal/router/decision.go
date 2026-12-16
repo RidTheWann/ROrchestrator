@@ -628,26 +628,31 @@ func scoreCandidate(ev *CandidateEval, a Availability, c Classification, cfg *co
 
 	histDelta := 0
 	var histFactors []ScoreFactor
-	obs := a.History.Observations
-	sr := float64(a.History.Successes) / float64(obs)
+	// The success rate on this type of task is used once it has enough
+	// observations of its own; otherwise the rate over all tasks.
+	obs, succ, scope := a.History.Observations, a.History.Successes, ""
+	if a.History.TaskObservations >= minObs && c.Type != "" {
+		obs, succ, scope = a.History.TaskObservations, a.History.TaskSuccesses, c.Type+" "
+	}
+	sr := float64(succ) / float64(obs)
 	switch {
 	case sr >= 0.90:
 		histDelta += 5
 		histFactors = append(histFactors, ScoreFactor{
 			Source: "history", Delta: 5,
-			Reason: fmt.Sprintf("local execution success rate %.0f%% (%d/%d runs)", sr*100, a.History.Successes, obs),
+			Reason: fmt.Sprintf("local %sexecution success rate %.0f%% (%d/%d runs)", scope, sr*100, succ, obs),
 		})
 	case sr < 0.50:
 		histDelta -= 10
 		histFactors = append(histFactors, ScoreFactor{
 			Source: "history", Delta: -10,
-			Reason: fmt.Sprintf("low local execution success rate %.0f%% (%d/%d runs)", sr*100, a.History.Successes, obs),
+			Reason: fmt.Sprintf("low local %sexecution success rate %.0f%% (%d/%d runs)", scope, sr*100, succ, obs),
 		})
 	case sr < 0.75:
 		histDelta -= 5
 		histFactors = append(histFactors, ScoreFactor{
 			Source: "history", Delta: -5,
-			Reason: fmt.Sprintf("reduced local execution success rate %.0f%% (%d/%d runs)", sr*100, a.History.Successes, obs),
+			Reason: fmt.Sprintf("reduced local %sexecution success rate %.0f%% (%d/%d runs)", scope, sr*100, succ, obs),
 		})
 	}
 
@@ -684,6 +689,19 @@ func scoreCandidate(ev *CandidateEval, a Availability, c Classification, cfg *co
 		})
 	}
 
+	if !compareHist {
+		// Keep only the penalties: the other provider has no comparable
+		// record, so a bonus would be unfair even when a penalty offsets it.
+		var kept []ScoreFactor
+		histDelta = 0
+		for _, f := range histFactors {
+			if f.Delta < 0 {
+				kept = append(kept, f)
+				histDelta += f.Delta
+			}
+		}
+		histFactors = kept
+	}
 	// Clamp cumulative historical adjustment to [-15, +10] to avoid noisy swings.
 	if histDelta > 10 {
 		diff := histDelta - 10
@@ -693,16 +711,6 @@ func scoreCandidate(ev *CandidateEval, a Availability, c Classification, cfg *co
 		diff := -15 - histDelta
 		histDelta = -15
 		histFactors = append(histFactors, ScoreFactor{Source: "history", Delta: diff, Reason: "historical penalty capped at -15"})
-	}
-	if !compareHist && histDelta > 0 {
-		// Keep only the penalties: the other provider has no comparable record.
-		var kept []ScoreFactor
-		for _, f := range histFactors {
-			if f.Delta < 0 {
-				kept = append(kept, f)
-			}
-		}
-		histFactors = kept
 	}
 	for _, f := range histFactors {
 		add(f.Source, f.Delta, f.Reason)

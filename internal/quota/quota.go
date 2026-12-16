@@ -138,7 +138,8 @@ const (
 // never used as a quota value itself.
 const LowRemainingPct = 20.0
 
-// Level classifies one snapshot.
+// Level classifies one snapshot. The provider's own verdict comes first:
+// a warning means LOW even when the reported percentage looks comfortable.
 func (s Snapshot) Level() string {
 	switch {
 	case !s.Available:
@@ -147,6 +148,8 @@ func (s Snapshot) Level() string {
 		return LevelStale
 	case s.Exhausted():
 		return LevelExhausted
+	case s.Status == "allowed_warning":
+		return LevelLow
 	}
 	if u, ok := s.Used(); ok {
 		if 100-u <= LowRemainingPct {
@@ -154,13 +157,152 @@ func (s Snapshot) Level() string {
 		}
 		return LevelAvailable
 	}
-	switch s.Status {
-	case "allowed_warning":
-		return LevelLow
-	case "allowed":
+	if s.Status == "allowed" {
 		return LevelAvailable
 	}
 	return LevelUnknown
+}
+
+// modelFamilies are the model families a per-family quota window names
+// (Claude's seven_day_opus and seven_day_sonnet).
+var modelFamilies = map[string]bool{"opus": true, "sonnet": true, "haiku": true}
+
+// GroupFamily returns the model family a quota group is limited to
+// ("seven_day_opus" → "opus"), or "" when the group limits every model.
+func GroupFamily(group string) string {
+	parts := strings.Split(strings.ToLower(group), "_")
+	if f := parts[len(parts)-1]; len(parts) > 1 && modelFamilies[f] {
+		return f
+	}
+	return ""
+}
+
+// ModelFamily returns the family of a model alias or identifier ("opus",
+// "opus[1m]" and "claude-opus-4-1-20250805" → "opus"), or "" when it names
+// none.
+func ModelFamily(model string) string {
+	for _, t := range strings.FieldsFunc(strings.ToLower(model), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		if modelFamilies[t] {
+			return t
+		}
+	}
+	return ""
+}
+
+// IsModelPool reports whether s limits only some models (an Antigravity
+// quota pool or a per-family window such as seven_day_opus) rather than
+// every request of the account.
+func IsModelPool(s Snapshot) bool {
+	return s.LimitType == LimitModel || GroupFamily(s.ResourceGroup) != ""
+}
+
+// Covers reports whether the limit of s applies to model: a model the pool
+// lists, the group itself, or a model of the family a per-family window
+// limits.
+func Covers(s Snapshot, model string) bool {
+	if model == "" {
+		return false
+	}
+	for _, m := range s.Models {
+		if strings.EqualFold(m, model) {
+			return true
+		}
+	}
+	if strings.EqualFold(s.ResourceGroup, model) {
+		return true
+	}
+	f := GroupFamily(s.ResourceGroup)
+	return f != "" && ModelFamily(model) == f
+}
+
+// Summary is the account-level quota state derived from its snapshots.
+type Summary struct {
+	// Level is LevelAvailable, LevelLow, LevelExhausted, LevelStale or
+	// LevelUnknown.
+	Level  string
+	Reason string
+}
+
+// Summarize derives the account-level state from fresh snapshots.
+//
+//   - An exhausted account-wide window (five_hour, seven_day) makes the
+//     account EXHAUSTED; a low one makes it LOW.
+//   - Listed model pools (Antigravity) make it EXHAUSTED only when every
+//     fresh pool is exhausted, and LOW while some are exhausted or low, so
+//     model routing can move to a pool that still has quota.
+//   - A per-family window (Claude's seven_day_opus) limits only the models
+//     of that family and never lowers the account: model routing moves
+//     those tasks to another family (Opus exhausted → Sonnet). Its
+//     exhaustion is named in the reason.
+func Summarize(snaps []Snapshot) Summary {
+	var freshListed, exhaustedListed, lowListed int
+	var freshGlobal, exhaustedGlobal, lowGlobal int
+	var freshFamily, stale int
+	var exhaustedGroups, exhaustedFamilies []string
+	for _, s := range snaps {
+		lvl := s.Level()
+		switch lvl {
+		case LevelStale:
+			stale++
+			continue
+		case LevelAvailable, LevelLow, LevelExhausted:
+		default:
+			continue
+		}
+		switch {
+		case s.LimitType == LimitModel:
+			freshListed++
+			switch lvl {
+			case LevelExhausted:
+				exhaustedListed++
+				exhaustedGroups = append(exhaustedGroups, s.ResourceGroup)
+			case LevelLow:
+				lowListed++
+			}
+		case GroupFamily(s.ResourceGroup) != "":
+			freshFamily++
+			if lvl == LevelExhausted {
+				exhaustedFamilies = append(exhaustedFamilies, s.ResourceGroup)
+			}
+		default:
+			freshGlobal++
+			switch lvl {
+			case LevelExhausted:
+				exhaustedGlobal++
+				exhaustedGroups = append(exhaustedGroups, s.ResourceGroup)
+			case LevelLow:
+				lowGlobal++
+			}
+		}
+	}
+	groups := strings.Join(exhaustedGroups, ", ")
+	note := ""
+	if len(exhaustedFamilies) > 0 {
+		note = fmt.Sprintf("%s exhausted; other models available", strings.Join(exhaustedFamilies, ", "))
+	}
+	join := func(reason string) string {
+		if note == "" {
+			return reason
+		}
+		return reason + "; " + note
+	}
+	switch {
+	case exhaustedGlobal > 0:
+		return Summary{LevelExhausted, "window exhausted: " + groups}
+	case freshListed > 0 && exhaustedListed == freshListed:
+		return Summary{LevelExhausted, "all reported pools exhausted: " + groups}
+	case exhaustedListed > 0:
+		return Summary{LevelLow, join(fmt.Sprintf("some pools exhausted (%s); other pools available", groups))}
+	case lowGlobal > 0 || lowListed > 0:
+		return Summary{LevelLow, join("reported remaining quota is low")}
+	case freshGlobal > 0 || freshListed > 0 || freshFamily > 0:
+		return Summary{LevelAvailable, note}
+	case stale > 0:
+		return Summary{Level: LevelStale}
+	}
+	return Summary{Level: LevelUnknown}
 }
 
 // ViewLevel summarizes an account: the most severe level among its fresh
@@ -203,7 +345,9 @@ type cacheDoc struct {
 }
 
 // Cache stores snapshots under the user state directory (never in the
-// project). It is safe for concurrent use.
+// project). It is safe for concurrent use, and its writes re-read the file
+// under a cross-process lock so concurrent ROrchestrator processes do not
+// overwrite each other's readings.
 type Cache struct {
 	mu   sync.Mutex
 	path string
@@ -235,14 +379,87 @@ func (c *Cache) save() error {
 	return fsutil.WriteVersionedJSON(c.path, cacheSchema, cacheVersion, c.doc)
 }
 
+// Lock timing of cache writes: a write waits this long for another process
+// and takes over a lock file abandoned for longer than lockStale.
+const (
+	lockWait  = 3 * time.Second
+	lockStale = 30 * time.Second
+)
+
+// update applies fn to the snapshots of key and saves the cache. With a
+// path it holds the file's cross-process lock and starts from the file's
+// current contents, so writes of other processes are kept.
+func (c *Cache) update(key string, fn func([]Snapshot) []Snapshot) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.path != "" {
+		if fi, err := os.Lstat(c.path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write quota cache through symlink %s", c.path)
+		}
+		if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
+			return err
+		}
+		unlock, err := fsutil.Lock(context.Background(), c.path+".lock", lockWait, lockStale)
+		if err != nil {
+			// Keep the reading for this process; the file stays as it is.
+			c.doc.Entries[key] = fn(c.doc.Entries[key])
+			return err
+		}
+		defer unlock()
+		var d cacheDoc
+		if _, err := fsutil.ReadVersionedJSON(c.path, cacheSchema, cacheVersion, &d); err == nil && d.Entries != nil {
+			c.doc = d
+		}
+	}
+	c.doc.Entries[key] = fn(c.doc.Entries[key])
+	return c.save()
+}
+
+// clone returns a deep copy of s (its slice and pointers are not shared).
+func (s Snapshot) clone() Snapshot {
+	out := s
+	if s.Models != nil {
+		out.Models = append([]string(nil), s.Models...)
+	}
+	cp := func(p *float64) *float64 {
+		if p == nil {
+			return nil
+		}
+		v := *p
+		return &v
+	}
+	out.Limit, out.Remaining, out.RemainingPct, out.UsedPct = cp(s.Limit), cp(s.Remaining), cp(s.RemainingPct), cp(s.UsedPct)
+	if s.ResetAt != nil {
+		t := *s.ResetAt
+		out.ResetAt = &t
+	}
+	return out
+}
+
+func cloneAll(src []Snapshot) []Snapshot {
+	if src == nil {
+		return nil
+	}
+	out := make([]Snapshot, len(src))
+	for i, s := range src {
+		out[i] = s.clone()
+	}
+	return out
+}
+
 // Get returns the cached snapshots of an identity with Stale set relative
-// to maxAge (0 = never stale).
+// to maxAge (0 = never stale). The result is a deep copy.
 func (c *Cache) Get(key string, maxAge time.Duration, now time.Time) []Snapshot {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	src := c.doc.Entries[key]
 	out := make([]Snapshot, len(src))
-	copy(out, src)
+	for i, s := range src {
+		out[i] = s.clone()
+	}
 	for i := range out {
 		out[i].Stale = maxAge > 0 && now.Sub(out[i].RetrievedAt) > maxAge
 		// A window whose reset time has passed no longer describes the
@@ -256,17 +473,17 @@ func (c *Cache) Get(key string, maxAge time.Duration, now time.Time) []Snapshot 
 
 // Replace stores the full snapshot set of an identity.
 func (c *Cache) Replace(key string, snaps []Snapshot) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.doc.Entries[key] = snaps
-	return c.save()
+	snaps = cloneAll(snaps)
+	return c.update(key, func([]Snapshot) []Snapshot { return snaps })
 }
 
 // Upsert replaces snapshots of the same resource group and keeps others.
 func (c *Cache) Upsert(key string, s Snapshot) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	list := c.doc.Entries[key]
+	s = s.clone()
+	return c.update(key, func(list []Snapshot) []Snapshot { return upsert(list, s) })
+}
+
+func upsert(list []Snapshot, s Snapshot) []Snapshot {
 	replaced := false
 	for i := range list {
 		if list[i].ResourceGroup == s.ResourceGroup {
@@ -277,8 +494,7 @@ func (c *Cache) Upsert(key string, s Snapshot) error {
 		list = append(list, s)
 	}
 	sort.SliceStable(list, func(i, j int) bool { return groupOrder(list[i].ResourceGroup) < groupOrder(list[j].ResourceGroup) })
-	c.doc.Entries[key] = list
-	return c.save()
+	return list
 }
 
 func groupOrder(g string) int {
@@ -380,7 +596,10 @@ func WindowLabel(group string) string {
 // Cached returns the cached quota of a target without running anything.
 func (m *Manager) Cached(t Target) AccountQuota {
 	aq := m.baseView(t)
-	snaps := m.Cache.Get(t.key(), m.RefreshInterval, m.now())
+	var snaps []Snapshot
+	if m.Cache != nil {
+		snaps = m.Cache.Get(t.key(), m.RefreshInterval, m.now())
+	}
 	aq.Snapshots = snaps
 	for _, s := range snaps {
 		if s.Available {
@@ -470,6 +689,17 @@ func (m *Manager) refreshOne(ctx context.Context, t Target) AccountQuota {
 			RetrievedAt: now, Source: SourceAgyUsage, Available: g.Recognized}
 		snaps = append(snaps, s)
 	}
+	if m.Cache == nil {
+		aq := m.Cached(t)
+		aq.Snapshots = snaps
+		for _, s := range snaps {
+			if s.Available {
+				aq.Available, aq.UnavailableReason = true, ""
+			}
+		}
+		aq.LastRefresh, aq.Level = now, ViewLevel(aq)
+		return aq
+	}
 	_ = m.Cache.Replace(t.key(), snaps)
 	return m.Cached(t)
 }
@@ -503,18 +733,12 @@ func (m *Manager) State(providerName, accountID string) account.QuotaState {
 		return account.QuotaUnknown
 	}
 	snaps := m.Cache.Get(account.IdentityKey(providerName, accountID), m.RefreshInterval, m.now())
-	known := false
-	for _, s := range snaps {
-		if s.Exhausted() {
-			return account.QuotaExhausted
-		}
-		if s.Available && !s.Stale {
-			if _, ok := s.Used(); ok {
-				known = true
-			}
-		}
-	}
-	if known {
+	// The same rule as provider routing: an exhausted model pool (Opus)
+	// leaves the account usable for the other models.
+	switch Summarize(snaps).Level {
+	case LevelExhausted:
+		return account.QuotaExhausted
+	case LevelAvailable, LevelLow:
 		return account.QuotaAvailable
 	}
 	return account.QuotaUnknown

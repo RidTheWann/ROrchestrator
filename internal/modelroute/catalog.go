@@ -81,9 +81,11 @@ func (s *Store) Registry() *modelcap.Registry {
 	return s.reg
 }
 
+// syncClock passes the store's clock to the registry under the
+// registry's lock (the registry may be in use by other goroutines).
 func (s *Store) syncClock() {
 	if s.Now != nil {
-		s.reg.Now = s.Now
+		s.reg.SetNow(s.Now)
 	}
 }
 

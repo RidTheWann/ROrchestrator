@@ -63,6 +63,8 @@ func (m *LocalMetrics) Add(o LocalMetrics) {
 	m.OutputFilteredLines += o.OutputFilteredLines
 	m.SessionReused += o.SessionReused
 	m.StablePrefixBytes += o.StablePrefixBytes
+	// Aggregated: true when any accumulated invocation reused its prefix.
+	m.StablePrefixMatched = m.StablePrefixMatched || o.StablePrefixMatched
 }
 
 // Estimates are local, heuristic token counts.
@@ -233,7 +235,11 @@ func Aggregate(recs []Record, since time.Time) Summary {
 		e.PromptTokens += r.Estimated.PromptTokens
 		e.ContextTokens += r.Estimated.ContextTokens
 		e.CandidateTokens += r.Estimated.CandidateTokens
-		e.ProjectTokens += r.Estimated.ProjectTokens
+		// The whole project's size is a level, not a flow: summing it per
+		// invocation would count the project once per call.
+		if r.Estimated.ProjectTokens > e.ProjectTokens {
+			e.ProjectTokens = r.Estimated.ProjectTokens
+		}
 		e.DedupRemovedTokens += r.Estimated.DedupRemovedTokens
 		e.CompressionSavedTokens += r.Estimated.CompressionSavedTokens
 		e.OutputFilteredTokens += r.Estimated.OutputFilteredTokens
