@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 	"github.com/RidTheWann/ROrchestrator/internal/security"
 )
 
@@ -152,7 +153,10 @@ func EntryOf(root, rel string) (Entry, bool, error) {
 // the snapshot of what was copied. Symbolic links are copied as links,
 // never followed; a link whose target is absolute or leaves src is not
 // copied (it is listed in skipped), so an agent cannot write through it
-// into the original project.
+// into the original project. Besides a lexical check of each target, every
+// copied link is finally resolved in dst against all the other copied links
+// (see dropEscapingLinks), so chained links such as a/b/hop -> ../.. plus
+// a/b/escape -> hop/.. cannot leave the copy either.
 func Copy(src, dst string, o Options) (t Tree, skipped []string, err error) {
 	srcAbs, err := filepath.Abs(src)
 	if err != nil {
@@ -211,8 +215,48 @@ func Copy(src, dst string, o Options) (t Tree, skipped []string, err error) {
 	if err != nil {
 		return nil, skipped, err
 	}
+	dropped, err := dropEscapingLinks(dstAbs, t)
+	skipped = append(skipped, dropped...)
+	if err != nil {
+		return nil, skipped, err
+	}
 	sort.Strings(skipped)
 	return t, skipped, nil
+}
+
+// dropEscapingLinks removes from dst (and from t) every copied symbolic link
+// that, resolved with all the other copied links in place, points outside
+// dst, and returns their paths. Removing a link can change where others
+// resolve, so it repeats until a full pass removes nothing: every link left
+// then stays inside dst.
+func dropEscapingLinks(dst string, t Tree) ([]string, error) {
+	var links []string
+	for rel, e := range t {
+		if e.IsLink() {
+			links = append(links, rel)
+		}
+	}
+	sort.Strings(links)
+	var dropped []string
+	for changed := true; changed; {
+		changed = false
+		kept := links[:0]
+		for _, rel := range links {
+			full := filepath.Join(dst, filepath.FromSlash(rel))
+			if fsutil.WithinRoot(dst, full) {
+				kept = append(kept, rel)
+				continue
+			}
+			if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return dropped, fmt.Errorf("remove escaping link %s: %w", rel, err)
+			}
+			delete(t, rel)
+			dropped = append(dropped, rel)
+			changed = true
+		}
+		links = kept
+	}
+	return dropped, nil
 }
 
 // Changed lists the paths added, modified or removed between two snapshots,

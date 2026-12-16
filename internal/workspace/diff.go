@@ -131,7 +131,7 @@ type edit struct {
 
 // Unified returns the hunks (with three lines of context) that turn a into b.
 func Unified(a, b []string) string {
-	edits, ok := myers(a, b, maxEdits)
+	edits, ok := diffEdits(a, b, maxEdits)
 	if !ok {
 		edits = edits[:0]
 		for i := range a {
@@ -226,6 +226,35 @@ func rng(start, n int) string {
 		return fmt.Sprint(start)
 	}
 	return fmt.Sprintf("%d,%d", start, n)
+}
+
+// diffEdits is myers with the common leading lines trimmed first, so the
+// O(ND) search, its trace and its snakes cover only the rest. Its result is
+// identical to myers(a, b, limit): Myers' first snake consumes exactly the
+// common prefix, and every later step is the same with coordinates shifted.
+// The common suffix is deliberately not trimmed: when a change is ambiguous
+// (for example a repeated line), trimming it makes Myers align the edit
+// differently, which would change the rendered hunks.
+func diffEdits(a, b []string, limit int) ([]edit, bool) {
+	pre := 0
+	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
+		pre++
+	}
+	if pre == 0 {
+		return myers(a, b, limit)
+	}
+	rest, ok := myers(a[pre:], b[pre:], limit)
+	if !ok {
+		return nil, false
+	}
+	edits := make([]edit, 0, pre+len(rest))
+	for i := 0; i < pre; i++ {
+		edits = append(edits, edit{' ', i, i})
+	}
+	for _, e := range rest {
+		edits = append(edits, edit{e.op, e.a + pre, e.b + pre})
+	}
+	return edits, true
 }
 
 // myers computes a shortest edit script with Myers' O(ND) algorithm. It
