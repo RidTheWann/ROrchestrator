@@ -59,14 +59,8 @@ func (e *Entry) VerifyIntegrity(expectedKey string) error {
 	if e == nil {
 		return fmt.Errorf("%w: nil entry", ErrCorruptEntry)
 	}
-	if !IsValidKey(e.Meta.Key) {
-		return fmt.Errorf("%w: malformed key", ErrCorruptEntry)
-	}
-	if expectedKey != "" && e.Meta.Key != expectedKey {
-		return fmt.Errorf("%w: key mismatch (%s != %s)", ErrCorruptEntry, ShortKey(e.Meta.Key), ShortKey(expectedKey))
-	}
-	if e.Meta.ArtifactType == "" || e.Meta.SchemaVersion < 1 || e.Meta.GeneratorVersion == "" {
-		return fmt.Errorf("%w: incomplete metadata", ErrCorruptEntry)
+	if err := checkMeta(e.Meta, expectedKey); err != nil {
+		return err
 	}
 	if len(e.Payload) == 0 {
 		return fmt.Errorf("%w: empty payload", ErrCorruptEntry)
@@ -81,6 +75,21 @@ func (e *Entry) VerifyIntegrity(expectedKey string) error {
 	actual := HashBytes(compact.Bytes())
 	if actual != e.Meta.PayloadSHA256 {
 		return fmt.Errorf("%w: payload checksum mismatch", ErrCorruptEntry)
+	}
+	return nil
+}
+
+// checkMeta validates the structure of entry metadata (key format, key
+// match and required fields) without looking at the payload.
+func checkMeta(m Metadata, expectedKey string) error {
+	if !IsValidKey(m.Key) {
+		return fmt.Errorf("%w: malformed key", ErrCorruptEntry)
+	}
+	if expectedKey != "" && m.Key != expectedKey {
+		return fmt.Errorf("%w: key mismatch (%s != %s)", ErrCorruptEntry, ShortKey(m.Key), ShortKey(expectedKey))
+	}
+	if m.ArtifactType == "" || m.SchemaVersion < 1 || m.GeneratorVersion == "" {
+		return fmt.Errorf("%w: incomplete metadata", ErrCorruptEntry)
 	}
 	return nil
 }

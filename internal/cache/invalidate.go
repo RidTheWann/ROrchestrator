@@ -22,6 +22,7 @@ func (c *Cache) InvalidateKey(key string) (bool, error) {
 	}
 	c.forgetLocked(removed, size)
 	if removed {
+		c.forgetMetaLocked(key)
 		c.stats.recordInvalidated(1)
 	}
 	return removed, nil
@@ -64,14 +65,16 @@ func (c *Cache) InvalidateWhere(predicate func(Metadata) bool) (int, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entries, err := c.store.scan()
+	// Metadata comes from the manifest for unchanged entries, so this does
+	// not read (let alone hash) every entry on every file change.
+	entries, err := c.scanLocked()
 	if err != nil {
 		return 0, err
 	}
 	removed := 0
 	for _, de := range entries {
 		if de.corrupt {
-			if ok, sz, _ := c.store.removePath(de.path); ok {
+			if ok, sz := c.store.removePathIfUnchanged(de.path, de.stat); ok {
 				c.forgetLocked(ok, sz)
 				c.stats.recordCorruption()
 				removed++
@@ -79,13 +82,15 @@ func (c *Cache) InvalidateWhere(predicate func(Metadata) bool) (int, error) {
 			continue
 		}
 		if predicate(de.meta) {
-			if ok, sz, _ := c.store.removePath(de.path); ok {
+			if ok, sz := c.store.removePathIfUnchanged(de.path, de.stat); ok {
 				c.forgetLocked(ok, sz)
+				c.forgetMetaLocked(de.key)
 				c.stats.recordInvalidated(1)
 				removed++
 			}
 		}
 	}
+	c.saveMetaLocked()
 	return removed, nil
 }
 

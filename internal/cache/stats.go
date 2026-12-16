@@ -253,6 +253,14 @@ func (st *statsTracker) takeUnflushed() Snapshot {
 	return out
 }
 
+// restoreUnflushed merges a delta taken by takeUnflushed back into the
+// unflushed counters after a failed flush, so it is retried later.
+func (st *statsTracker) restoreUnflushed(delta Snapshot) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.unflush.Add(delta)
+}
+
 func (st *statsTracker) resetSession() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
