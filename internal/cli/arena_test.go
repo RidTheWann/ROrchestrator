@@ -47,3 +47,19 @@ func TestCompeteWithoutGitCLI(t *testing.T) {
 		t.Fatal("invalid arena.isolation accepted")
 	}
 }
+
+// Under a bypass policy compete needs --yes off a terminal, as run does.
+func TestCompeteBypassNeedsConfirmation(t *testing.T) {
+	p := newProject(t, "edit")
+	if r := p.rorch(t, "config", "set", "permissions.policy", "full"); r.code != ExitOK {
+		t.Fatalf("config set: %+v", r)
+	}
+	r := p.rorch(t, "compete", "--copy", "--no-verify", "Add a helper to the calc package")
+	if r.code != ExitNeedsConfirmation {
+		t.Fatalf("compete under bypass without --yes: exit %d, want %d: %+v", r.code, ExitNeedsConfirmation, r)
+	}
+	r = p.rorch(t, "compete", "--copy", "--no-verify", "--yes", "Add a helper to the calc package")
+	if r.code != ExitOK {
+		t.Fatalf("compete --yes under bypass: %+v", r)
+	}
+}

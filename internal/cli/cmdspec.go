@@ -150,6 +150,7 @@ var commandSpecs = map[string]cmdSpec{
 		boolFlag("no-verify", "Skip verification"),
 		valueFlag("isolation", "Isolation", "auto", "worktree", "copy"),
 		boolFlag("copy", "Use folder copies"),
+		boolFlag("yes", "Confirm a bypass permission policy"),
 	}},
 	"plan": {flags: []flagSpec{valueFlag("agent", "Provider", providerValues...), boolFlag("critique", "Critique with the other provider")}},
 	"review": {flags: []flagSpec{
