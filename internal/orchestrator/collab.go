@@ -122,9 +122,7 @@ func (e *Engine) collaborativeFix(ctx context.Context, rep *RunReport, idx *inde
 		return
 	}
 	e.Out.Stage("Collaborate", fmt.Sprintf("%s addresses %s's review", d.Primary, d.Partner))
-	if _, err := idx.Update(ctx, index.Options{MaxFileBytes: e.Cfg.Context.MaxIndexFileBytes, Exclude: e.Cfg.Context.Exclude, Cache: e.Cache}); err != nil {
-		e.Out.Warn("index refresh failed: " + err.Error())
-	}
+	idx = e.workIndex(ctx, idx, workDir)
 	task := "Another agent (" + d.Partner + ") reviewed the changes you made for the task below. " +
 		"Fix the findings that are correct. Leave the code as it is where a finding is wrong, and say why.\nOriginal task: " + rep.Task
 	sel := e.retrieve(idx, e.query(task, d.BudgetTokens/2, 6, rep.ChangedFiles))
@@ -150,7 +148,7 @@ func (e *Engine) collaborativeFix(ctx context.Context, rep *RunReport, idx *inde
 	}
 	if g != nil && snap != nil {
 		if ch, err := g.ChangedSince(ctx, snap); err == nil {
-			rep.ChangedFiles = ch
+			e.recordChanges(rep, sess, ch)
 		}
 	}
 	if e.Cfg.Quality.Enabled && !opts.NoVerify && ctx.Err() == nil {

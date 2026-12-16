@@ -84,22 +84,37 @@ func TestApplyArenaCandidateRefusesStaleFiles(t *testing.T) {
 	}
 }
 
-// A candidate's symlink is copied as a link, not followed.
+// A candidate's symlink is copied as a link, not followed; a link that
+// leads outside the project is refused and nothing is applied.
 func TestApplyCompeteCandidateKeepsSymlinks(t *testing.T) {
 	root, work := t.TempDir(), t.TempDir()
 	secret := filepath.Join(t.TempDir(), "id_rsa")
 	if err := os.WriteFile(secret, []byte("PRIVATE"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(secret, filepath.Join(work, "link.txt")); err != nil {
+	if err := os.WriteFile(filepath.Join(work, "target.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target.txt", filepath.Join(work, "link.txt")); err != nil {
 		t.Skip("symlinks unavailable")
 	}
 	eng := &Engine{Root: root}
-	if err := eng.ApplyCompeteCandidate(context.Background(), CompeteCandidate{Provider: "x", WorkDir: work, ChangedFiles: []string{"link.txt"}}); err != nil {
+	if err := eng.ApplyCompeteCandidate(context.Background(), CompeteCandidate{Provider: "x", WorkDir: work, ChangedFiles: []string{"link.txt", "target.txt"}}); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Lstat(filepath.Join(root, "link.txt"))
 	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("expected a symlink, got %v %v", fi, err)
+	}
+
+	if err := os.Symlink(secret, filepath.Join(work, "leak.txt")); err != nil {
+		t.Fatal(err)
+	}
+	err = eng.ApplyCompeteCandidate(context.Background(), CompeteCandidate{Provider: "x", WorkDir: work, ChangedFiles: []string{"leak.txt"}})
+	if err == nil {
+		t.Fatal("a link to a file outside the project was applied")
+	}
+	if _, err := os.Lstat(filepath.Join(root, "leak.txt")); !os.IsNotExist(err) {
+		t.Fatalf("refused link left in the project: %v", err)
 	}
 }

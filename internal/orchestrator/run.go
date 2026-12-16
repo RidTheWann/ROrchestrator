@@ -508,7 +508,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 	attempted := map[string]bool{decision.Primary: true}
 	inv := e.invoke(ctx, rep, invokeArgs{provider: decision.Primary, role: decision.Role, taskType: decision.Type, permission: decision.Permission,
 		model: opts.ModelOverrides[decision.Primary], pack: pack, sel: sel, sess: sess, resumed: resumed,
-		workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 1, acct: acct, acctSet: true, route: route})
+		workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 1, acct: acct, acctSet: true, route: route,
+		failOnDenial: true})
 	rep.ProviderSession = sess.ProviderSessionID
 	if inv.Result != nil {
 		rep.Result = inv.Result.Text
@@ -539,38 +540,42 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 				if safeToFailover {
 					primaryName := decision.Primary
 					attempted[backup] = true
-					e.Out.Stage("Failover", fmt.Sprintf("%s failed (%s) — switching to %s", primaryName, failCat, backup))
-					rep.warn(e, fmt.Sprintf("%s failed [%s] (%s); automatically failing over to %s", primaryName, failCat, inv.Error, backup))
-					rep.FailoverFrom = primaryName
-					rep.FailoverReason = failWhy
-					decision.Primary = backup
-					if decision.Collaborate && decision.Partner == backup {
-						// The partner now implements: there is no second
-						// provider left to plan and review.
-						decision.Collaborate = false
-						rep.warn(e, "collaboration ends: "+backup+" took over the implementation after "+primaryName+" failed")
-					}
-					if decision.Review && decision.Reviewer == backup {
-						// The planned reviewer is now the author. The failed
-						// provider is not usable, so the review runs in a fresh
-						// read-only session of the same provider; say so.
-						decision.Reasons = append(decision.Reasons, "after failover the reviewer is the same provider as the author (fresh read-only session)")
-						rep.warn(e, fmt.Sprintf("review after failover uses %s, which also wrote the changes, in a fresh read-only session", backup))
-					}
-					rep.Decision = decision
-
+					// Prepare the switch on a copy: the decision and the
+					// report move to the backup only once its session and
+					// model are settled, so a backup that cannot be set up
+					// leaves the primary's failure (and its rate-limit or
+					// crash hint) attributed to the primary.
+					next := decision
+					next.Reasons = append([]string(nil), decision.Reasons...)
+					next.Primary = backup
 					backupSess, backupResumed, backupAcct, serr := e.resolveSession(opts, backup)
-					if serr != nil {
-						rep.warn(e, "failover to "+backup+" not possible: "+serr.Error())
-					}
 					var backupRoute *modelroute.Decision
 					if serr == nil {
-						backupRoute, serr = e.routeModel(ctx, opts, decision, backup, statuses, backupSess, backupResumed, backupAcct, sel.CandidateFiles)
-						if serr != nil {
-							rep.warn(e, "failover to "+backup+" not possible: "+serr.Error())
-						}
+						backupRoute, serr = e.routeModel(ctx, opts, next, backup, statuses, backupSess, backupResumed, backupAcct, sel.CandidateFiles)
 					}
-					if serr == nil {
+					if serr != nil {
+						rep.warn(e, fmt.Sprintf("%s failed [%s] (%s); failover to %s not possible: %s", primaryName, failCat, inv.Error, backup, serr.Error()))
+					} else {
+						e.Out.Stage("Failover", fmt.Sprintf("%s failed (%s) — switching to %s", primaryName, failCat, backup))
+						rep.warn(e, fmt.Sprintf("%s failed [%s] (%s); automatically failing over to %s", primaryName, failCat, inv.Error, backup))
+						rep.FailoverFrom = primaryName
+						rep.FailoverReason = failWhy
+						if next.Collaborate && next.Partner == backup {
+							// The partner now implements: there is no second
+							// provider left to plan and review.
+							next.Collaborate = false
+							rep.warn(e, "collaboration ends: "+backup+" took over the implementation after "+primaryName+" failed")
+						}
+						if next.Review && next.Reviewer == backup {
+							// The planned reviewer is now the author. The failed
+							// provider is not usable, so the review runs in a fresh
+							// read-only session of the same provider; say so.
+							next.Reasons = append(next.Reasons, "after failover the reviewer is the same provider as the author (fresh read-only session)")
+							rep.warn(e, fmt.Sprintf("review after failover uses %s, which also wrote the changes, in a fresh read-only session", backup))
+						}
+						decision = next
+						rep.Decision = decision
+
 						// The provider change is explicit and recorded on the
 						// session that continues the run.
 						backupSess.ProviderChanges = append(backupSess.ProviderChanges, session.ProviderChange{
@@ -595,7 +600,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 						e.Out.Stage("Execute", fmt.Sprintf("%s (%s, failover)", backup, decision.Role))
 						inv = e.invoke(ctx, rep, invokeArgs{provider: backup, role: decision.Role, taskType: decision.Type, permission: decision.Permission,
 							model: opts.ModelOverrides[backup], pack: backupPack, sel: sel, sess: sess, resumed: resumed,
-							workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 2, acct: acct, acctSet: true, route: backupRoute})
+							workDir: workDir, timeout: e.Cfg.Execution.Timeout.Duration, step: 2, acct: acct, acctSet: true, route: backupRoute,
+							failOnDenial: true})
 						rep.ProviderSession = sess.ProviderSessionID
 						if inv.Result != nil {
 							rep.Result = inv.Result.Text
@@ -632,23 +638,23 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		return rep, nil
 	}
 
-	// Inspect changes.
+	// Inspect changes. When git cannot say what changed (no snapshot, or
+	// the comparison failed) the run is not reported as "no changes":
+	// the agent may well have edited files, so everything is verified.
+	changesKnown := false
 	if g != nil && snap != nil {
 		changed, err := g.ChangedSince(ctx, snap)
 		if err != nil {
 			rep.warn(e, "could not inspect changes: "+err.Error())
+		} else {
+			changesKnown = true
+			e.recordChanges(rep, sess, changed)
 		}
-		rep.ChangedFiles = changed
-		for _, c := range changed {
-			if security.SensitiveChangePath(c) {
-				rep.SensitiveChanges = append(rep.SensitiveChanges, c)
-				rep.warn(e, "sensitive file changed: "+c)
-			}
-		}
-		sess.State.FilesTouched = mergeUnique(sess.State.FilesTouched, changed)
-		_ = session.Open(e.Root).Save(sess)
 	}
-	if g != nil && len(rep.ChangedFiles) == 0 {
+	if g != nil && !changesKnown {
+		rep.warn(e, "the files the agent changed are unknown; verifying the whole project")
+	}
+	if changesKnown && len(rep.ChangedFiles) == 0 {
 		rep.Status = StatusNoChanges
 		e.Out.Info("the agent made no file changes")
 		return rep, nil
@@ -659,26 +665,29 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*RunReport, error) {
 		rep.Status, rep.VerifyNote = StatusUnverified, noteVerifyDisabled
 	} else {
 		e.verifyAndFix(ctx, rep, idx, sess, decision, workDir, g, snap)
-		if e.Cfg.Analytics.Enabled && rep.Verification != nil && rep.Verification.Ran > 0 {
-			_ = metrics.AppendOutcome(e.Root, metrics.Outcome{
-				RunID:       rep.RunID,
-				Provider:    decision.Primary,
-				TaskType:    decision.Type,
-				Passed:      rep.Verification.Passed(),
-				ChecksRan:   rep.Verification.Ran,
-				ChecksFail:  rep.Verification.Failed,
-				FixAttempts: rep.FixAttempts,
-				DurationMS:  time.Since(start).Milliseconds(),
-			})
-		}
 	}
 
-	// Optional independent review of the final changes.
-	if decision.Review && len(rep.ChangedFiles) > 0 {
+	// Optional independent review of the final changes (of the whole
+	// working tree when the changed files are unknown).
+	if decision.Review && (len(rep.ChangedFiles) > 0 || (g != nil && !changesKnown)) {
 		e.reviewRun(ctx, rep, decision, workDir, g, supportRouting{opts: opts, statuses: statuses, class: reviewClass(decision.Classification), files: len(rep.ChangedFiles)})
 		if decision.Collaborate && rep.ReviewText != "" && ctx.Err() == nil {
 			e.collaborativeFix(ctx, rep, idx, sess, decision, workDir, g, snap, opts)
 		}
+	}
+	// The outcome is recorded once every fix (verification and review)
+	// is done, so it describes the final state of the change.
+	if e.Cfg.Analytics.Enabled && rep.Verification != nil && rep.Verification.Ran > 0 {
+		_ = metrics.AppendOutcome(e.Root, metrics.Outcome{
+			RunID:       rep.RunID,
+			Provider:    decision.Primary,
+			TaskType:    decision.Type,
+			Passed:      rep.Verification.Passed(),
+			ChecksRan:   rep.Verification.Ran,
+			ChecksFail:  rep.Verification.Failed,
+			FixAttempts: rep.FixAttempts,
+			DurationMS:  time.Since(start).Milliseconds(),
+		})
 	}
 	e.remember(opts.Task, rep)
 	if rep.Status == StatusVerificationFailed {
@@ -926,10 +935,37 @@ func (e *Engine) isolate(ctx context.Context, runID string) (string, string, *gi
 	return dir, branch, g, nil
 }
 
+// recordChanges sets the run's changed files to changed (the full set
+// since the run's snapshot), warns about each sensitive file not reported
+// before, and records the files on the session. It runs after the first
+// call and again after every fix, so edits made while fixing are checked
+// and recorded too.
+func (e *Engine) recordChanges(rep *RunReport, sess *session.Session, changed []string) {
+	rep.ChangedFiles = changed
+	seen := map[string]bool{}
+	for _, c := range rep.SensitiveChanges {
+		seen[c] = true
+	}
+	for _, c := range changed {
+		if security.SensitiveChangePath(c) && !seen[c] {
+			seen[c] = true
+			rep.SensitiveChanges = append(rep.SensitiveChanges, c)
+			rep.warn(e, "sensitive file changed: "+c)
+		}
+	}
+	if sess == nil {
+		return
+	}
+	sess.State.FilesTouched = mergeUnique(sess.State.FilesTouched, changed)
+	_ = session.Open(e.Root).Save(sess)
+}
+
 // reportDenials warns about each action the provider denied because a
 // headless run cannot ask for approval, and says how to allow it. A call
-// that produced nothing because of a denial is a failure, not a success:
-// the task was not done.
+// that produced nothing because of a denial is a failure, not a success
+// (the task was not done): invoke already recorded it as one when called
+// with failOnDenial, so every record (session, metrics, model observation)
+// sees the final status.
 func (e *Engine) reportDenials(rep *RunReport, inv *Invocation, providerName, permission string) {
 	denials := inv.Result.PermissionDenials
 	if len(denials) == 0 {
@@ -941,15 +977,17 @@ func (e *Engine) reportDenials(rep *RunReport, inv *Invocation, providerName, pe
 	if hint := approvalHint(providerName, permission); hint != "" {
 		rep.warn(e, hint)
 	}
-	if inv.Status == "ok" && strings.TrimSpace(inv.Result.Text) == "" {
-		inv.Status = "error"
-		inv.err = fmt.Errorf("%w: %s stopped without a result because an action it needed was denied (see the warnings above)", provider.ErrExecution, providerName)
-		inv.Error = inv.err.Error()
-		inv.FailureCategory = FailureTaskExecution
-		if n := len(rep.Invocations); n > 0 && rep.Invocations[n-1].Provider == inv.Provider {
-			rep.Invocations[n-1] = *inv
-		}
-	}
+}
+
+// deniedWithoutResult reports whether a call that otherwise succeeded did
+// nothing because an action it needed was denied. invoke records such a call
+// as failed (session turn, metrics) with errDeniedWithoutResult.
+func deniedWithoutResult(res *provider.Result) bool {
+	return res != nil && len(res.PermissionDenials) > 0 && strings.TrimSpace(res.Text) == ""
+}
+
+func errDeniedWithoutResult(providerName string) error {
+	return fmt.Errorf("%w: %s stopped without a result because an action it needed was denied (see the warnings above)", provider.ErrExecution, providerName)
 }
 
 // approvalHint says how to let providerName run what a headless run in
@@ -1028,6 +1066,9 @@ type invokeArgs struct {
 	// fresh session).
 	acct    *account.Account
 	acctSet bool
+	// failOnDenial records a call that produced no result because an
+	// action it needed was denied as failed rather than ok.
+	failOnDenial bool
 	// route is the model/effort decision of this call (nil: the configured
 	// model and no effort, as for review and plan calls).
 	route *modelroute.Decision
@@ -1153,6 +1194,13 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	inv.Local = local
 	rep.Local.Add(local)
 
+	// A call that did nothing because an action it needed was denied is a
+	// failure: decide that here, before the session, the metrics and the
+	// model observation record the outcome.
+	deniedOnly := err == nil && a.failOnDenial && deniedWithoutResult(res)
+	if deniedOnly {
+		err = errDeniedWithoutResult(a.provider)
+	}
 	status := "ok"
 	if err != nil {
 		status = "error"
@@ -1163,7 +1211,9 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 		inv.err = err
 	}
 	inv.Status = status
-	if status != "ok" {
+	if deniedOnly {
+		inv.FailureCategory = FailureTaskExecution
+	} else if status != "ok" {
 		inv.FailureCategory, _ = ClassifyFailure(inv, ctx.Err())
 		if inv.FailureCategory == FailureAuth {
 			// A remembered sign-in is no longer trusted.
@@ -1172,7 +1222,7 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	}
 	if a.sess != nil {
 		session.FinishExecution(a.sess, status)
-		if status == "error" && a.resumed {
+		if status == "error" && a.resumed && !deniedOnly {
 			detail := inv.Error
 			if res != nil {
 				detail += " " + res.StderrTail + " " + res.Text
@@ -1182,8 +1232,9 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 	}
 	if e.Models != nil && (status == "ok" || (status == "error" && res != nil)) {
 		// A local execution observation: the CLI accepted and ran this
-		// model for this identity (or failed with it).
-		e.Models.Registry().Observe(account.IdentityKey(a.provider, accountID(a.acct)), a.provider, observedModel, status == "ok")
+		// model for this identity (or failed with it). A denied action is
+		// not a failure of the model: the CLI ran it.
+		e.Models.Registry().Observe(account.IdentityKey(a.provider, accountID(a.acct)), a.provider, observedModel, status == "ok" || deniedOnly)
 	}
 	if res != nil {
 		inv.SessionID = res.SessionID
@@ -1214,12 +1265,19 @@ func (e *Engine) invoke(ctx context.Context, rep *RunReport, a invokeArgs) Invoc
 			}
 		}
 		a.sess.ContextVersion++
-		a.sess.MergeSent(a.pack.SentChunks)
-		if a.pack.ProjectMapHash != "" {
-			a.sess.ProjectMapHash = a.pack.ProjectMapHash
-		}
-		if a.pack.PrefixHash != "" {
-			a.sess.PrefixHash = a.pack.PrefixHash
+		if status == "ok" {
+			// Only a call that completed is known to have delivered its
+			// context. After a failure (rate limit, timeout, crash,
+			// cancel) the provider may never have received the prompt,
+			// so the next turn must not treat those chunks as already
+			// sent.
+			a.sess.MergeSent(a.pack.SentChunks)
+			if a.pack.ProjectMapHash != "" {
+				a.sess.ProjectMapHash = a.pack.ProjectMapHash
+			}
+			if a.pack.PrefixHash != "" {
+				a.sess.PrefixHash = a.pack.PrefixHash
+			}
 		}
 		if observedModel != "" && a.sess.Model == "" {
 			a.sess.Model = observedModel
