@@ -65,3 +65,34 @@ func TestUsageAdd(t *testing.T) {
 		t.Fatalf("%+v", u)
 	}
 }
+
+func TestClassifyStderrContext(t *testing.T) {
+	cases := []struct {
+		in   string
+		want error
+	}{
+		{"API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}", ErrAuth},
+		{"HTTP 401 Unauthorized", ErrAuth},
+		{"request failed with status code 401", ErrAuth},
+		{"Please sign in again to continue", ErrAuth},
+		{"You are not signed in", ErrAuth},
+		{"Invalid API key · Please run /login", ErrAuth},
+		{"API Error: 429 rate_limit_error", ErrUnavailable},
+		{`{"status":503,"message":"x"}`, ErrUnavailable},
+		{"HTTP/1.1 503", ErrUnavailable},
+		{"529 overloaded", ErrUnavailable},
+		{"429 Too Many Requests", ErrUnavailable},
+		// Bare numbers and casual mentions are not API failures.
+		{"main.go:401: undefined: foo", ErrExecution},
+		{"fault at 0x10401a", ErrExecution},
+		{"src/app.ts:429:12 - error TS2322", ErrExecution},
+		{"wrote 503 bytes", ErrExecution},
+		{"Added a sign in button to the header", ErrExecution},
+		{"the user can sign in with Google", ErrExecution},
+	}
+	for _, c := range cases {
+		if got := ClassifyStderr(c.in); !errors.Is(got, c.want) {
+			t.Errorf("ClassifyStderr(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}

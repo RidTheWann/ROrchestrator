@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand"
 	"os"
 	"strings"
 	"testing"
@@ -119,5 +120,44 @@ func TestTailBuffer(t *testing.T) {
 	hb.Write([]byte("abcdef"))
 	if string(hb.Bytes()) != "abcd" || !hb.truncated {
 		t.Fatalf("%q", hb.Bytes())
+	}
+}
+
+// The tail ring buffer keeps exactly what the old append-and-copy buffer
+// kept: the last max bytes and whether anything was dropped.
+func TestTailBufferRingMatchesNaive(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	for _, max := range []int{1, 3, 7, 64} {
+		for trial := 0; trial < 50; trial++ {
+			tb := &tailBuffer{max: max}
+			var all []byte
+			for w := 0; w < 20; w++ {
+				p := make([]byte, rng.Intn(2*max+2))
+				for i := range p {
+					p[i] = byte('a' + rng.Intn(26))
+				}
+				if n, err := tb.Write(p); n != len(p) || err != nil {
+					t.Fatalf("Write = %d, %v", n, err)
+				}
+				all = append(all, p...)
+				want := all
+				if len(want) > max {
+					want = want[len(want)-max:]
+				}
+				got, truncated := tb.snapshot()
+				if string(got) != string(want) || truncated != (len(all) > max) {
+					t.Fatalf("max=%d: got %q (truncated=%v), want %q (truncated=%v)", max, got, truncated, want, len(all) > max)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkTailBufferFull(b *testing.B) {
+	tb := &tailBuffer{max: 4 << 20}
+	chunk := make([]byte, 32<<10)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_, _ = tb.Write(chunk)
 	}
 }

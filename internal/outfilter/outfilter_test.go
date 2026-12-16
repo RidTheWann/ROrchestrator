@@ -78,3 +78,38 @@ func TestFilterDisabledKeepsEverything(t *testing.T) {
 		t.Fatalf("disabled filter changed output: kept %d/%d", r.KeptLines, r.OriginalLines)
 	}
 }
+
+func TestFilterCRLF(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"crlf", "building\r\nmain.go:3: undefined: x\r\nFAIL\r\n", "building\nmain.go:3: undefined: x\nFAIL"},
+		{"mixed", "line one\nline two\r\nline three\n", "line one\nline two\nline three"},
+		{"progress", "downloading 10%\rdownloading 50%\rdownloading 100%\ndone\n", "downloading 100%\ndone"},
+		{"progress crlf", "dl 10%\rdl 100%\r\nok\r\n", "dl 100%\nok"},
+		{"trailing cr", "dl 10%\rdl 100%\r\r\nok\r\n", "dl 100%\nok"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if r := Filter(tc.in, Options{}); r.Text != tc.want {
+				t.Fatalf("got %q, want %q", r.Text, tc.want)
+			}
+		})
+	}
+	// Long CRLF output goes through the filtering path: diagnostics survive.
+	var b strings.Builder
+	for i := 0; i < 60; i++ {
+		fmt.Fprintf(&b, "Compiling crate%d\r\n", i)
+	}
+	b.WriteString("error[E0425]: cannot find value `x` in this scope\r\n --> src/main.rs:3:5\r\n")
+	r := Filter(b.String(), Options{})
+	if !strings.Contains(r.Text, "cannot find value `x`") || !strings.Contains(r.Text, "src/main.rs:3:5") {
+		t.Fatalf("CRLF diagnostics lost:\n%q", r.Text)
+	}
+	if strings.Contains(r.Text, "\r") {
+		t.Fatalf("carriage return kept: %q", r.Text)
+	}
+	if d := Filter("a\r\nb\r\n", Options{Disabled: true}); d.Text != "a\nb" {
+		t.Fatalf("disabled: %q", d.Text)
+	}
+}

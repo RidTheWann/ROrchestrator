@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/procexec"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/providertest"
 )
@@ -290,5 +291,48 @@ func TestBuildArgsAutoAndUltra(t *testing.T) {
 	if err != nil || !strings.Contains(joined, "--permission-mode bypassPermissions") || strings.Contains(joined, "--disallowedTools") ||
 		strings.Contains(joined, "--permission-prompts") || strings.Contains(joined, BrowserToolRule) || !strings.Contains(joined, "--chrome") {
 		t.Fatalf("ultra: %q %v", joined, err)
+	}
+}
+
+func TestStreamingUsageCountedOncePerMessage(t *testing.T) {
+	p := &Parser{}
+	// One message split over two content-block lines, each repeating the
+	// message's usage, then a second message.
+	p.Line([]byte(`{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"a"}],"usage":{"input_tokens":100,"output_tokens":10}}}`), false)
+	p.Line([]byte(`{"type":"assistant","message":{"id":"msg_1","content":[{"type":"tool_use","name":"Read","input":{}}],"usage":{"input_tokens":100,"output_tokens":20}}}`), false)
+	p.Line([]byte(`{"type":"assistant","message":{"id":"msg_2","content":[{"type":"text","text":"b"}],"usage":{"input_tokens":50,"output_tokens":5}}}`), false)
+	ev := p.Finish(procexec.Result{ExitCode: 1}, nil)
+	u := ev.Result.Usage
+	if u.InputTokens != 150 || u.OutputTokens != 25 {
+		t.Fatalf("usage = %+v, want input 150 output 25", u)
+	}
+}
+
+func TestParseAuthStatusExpiredLogin(t *testing.T) {
+	past := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	if st := ParseAuthStatus([]byte(`{"loggedIn":true,"authMethod":"claude.ai","loginExpiresAt":"`+past+`"}`), 0); st.State != provider.AuthExpired {
+		t.Fatalf("expired login: %+v", st)
+	}
+	if st := ParseAuthStatus([]byte(`{"loggedIn":true,"authMethod":"claude.ai","loginExpiresAt":"`+future+`"}`), 0); st.State != provider.AuthOK {
+		t.Fatalf("valid login: %+v", st)
+	}
+	if st := ParseAuthStatus([]byte(`{"loggedIn":true,"authMethod":"claude.ai","loginExpiresAt":null}`), 0); st.State != provider.AuthOK {
+		t.Fatalf("no end date: %+v", st)
+	}
+}
+
+func TestDetectDoesNotCacheFailedHelp(t *testing.T) {
+	provider.ResetCache()
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "claude")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\necho 'Error: something broke' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("no /bin/sh")
+	}
+	if _, err := New(exe).Detect(context.Background()); !errors.Is(err, provider.ErrExecution) {
+		t.Fatalf("err = %v, want ErrExecution", err)
 	}
 }

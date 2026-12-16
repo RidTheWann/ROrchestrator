@@ -1,6 +1,8 @@
 package quality
 
 import (
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -43,5 +45,59 @@ func TestDetectPythonNoTestsNoCheck(t *testing.T) {
 		if c.Name == "pytest" || c.Name == "unittest" {
 			t.Fatalf("no test files but %v", c.Argv)
 		}
+	}
+}
+
+func TestDetectPytestTargeting(t *testing.T) {
+	emptyPath(t)
+	root := t.TempDir()
+	write(t, root, "pytest.ini", "[pytest]\n")
+	write(t, root, "app/calc.py", "")
+	write(t, root, "tests/test_calc.py", "")
+	write(t, root, "tests/test_other.py", "")
+	write(t, root, "-weird_test.py", "")
+	cases := []struct {
+		name     string
+		changed  []string
+		want     string
+		targeted bool
+	}{
+		{"tests only", []string{"tests/test_calc.py"}, "-m pytest -q tests/test_calc.py", true},
+		// The implementation's own tests are unknown: run everything.
+		{"impl and one test", []string{"app/calc.py", "tests/test_other.py"}, "-m pytest -q", false},
+		{"conftest", []string{"conftest.py", "tests/test_calc.py"}, "-m pytest -q", false},
+		{"deleted test skipped", []string{"tests/test_calc.py", "tests/test_gone.py"}, "-m pytest -q tests/test_calc.py", true},
+		{"only deleted tests", []string{"tests/test_gone.py"}, "-m pytest -q", false},
+		{"dash file name", []string{"-weird_test.py"}, "-m pytest -q ./-weird_test.py", true},
+	}
+	for _, tc := range cases {
+		c := find(t, detect(root, tc.changed), "pytest")
+		if got := strings.Join(c.Argv[1:], " "); got != tc.want || c.Targeted != tc.targeted {
+			t.Errorf("%s: argv %q targeted=%v, want %q targeted=%v", tc.name, got, c.Targeted, tc.want, tc.targeted)
+		}
+	}
+	for _, changed := range [][]string{{"main.go"}, {"README.md"}} {
+		for _, c := range detect(root, changed) {
+			if c.Name == "pytest" {
+				t.Errorf("%v: pytest ran for a change without Python files", changed)
+			}
+		}
+	}
+}
+
+func TestDetectPythonPrefersVenv(t *testing.T) {
+	emptyPath(t)
+	root := t.TempDir()
+	write(t, root, "tests/test_a.py", "")
+	bin, exe := "bin", ""
+	if runtime.GOOS == "windows" {
+		bin, exe = "Scripts", ".exe"
+	}
+	write(t, root, filepath.Join(".venv", bin, "python"+exe), "")
+	write(t, root, filepath.Join(".venv", bin, "pytest"+exe), "")
+	c := find(t, detect(root, nil), "pytest")
+	want, _ := filepath.Abs(filepath.Join(root, ".venv", bin, "python"+exe))
+	if c.Argv[0] != want || c.SkipReason != "" {
+		t.Fatalf("argv %q skip %q, want interpreter %q", c.Argv, c.SkipReason, want)
 	}
 }
