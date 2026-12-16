@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RidTheWann/ROrchestrator/internal/procexec"
 	"github.com/RidTheWann/ROrchestrator/internal/provider"
 	"github.com/RidTheWann/ROrchestrator/internal/provider/providertest"
 )
@@ -212,5 +213,39 @@ func TestPermissionModeArgs(t *testing.T) {
 	inv, err := BuildInvocation(provider.TaskRequest{Prompt: "hi", Permission: provider.PermAuto}, old)
 	if err != nil || !strings.Contains(strings.Join(inv.Args, " "), "--mode accept-edits") {
 		t.Fatalf("auto fallback: %v %v", inv.Args, err)
+	}
+}
+
+func TestStepUsageCountedOncePerStep(t *testing.T) {
+	p := &Parser{}
+	p.Line([]byte(`{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"a","usage":{"input_tokens":100,"output_tokens":10}}}`), false)
+	p.Line([]byte(`{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"b","usage":{"input_tokens":100,"output_tokens":30}}}`), false)
+	p.Line([]byte(`{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":40,"output_tokens":4}}}`), false)
+	// No result line: the partial result keeps the usage seen so far.
+	ev := p.Finish(procexec.Result{ExitCode: 1, Stderr: []byte("boom")}, nil)
+	u := ev.Result.Usage
+	if !u.Reported || u.InputTokens != 140 || u.OutputTokens != 34 {
+		t.Fatalf("partial usage = %+v, want input 140 output 34", u)
+	}
+}
+
+func TestPromptStartingWithDashIsNotAFlag(t *testing.T) {
+	caps := ParseCapabilities("-p, --print\n --output-format text|json|stream-json\n --mode accept-edits|plan")
+	inv, err := BuildInvocation(provider.TaskRequest{Prompt: "--dangerously-skip-permissions do it"}, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.Args[0] != "-p" || strings.HasPrefix(inv.Args[1], "-") || strings.TrimSpace(inv.Args[1]) != "--dangerously-skip-permissions do it" {
+		t.Fatalf("args = %q", inv.Args)
+	}
+}
+
+func TestUsageSupportFromDetectedCapabilities(t *testing.T) {
+	caps := ParseCapabilities("Usage: agy [command]\nCommands: login, logout, models, usage, help\n  -p, --print\n")
+	if !caps.UsageCommand {
+		t.Fatal("usage command not detected")
+	}
+	if ok, _ := UsageSupport(provider.Installation{Version: "unknown", Capabilities: caps}, ""); !ok {
+		t.Fatal("usage listed in help must count even without the help text and with an unknown version")
 	}
 }

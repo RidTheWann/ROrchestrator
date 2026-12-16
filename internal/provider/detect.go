@@ -89,6 +89,28 @@ func VersionAndHelp(ctx context.Context, path string, timeout time.Duration) (ve
 	return version, versionErr, help, helpErr
 }
 
+// HelpOutput returns the text of a `--help` run, or an error when the run
+// did not print help: no flags at all, or a non-zero exit with output that
+// mentions only a flag or two (an error message such as "unknown option
+// --help"). A CLI that prints its full help but exits non-zero is accepted.
+func HelpOutput(name string, r procexec.Result, err error) (string, error) {
+	if err != nil {
+		return "", fmt.Errorf("%s --help: %w", name, err)
+	}
+	help := string(r.Stdout) + "\n" + string(r.Stderr)
+	if n := len(ParseHelpFlags(help)); n == 0 || (r.ExitCode != 0 && n < 3) {
+		msg := strings.TrimSpace(string(r.Stderr))
+		if msg == "" {
+			msg = strings.TrimSpace(string(r.Stdout))
+		}
+		if msg == "" {
+			msg = "no output"
+		}
+		return "", fmt.Errorf("%w: %s --help exited with code %d and listed no flags: %s", ErrExecution, name, r.ExitCode, Truncate(msg, 200))
+	}
+	return help, nil
+}
+
 // capCache caches detected capabilities keyed by executable identity, so
 // help text is parsed once per installed CLI version.
 type capCache struct {
@@ -101,18 +123,45 @@ var memCache = &capCache{entries: map[string]Installation{}}
 // CacheDir, when set, enables an on-disk capability cache.
 var CacheDir string
 
+// exeKey identifies an installed CLI: the configured path, the link itself
+// and the binary it resolves to (path, size and modification time). Version
+// managers and package managers (nvm, Homebrew, npm) update a CLI by
+// pointing a stable link at a new target, which changes the key.
 func exeKey(path string) string {
 	st, err := os.Stat(path)
 	if err != nil {
 		return ""
 	}
-	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d", path, st.Size(), st.ModTime().UnixNano())))
+	id := fmt.Sprintf("%s|%d|%d", path, st.Size(), st.ModTime().UnixNano())
+	if lst, err := os.Lstat(path); err == nil && lst.Mode()&os.ModeSymlink != 0 {
+		id += fmt.Sprintf("|link %d", lst.ModTime().UnixNano())
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != path {
+		if rst, err := os.Stat(resolved); err == nil {
+			id += fmt.Sprintf("|%s|%d|%d", resolved, rst.Size(), rst.ModTime().UnixNano())
+		}
+	}
+	h := sha256.Sum256([]byte(id))
 	return hex.EncodeToString(h[:12])
 }
 
 // capsSchemaVersion is the on-disk capability cache version. Version 2 adds
-// Capabilities.DocumentedModels; older entries are re-detected once.
-const capsSchemaVersion = 2
+// Capabilities.DocumentedModels, version 3 Capabilities.UsageCommand; older
+// entries are re-detected once.
+const capsSchemaVersion = 3
+
+// capsDiskTTL bounds how long an on-disk capability entry is trusted. Some
+// wrappers (asdf shims, shell scripts that exec a versioned binary) stay
+// byte-identical when the CLI behind them is updated, so exeKey alone
+// cannot notice; re-detecting once a day bounds how stale they can get.
+const capsDiskTTL = 24 * time.Hour
+
+// cacheable reports whether a detected installation may be cached. A help
+// run that failed or printed nothing yields no flags at all; caching that
+// would disable the provider until the cache is cleared by hand.
+func cacheable(inst Installation) bool {
+	return len(inst.Capabilities.Flags) > 0
+}
 
 // CachedDetect returns a cached Installation for path or calls detect.
 func CachedDetect(name, path string, detect func() (Installation, error)) (Installation, error) {
@@ -126,11 +175,14 @@ func CachedDetect(name, path string, detect func() (Installation, error)) (Insta
 		memCache.mu.Unlock()
 		if CacheDir != "" {
 			var inst Installation
-			if v, err := fsutil.ReadVersionedJSON(filepath.Join(CacheDir, "caps-"+name+"-"+key+".json"), "rorch.caps", capsSchemaVersion, &inst); err == nil && v == capsSchemaVersion && inst.Path == path {
-				memCache.mu.Lock()
-				memCache.entries[key] = inst
-				memCache.mu.Unlock()
-				return inst, nil
+			file := filepath.Join(CacheDir, "caps-"+name+"-"+key+".json")
+			if st, err := os.Stat(file); err == nil && time.Since(st.ModTime()) < capsDiskTTL {
+				if v, err := fsutil.ReadVersionedJSON(file, "rorch.caps", capsSchemaVersion, &inst); err == nil && v == capsSchemaVersion && inst.Path == path && cacheable(inst) {
+					memCache.mu.Lock()
+					memCache.entries[key] = inst
+					memCache.mu.Unlock()
+					return inst, nil
+				}
 			}
 		}
 	}
@@ -138,7 +190,7 @@ func CachedDetect(name, path string, detect func() (Installation, error)) (Insta
 	if err != nil {
 		return inst, err
 	}
-	if key != "" {
+	if key != "" && cacheable(inst) {
 		memCache.mu.Lock()
 		memCache.entries[key] = inst
 		memCache.mu.Unlock()
