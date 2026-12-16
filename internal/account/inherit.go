@@ -352,7 +352,7 @@ func writeInheritedMCP(dir, personalState, profileState string, projectDirs []st
 		// Another run may have written the same file meanwhile; on Windows
 		// replacing a file another process has open fails with "Access is
 		// denied", but its content is identical by construction.
-		if old, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(old, b) {
+		if waitForContent(path, b, 2*time.Second) {
 			touch(path)
 			return path, names, nil
 		}
@@ -584,8 +584,10 @@ func syncPersonalPluginShared(personalConfig, base string) (string, map[string]i
 	}
 	defer os.RemoveAll(tmp)
 	if err := os.Rename(tmp, dest); err != nil {
-		// Another run built the same copy meanwhile.
-		if b, rerr := os.ReadFile(fpFile); rerr == nil && string(b) == fp {
+		// Another run built the same copy meanwhile. On Windows its rename
+		// may still be in progress ("used by another process"), so give
+		// it a moment to land before giving up.
+		if waitForFingerprint(fpFile, fp, 2*time.Second) {
 			touch(fpFile)
 			return dest, counts, nil
 		}
@@ -770,4 +772,25 @@ func samePath(a, b string) bool {
 	aa, err1 := filepath.Abs(a)
 	bb, err2 := filepath.Abs(b)
 	return err1 == nil && err2 == nil && normProjectPath(aa) == normProjectPath(bb)
+}
+
+// waitForFingerprint reports whether fpFile holds fp, polling for up to
+// wait while a concurrent run finishes moving the same copy into place.
+func waitForFingerprint(fpFile, fp string, wait time.Duration) bool {
+	return waitForContent(fpFile, []byte(fp), wait)
+}
+
+// waitForContent reports whether path holds want, polling for up to wait
+// while a concurrent run finishes writing the same content-addressed file.
+func waitForContent(path string, want []byte, wait time.Duration) bool {
+	deadline := time.Now().Add(wait)
+	for {
+		if b, err := os.ReadFile(path); err == nil && bytes.Equal(b, want) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
