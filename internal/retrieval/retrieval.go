@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
 	"github.com/RidTheWann/ROrchestrator/internal/index"
 	"github.com/RidTheWann/ROrchestrator/internal/security"
 	"github.com/RidTheWann/ROrchestrator/internal/tokens"
@@ -89,6 +90,9 @@ var rawIdentRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]{2,}`)
 // Retrieve scores all indexed files against the query and selects context
 // within the token budget.
 func Retrieve(idx *index.Index, q Query) Selection {
+	if idx == nil {
+		return Selection{}
+	}
 	if q.BudgetTokens <= 0 {
 		q.BudgetTokens = 12000
 	}
@@ -168,7 +172,10 @@ func Retrieve(idx *index.Index, q Query) Selection {
 		var bm float64
 		var matched []string
 		dl := float64(termLen(f))
-		for t := range qterms {
+		// Iterate the query terms in sorted order: summing floating-point
+		// contributions in Go's random map order makes near-tied scores, and
+		// therefore the ranking and the reasons shown, vary between runs.
+		for _, t := range sel.QueryTerms {
 			tf := float64(f.Terms[t])
 			if tf == 0 {
 				continue
@@ -179,7 +186,6 @@ func Retrieve(idx *index.Index, q Query) Selection {
 		}
 		if bm > 0 {
 			s.score += bm * 4
-			sort.Strings(matched)
 			s.reasons = append(s.reasons, "matches terms: "+joinMax(matched, 6))
 		}
 		if s.score == 0 {
@@ -234,7 +240,18 @@ func Retrieve(idx *index.Index, q Query) Selection {
 			}
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(idx.Root, filepath.FromSlash(c.f.Path)))
+		// The index (.rorch/index.json) is a file in the repository and may
+		// have been tampered with: never follow a recorded path outside the
+		// project root (absolute, "..", or through a symlink) and never read
+		// a secret file into context.
+		if security.IsSecretPath(c.f.Path) {
+			continue
+		}
+		full, err := fsutil.SafeJoin(idx.Root, filepath.FromSlash(c.f.Path))
+		if err != nil {
+			continue
+		}
+		data, err := os.ReadFile(full)
 		if err != nil {
 			continue
 		}
@@ -344,7 +361,8 @@ func expandRelated(idx *index.Index, all []*scored, wantsTests bool) []*scored {
 					}
 				}
 			}
-			for dir, deps := range idx.Map.ModuleGraph {
+			for _, dir := range sortedKeys(idx.Map.ModuleGraph) {
+				deps := idx.Map.ModuleGraph[dir]
 				for _, d := range deps {
 					if d == f.Package && dir != f.Package {
 						for _, p := range pkgFiles[dir] {
@@ -462,6 +480,12 @@ func buildChunks(f *index.FileEntry, data []byte, qterms map[string]int, idents 
 	// Score each line by query-term hits.
 	type win struct{ start, end, hits int }
 	var hitsAt []int
+	var longIdents []string
+	for id := range idents {
+		if len(id) > 3 {
+			longIdents = append(longIdents, id)
+		}
+	}
 	for i, l := range lines {
 		lt := index.Terms(l)
 		h := 0
@@ -470,9 +494,12 @@ func buildChunks(f *index.FileEntry, data []byte, qterms map[string]int, idents 
 				h++
 			}
 		}
-		for id := range idents {
-			if len(id) > 3 && strings.Contains(strings.ToLower(l), id) {
-				h += 2
+		if len(longIdents) > 0 {
+			ll := strings.ToLower(l)
+			for _, id := range longIdents {
+				if strings.Contains(ll, id) {
+					h += 2
+				}
 			}
 		}
 		if h > 0 {
@@ -518,13 +545,19 @@ func buildChunks(f *index.FileEntry, data []byte, qterms map[string]int, idents 
 	}
 	if len(chunks) == 0 {
 		// No term hits and no outline: include the head of the file.
+		// The estimate restarts at every newline, so the running total of
+		// the lines taken so far equals the estimate of their concatenation:
+		// keep a running count instead of re-estimating the whole prefix for
+		// every line (quadratic in the file size).
 		var b bytes.Buffer
-		end := 0
+		end, used := 0, 0
 		for i, l := range lines {
-			if tokens.Estimate(b.String()+l) > maxTokens {
+			lt := tokens.Estimate(l)
+			if used+lt > maxTokens {
 				break
 			}
 			b.WriteString(l + "\n")
+			used += lt + 1 // the line plus its newline
 			end = i + 1
 		}
 		if end > 0 {
@@ -532,6 +565,15 @@ func buildChunks(f *index.FileEntry, data []byte, qterms map[string]int, idents 
 		}
 	}
 	return chunks
+}
+
+func sortedKeys(m map[string][]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func containsAny(s string, subs ...string) bool {

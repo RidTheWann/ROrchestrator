@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Symbol is a named declaration in a source file.
@@ -137,7 +138,12 @@ func recvName(e ast.Expr) string {
 func compactSig(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > 180 {
-		s = s[:180] + "…"
+		cut := 180
+		// Never cut a multi-byte UTF-8 rune in half.
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "…"
 	}
 	return s
 }
@@ -299,6 +305,10 @@ func extractRegex(src []byte, rules langRules) Extraction {
 	seenImp := map[string]bool{}
 	lines := bytes.Split(src, []byte("\n"))
 	for i, raw := range lines {
+		// Normalize CRLF (Windows) line endings: patterns anchored with `;`
+		// or `$` at the end of a line (Rust `mod x;`, C# `using X;`, Markdown
+		// headings) must not see the trailing carriage return.
+		raw = bytes.TrimSuffix(raw, []byte("\r"))
 		if len(raw) > 400 {
 			continue
 		}

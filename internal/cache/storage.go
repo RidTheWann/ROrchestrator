@@ -1,11 +1,14 @@
 package cache
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/RidTheWann/ROrchestrator/internal/fsutil"
@@ -15,6 +18,11 @@ import (
 type storage struct {
 	root    string // e.g. <project>/.rorch/cache
 	objects string // <root>/objects
+	// fullReads and metaReads count entry files read in full (with payload
+	// verification) and for metadata only; tests use them to prove that hot
+	// paths do not read every entry.
+	fullReads atomic.Int64
+	metaReads atomic.Int64
 }
 
 func newStorage(root string) *storage {
@@ -59,39 +67,128 @@ func (s *storage) write(e *Entry) (int64, error) {
 	return st.Size(), nil
 }
 
-// read loads and validates an entry by key.
-// Returns (nil, 0, false, nil) when absent.
-// Returns (nil, 0, true, ErrCorruptEntry) when the stored file is malformed,
-// schema-incompatible, or fails integrity checks.
-func (s *storage) read(key string) (*Entry, int64, time.Time, bool, error) {
-	p, err := s.entryPath(key)
-	if err != nil {
-		return nil, 0, time.Time{}, false, err
-	}
-	st, err := os.Stat(p)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, 0, time.Time{}, false, nil
-		}
-		return nil, 0, time.Time{}, false, err
-	}
-	var e Entry
-	if _, err := fsutil.ReadVersionedJSON(p, entrySchemaName, entrySchemaVersion, &e); err != nil {
-		return nil, st.Size(), st.ModTime(), true, fmt.Errorf("%w: %v", ErrCorruptEntry, err)
-	}
-	if err := e.VerifyIntegrity(key); err != nil {
-		return nil, st.Size(), st.ModTime(), true, err
-	}
-	return &e, st.Size(), st.ModTime(), true, nil
+// fileStat identifies one version of an entry file on disk. Entries are
+// replaced by atomic rename, so a rewrite changes the modification time (and
+// usually the size): an operation that decided to delete an entry based on an
+// earlier read compares the stat first and leaves a freshly written entry
+// alone.
+type fileStat struct {
+	size int64
+	mod  time.Time
 }
 
-// touch updates the file modification time for cross-process LRU tracking.
-func (s *storage) touch(key string, now time.Time) {
+func statOf(info os.FileInfo) fileStat { return fileStat{size: info.Size(), mod: info.ModTime()} }
+
+func (a fileStat) same(b fileStat) bool { return a.size == b.size && a.mod.Equal(b.mod) }
+
+// read loads and fully validates an entry by key, including the payload
+// SHA-256. The returned stat describes exactly the bytes that were read.
+// Returns (nil, {}, false, nil) when absent.
+// Returns (nil, stat, true, ErrCorruptEntry) when the stored file is
+// malformed, schema-incompatible, or fails integrity checks.
+func (s *storage) read(key string) (*Entry, fileStat, bool, error) {
 	p, err := s.entryPath(key)
 	if err != nil {
-		return
+		return nil, fileStat{}, false, err
 	}
-	_ = os.Chtimes(p, now, now)
+	s.fullReads.Add(1)
+	f, err := os.Open(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fileStat{}, false, nil
+		}
+		return nil, fileStat{}, false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fileStat{}, false, err
+	}
+	st := statOf(info)
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, st, true, fmt.Errorf("%w: %v", ErrCorruptEntry, err)
+	}
+	var e Entry
+	if err := decodeEnvelope(b, &e); err != nil {
+		return nil, st, true, fmt.Errorf("%w: %v", ErrCorruptEntry, err)
+	}
+	if err := e.VerifyIntegrity(key); err != nil {
+		return nil, st, true, err
+	}
+	return &e, st, true, nil
+}
+
+// readMeta loads only the metadata of the entry file at path and checks its
+// structure, without hashing the payload (that is verified lazily by read on
+// Get, and by Cache.Verify).
+func (s *storage) readMeta(path, key string) (Metadata, fileStat, error) {
+	s.metaReads.Add(1)
+	f, err := os.Open(path)
+	if err != nil {
+		return Metadata{}, fileStat{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return Metadata{}, fileStat{}, err
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return Metadata{}, statOf(info), err
+	}
+	var e struct {
+		Meta Metadata `json:"meta"`
+	}
+	if err := decodeEnvelope(b, &e); err != nil {
+		return Metadata{}, statOf(info), fmt.Errorf("%w: %v", ErrCorruptEntry, err)
+	}
+	if err := checkMeta(e.Meta, key); err != nil {
+		return Metadata{}, statOf(info), err
+	}
+	return e.Meta, statOf(info), nil
+}
+
+// decodeEnvelope decodes a versioned cache entry document into v.
+func decodeEnvelope(b []byte, v any) error {
+	var env fsutil.Envelope
+	if err := json.Unmarshal(b, &env); err != nil {
+		return err
+	}
+	if env.Schema != entrySchemaName || env.Version < 1 || env.Version > entrySchemaVersion {
+		return fmt.Errorf("%w: schema %q v%d", fsutil.ErrSchemaMismatch, env.Schema, env.Version)
+	}
+	return json.Unmarshal(env.Data, v)
+}
+
+// touch updates the file modification time for cross-process LRU tracking
+// and returns the entry's new stat.
+func (s *storage) touch(key string, now time.Time) (fileStat, bool) {
+	p, err := s.entryPath(key)
+	if err != nil {
+		return fileStat{}, false
+	}
+	if err := os.Chtimes(p, now, now); err != nil {
+		return fileStat{}, false
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return fileStat{}, false
+	}
+	return statOf(info), true
+}
+
+// statKey returns the current stat of an entry.
+func (s *storage) statKey(key string) (fileStat, bool) {
+	p, err := s.entryPath(key)
+	if err != nil {
+		return fileStat{}, false
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return fileStat{}, false
+	}
+	return statOf(info), true
 }
 
 // sizeOf returns the on-disk size of an entry and whether it exists.
@@ -107,9 +204,26 @@ func (s *storage) sizeOf(key string) (int64, bool) {
 	return st.Size(), true
 }
 
-// removeQuiet is remove for callers that only need the tracked usage update.
-func (s *storage) removeQuiet(key string) (bool, int64) {
-	ok, size, _ := s.remove(key)
+// removeIfUnchanged deletes the entry for key only if it is still the
+// version described by want. A concurrent writer (another goroutine or
+// process) that replaced the entry after it was read keeps its fresh entry.
+// A tiny cross-process window between the stat and the delete remains; it
+// only costs a recomputation, never a wrong hit.
+func (s *storage) removeIfUnchanged(key string, want fileStat) (bool, int64) {
+	p, err := s.entryPath(key)
+	if err != nil {
+		return false, 0
+	}
+	return s.removePathIfUnchanged(p, want)
+}
+
+// removePathIfUnchanged is removeIfUnchanged for an entry path.
+func (s *storage) removePathIfUnchanged(p string, want fileStat) (bool, int64) {
+	info, err := os.Stat(p)
+	if err != nil || !statOf(info).same(want) {
+		return false, 0
+	}
+	ok, size, _ := s.removePath(p)
 	return ok, size
 }
 
@@ -194,10 +308,10 @@ func (s *storage) removePath(p string) (bool, int64, error) {
 	return true, size, nil
 }
 
-// scan enumerates all entry files currently in the objects directory.
-// Corrupt or malformed files are returned with corrupt=true so callers can
-// recover from them cleanly.
-func (s *storage) scan() ([]diskEntry, error) {
+// list enumerates the entry files in the objects directory from directory
+// metadata only (name, size, modification time), without reading any entry.
+// Files whose names are not valid keys are returned with corrupt=true.
+func (s *storage) list() ([]diskEntry, error) {
 	shards, err := os.ReadDir(s.objects)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -223,41 +337,19 @@ func (s *storage) scan() ([]diskEntry, error) {
 			if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
 				continue
 			}
-			full := filepath.Join(shardDir, name)
 			info, err := f.Info()
 			if err != nil {
 				continue
 			}
 			key := strings.TrimSuffix(name, ".json")
-			de := diskEntry{
+			out = append(out, diskEntry{
 				key:          key,
-				path:         full,
+				path:         filepath.Join(shardDir, name),
 				sizeBytes:    info.Size(),
+				stat:         statOf(info),
 				lastAccessed: info.ModTime(),
-			}
-			if !IsValidKey(key) {
-				de.corrupt = true
-				out = append(out, de)
-				continue
-			}
-			var e Entry
-			if _, err := fsutil.ReadVersionedJSON(full, entrySchemaName, entrySchemaVersion, &e); err != nil {
-				de.corrupt = true
-				out = append(out, de)
-				continue
-			}
-			if err := e.VerifyIntegrity(key); err != nil {
-				de.corrupt = true
-				out = append(out, de)
-				continue
-			}
-			de.artifactType = e.Meta.ArtifactType
-			de.expiresAt = e.Meta.ExpiresAt
-			de.meta = e.Meta
-			if e.Meta.LastAccessedAt.After(de.lastAccessed) {
-				de.lastAccessed = e.Meta.LastAccessedAt
-			}
-			out = append(out, de)
+				corrupt:      !IsValidKey(key),
+			})
 		}
 	}
 	return out, nil
