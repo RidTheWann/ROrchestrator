@@ -99,7 +99,7 @@ func commands() []command {
 		{"checkpoint", "Create, list, or restore named workspace checkpoints", (*App).cmdCheckpoint},
 		{"rules", "Show unified project instruction files (RO.md/AGENTS.md/CLAUDE.md)", (*App).cmdRules},
 		{"stats", "Show token usage and agent statistics", (*App).cmdStats},
-		{"cache", "Inspect, prune or clear the local artifact cache", (*App).cmdCache},
+		{"cache", "Inspect, verify, prune or clear the local artifact cache", (*App).cmdCache},
 		{"context", "Inspect indexed context or explain file selection", (*App).cmdContext},
 		{"config", "Show or change configuration", (*App).cmdConfig},
 		{"session", "List, show, resume, transfer and manage sessions", (*App).cmdSession},
@@ -733,6 +733,7 @@ Exit code 3 when no enabled provider is signed in.
   rorch cache stats [--json]                                  Local cache storage and hit/miss statistics
   rorch cache inspect [--artifact TYPE] [--limit N] [--json]  Inspect entry metadata (no payload contents)
   rorch cache prune [--expired-only] [--max-size-mb N]        Prune expired, corrupt, or LRU entries
+  rorch cache verify [--json]                                 Check every entry's structure and SHA-256; remove corrupt ones
   rorch cache clear [--include-index] [--yes] [--json]        Clear local cache (preserves index by default)
 `,
 }

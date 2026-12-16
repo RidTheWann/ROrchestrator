@@ -517,6 +517,30 @@ func TestCacheCommandsAndStatsCache(t *testing.T) {
 	}
 	decode(t, r)
 
+	// rorch cache verify checks every entry and removes corrupt ones.
+	r = p.rorch(t, "cache", "verify", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("cache verify --json: %+v", r)
+	}
+	vm := decode(t, r)
+	if vm["checked"].(float64) < 1 || vm["corrupt_removed"].(float64) != 0 {
+		t.Fatalf("cache verify on a healthy cache: %v", vm)
+	}
+	entries, _ := filepath.Glob(filepath.Join(p.root, ".rorch", "cache", "objects", "*", "*.json"))
+	if len(entries) == 0 {
+		t.Fatal("no cache entry files found to corrupt")
+	}
+	if err := os.WriteFile(entries[0], []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r = p.rorch(t, "cache", "verify")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "Cache verified") || !strings.Contains(r.stdout, "Corrupt removed") {
+		t.Fatalf("cache verify: %+v", r)
+	}
+	if _, err := os.Stat(entries[0]); !os.IsNotExist(err) {
+		t.Fatalf("corrupt entry %s was not removed", entries[0])
+	}
+
 	// rorch cache prune works in text and JSON modes.
 	r = p.rorch(t, "cache", "prune", "--json")
 	if r.code != ExitOK {

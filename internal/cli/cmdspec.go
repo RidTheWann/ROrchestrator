@@ -175,6 +175,7 @@ var commandSpecs = map[string]cmdSpec{
 			valueFlag("limit", "Maximum entries"), jsonFlagSpec,
 		}},
 		{name: "prune", flags: []flagSpec{boolFlag("expired-only", "Expired entries only"), valueFlag("max-size-mb", "Size cap"), jsonFlagSpec}},
+		{name: "verify", flags: []flagSpec{jsonFlagSpec}},
 		{name: "clear", flags: []flagSpec{
 			boolFlag("include-index", "Also remove the index"), boolFlag("yes", "Confirm"),
 			boolFlag("reset-stats", "Reset statistics"), jsonFlagSpec,

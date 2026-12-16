@@ -47,6 +47,8 @@ func (a *App) cmdRun(ctx context.Context, args []string) error {
 	if *effort != "" && !config.ValidEffort(*effort) {
 		return usagef("--effort must be low, medium, high, xhigh or max")
 	}
+	// Effort levels are case-insensitive: `--effort High` and ` MAX ` work.
+	*effort = config.NormalizeEffort(*effort)
 	if *routing != "" && !orchestrator.ValidRoutingMode(*routing) {
 		return usagef("--routing must be manual, auto, model-auto or effort-auto")
 	}

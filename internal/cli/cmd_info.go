@@ -22,9 +22,11 @@ import (
 
 const projectConfigTemplate = `# ROrchestrator project configuration.
 # Settings here override your user config (~/.config/rorchestrator/config.toml).
-# Security-relevant keys (permissions.policy, quality.commands, providers.*.path,
-# providers.*.extra_args, security.*) only apply after you review this file and
-# run 'rorch config trust'. Editing the file revokes trust.
+# Until you review this file and run 'RO config trust', only non-security
+# settings apply (context, cache, routing, REPL display, timeouts, ...).
+# Everything else, including quality switches and commands, isolation,
+# permissions and providers.*.path / providers.*.extra_args, needs trust.
+# Editing the file revokes trust.
 
 [general]
 # routing_mode = "auto"        # auto | claude | antigravity | manual | cross-review

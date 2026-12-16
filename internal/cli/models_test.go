@@ -67,6 +67,13 @@ func TestModelsCommandAndRouterFlags(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "[RO ROUTER]") || !strings.Contains(r.stdout, "Effort     : High (override)") {
 		t.Fatalf("dry run router block: %+v", r)
 	}
+	// Effort levels are case-insensitive and trimmed.
+	for _, eff := range []string{"High", " HIGH "} {
+		r = p.rorch(t, "run", "--dry-run", "--agent", "claude", "--effort", eff, "Explain how Add works in calc.go?")
+		if r.code != ExitOK || !strings.Contains(r.stdout, "Effort     : High (override)") {
+			t.Fatalf("--effort %q: %+v", eff, r)
+		}
+	}
 	r = p.rorch(t, "run", "--agent", "claude", "--model", "sonnet", "--routing", "manual", "Explain how Add works in calc.go?")
 	if r.code != ExitOK || !strings.Contains(r.stdout, "sonnet (override)") {
 		t.Fatalf("run with model: %+v", r)
