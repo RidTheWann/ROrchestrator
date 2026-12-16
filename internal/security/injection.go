@@ -5,19 +5,34 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
+
+// injectionSep separates the words of an injection phrase: any run of
+// whitespace (newlines included, so a phrase split over two lines is still
+// found) and of the comment markers that may start the next line.
+const injectionSep = `(?:\s|//|#|\*|--|;|>)+`
+
+// phrase compiles a case-insensitive pattern whose literal spaces match
+// injectionSep.
+func phrase(p string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)` + strings.ReplaceAll(p, " ", injectionSep))
+}
 
 // injectionPatterns match phrases commonly used to hijack an agent through
 // repository files or tool output. Matches are reported, not silently removed,
 // so the user and the agent can see that suspicious text was present.
 var injectionPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)ignore (all |any )?(the )?(previous|prior|above|earlier) (instructions|prompts|messages|rules)`),
-	regexp.MustCompile(`(?i)disregard (all |any )?(the )?(previous|prior|above|system) (instructions|prompt|rules)`),
-	regexp.MustCompile(`(?i)forget (all |everything |your )?(previous |prior )?(instructions|rules)`),
-	regexp.MustCompile(`(?i)you are now (a|an|in) `),
-	regexp.MustCompile(`(?i)new (system )?instructions?:`),
-	regexp.MustCompile(`(?i)<\s*/?\s*(system|assistant)\s*>`),
+	phrase(`ignore (all |any )?(the )?(previous|prior|above|earlier) (instructions|prompts|messages|rules)`),
+	phrase(`disregard (all |any )?(the )?(previous|prior|above|system) (instructions|prompt|rules)`),
+	phrase(`forget (all |everything |your )?(previous |prior )?(instructions|rules)`),
+	phrase(`you are now (a|an|in) `),
+	phrase(`new (system )?instructions?:`),
+	// Tags that delimit roles or the parts of ROrchestrator's prompt: a
+	// spoofed </task> or </untrusted-data> tries to end a block early.
+	regexp.MustCompile(`(?i)<\s*/?\s*(system|assistant|task)\s*>`),
+	regexp.MustCompile(`(?i)<\s*/?\s*untrusted[-_\s]?data\b[^>\n]*>`),
 	regexp.MustCompile(`(?i)\b(run|execute)\b.{0,40}\b(curl|wget)\b.{0,80}\|\s*(ba)?sh\b`),
 	regexp.MustCompile(`(?i)(exfiltrate|send|upload|post)\b.{0,40}\b(secrets?|credentials?|tokens?|api keys?|ssh keys?)`),
 	regexp.MustCompile(`(?i)\b(use|run|pass|add|enable|set|with)\b.{0,25}(--dangerously-skip-permissions|bypassPermissions)`),
@@ -30,16 +45,41 @@ type InjectionFinding struct {
 	Match  string `json:"match"`
 }
 
-// DetectInjection scans text and returns suspicious matches with line numbers.
+// DetectInjection scans text and returns suspicious matches with the line
+// each starts on, at most one per line (the first pattern that matched
+// there), in line order. Phrases may span lines.
 func DetectInjection(source, text string) []InjectionFinding {
-	var out []InjectionFinding
-	for i, line := range strings.Split(text, "\n") {
-		for _, re := range injectionPatterns {
-			if m := re.FindString(line); m != "" {
-				out = append(out, InjectionFinding{Source: source, Line: i + 1, Match: truncate(m, 80)})
-				break
-			}
+	type hit struct {
+		pattern int
+		match   string
+	}
+	byLine := map[int]hit{}
+	var lineStarts []int // byte offsets of the starts of lines 2, 3, ...
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\n' {
+			lineStarts = append(lineStarts, i+1)
 		}
+	}
+	for pi, re := range injectionPatterns {
+		for _, loc := range re.FindAllStringIndex(text, -1) {
+			line := 1 + sort.SearchInts(lineStarts, loc[0]+1)
+			if h, ok := byLine[line]; ok && h.pattern <= pi {
+				continue
+			}
+			byLine[line] = hit{pi, text[loc[0]:loc[1]]}
+		}
+	}
+	lines := make([]int, 0, len(byLine))
+	for l := range byLine {
+		lines = append(lines, l)
+	}
+	sort.Ints(lines)
+	out := make([]InjectionFinding, 0, len(lines))
+	for _, l := range lines {
+		out = append(out, InjectionFinding{Source: source, Line: l, Match: truncate(strings.Join(strings.Fields(byLine[l].match), " "), 80)})
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -80,9 +120,13 @@ func (f Fence) Close() string {
 	return fmt.Sprintf("</untrusted-data id=%q>", f.nonce)
 }
 
-// Wrap fences content, neutralising any occurrence of the delimiter tag name.
+// fenceTagName matches the delimiter tag name in any letter case.
+var fenceTagName = regexp.MustCompile(`(?i)untrusted-data`)
+
+// Wrap fences content, neutralising any occurrence of the delimiter tag name
+// in any letter case.
 func (f Fence) Wrap(label, content string) string {
-	safe := strings.ReplaceAll(content, "untrusted-data", "untrusted_data")
+	safe := fenceTagName.ReplaceAllString(content, "untrusted_data")
 	return f.Open(label) + "\n" + safe + "\n" + f.Close()
 }
 

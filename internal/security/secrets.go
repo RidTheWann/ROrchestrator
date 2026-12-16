@@ -27,7 +27,8 @@ var secretDirs = []string{".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker"
 var allowedEnvExamples = []string{".env.example", ".env.sample", ".env.template", ".env.dist"}
 
 // IsSecretPath reports whether the slash-separated relative path p names a file
-// that likely contains credentials and must be excluded from agent context.
+// that likely contains credentials, or a directory that holds such files
+// (.ssh, .aws, .gnupg, secrets, ...), and must be excluded from agent context.
 func IsSecretPath(p string) bool {
 	p = strings.ToLower(strings.ReplaceAll(p, "\\", "/"))
 	base := path.Base(p)
@@ -36,7 +37,9 @@ func IsSecretPath(p string) bool {
 			return false
 		}
 	}
-	for _, d := range strings.Split(path.Dir(p), "/") {
+	// Every segment, the last one included: a secret directory itself
+	// (".ssh", "secrets") is secret, so walkers skip it without entering.
+	for _, d := range strings.Split(strings.TrimSuffix(p, "/"), "/") {
 		for _, sd := range secretDirs {
 			if d == sd {
 				return true
