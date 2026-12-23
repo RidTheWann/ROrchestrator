@@ -1,0 +1,215 @@
+// The parts of Agent Chat besides the page itself: one card for each step of the agent,
+// and the dialogs for the folder and for what is installed.
+const AgentPanels = (() => {
+  "use strict";
+  const { $, $$, el, icon, t, api, toast } = RO;
+  const skip = { "data-i18n-skip": true };
+  const button = (label, attrs = {}, symbol) => el("button", { type: "button", class: "ag-btn", ...attrs }, symbol ? icon(symbol) : null, label);
+
+  function diff(d) {
+    const box = el("div", { class: "ag-diff", tabindex: "0", ...skip });
+    for (const h of d.hunks || []) {
+      let a = h.a, b = h.b;
+      if (box.childElementCount) box.append(el("div", { class: "gap", ...skip }, "⋯"));
+      for (const line of h.lines) {
+        const mark = line[0];
+        box.append(el("div", { class: mark === "+" ? "add" : mark === "-" ? "del" : "", ...skip },
+          el("i", skip, mark === "+" ? "" : String(a)), el("i", skip, mark === "-" ? "" : String(b)), el("b", skip, mark), el("code", {}, line.slice(1) || " ")));
+        if (mark !== "+") a++;
+        if (mark !== "-") b++;
+      }
+    }
+    if (d.cut) box.append(el("div", { class: "gap" }, "More changes are not shown"));
+    return box;
+  }
+
+  const stats = (d) => el("span", { class: "ag-stats", ...skip }, el("ins", skip, `+${d.add}`), " ", el("del", skip, `−${d.del}`));
+
+  /** Icon, what was done, and to what. */
+  function headline(item) {
+    const a = item.args || {}, now = item.state === "running" || item.state === "waiting";
+    switch (item.name) {
+      case "read_file": return ["article", now ? "Reading" : "Read", a.path + (a.offset ? `:${a.offset}` : "")];
+      case "find_files": return ["folder_open", now ? "Listing files" : "Listed files", a.pattern || ""];
+      case "search": return ["search", now ? "Searching" : "Searched", a.pattern];
+      case "edit_file": return ["edit", now ? "Editing" : "Edited", a.path];
+      case "write_file": return ["edit", now ? "Writing" : (item.output || "").startsWith("Created") ? "Created" : "Wrote", a.path];
+      case "run_command": return ["terminal", a.why || (now ? "Running" : "Ran"), a.command];
+      case "command_output": return ["terminal", a.stop ? "Stopped a command" : "Checked a command", a.id];
+      case "use_skill": return ["sparkles", now ? "Loading skill" : "Used skill", a.name];
+      case "ask_user": return ["help", "Question", ""];
+      default: return ["extension", item.server || "Tool", item.tool || item.name];
+    }
+  }
+
+  const MARK = { done: "check", failed: "error", denied: "close", stopped: "stop" };
+
+  /** @param act (decision, text, more) sends the answer of the user. */
+  function tool(item, act, open) {
+    const [symbol, verb, target] = headline(item);
+    const waiting = item.state === "waiting", running = item.state === "running";
+    const body = el("div", { class: "ag-body" });
+    if (item.name === "run_command") {
+      body.append(el("pre", { class: "ag-term", tabindex: "0" }, el("span", { class: "cmd", ...skip }, item.args.command || ""), item.output ? `\n${item.output}` : ""));
+    } else if (item.name === "ask_user") {
+      body.append(el("p", { class: "ag-question", ...skip }, item.args.question || ""));
+      if (item.output) body.append(el("p", { class: "ag-answer", ...skip }, item.output));
+    } else {
+      if (item.server && Object.keys(item.args || {}).length) body.append(el("pre", { class: "ag-term", tabindex: "0", ...skip }, JSON.stringify(item.args, null, 2)));
+      if (item.diff) body.append(diff(item.diff));
+      const plain = item.output && !(item.diff && item.state === "done");
+      if (plain) body.append(el("pre", { class: "ag-term", tabindex: "0", ...skip }, item.output));
+    }
+    for (const src of item.images || []) body.append(el("img", { src, alt: "Picture from a tool", class: "ag-shot" }));
+
+    if (waiting && item.name === "ask_user") {
+      const text = el("input", { type: "text", placeholder: "Your answer", "aria-label": "Your answer" });
+      const send = () => text.value.trim() && act("answer", text.value.trim());
+      text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(); } });
+      body.append(el("div", { class: "ag-options" }, (item.args.options || []).slice(0, 4).map((o) => button(o, { ...skip, onclick: () => act("answer", o) }))),
+        el("div", { class: "ag-say" }, text, button("Send", { class: "ag-btn main", onclick: send })));
+    } else if (waiting) {
+      const text = el("input", { type: "text", placeholder: "Or say what to do instead", "aria-label": "Or say what to do instead" });
+      text.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); act("deny", text.value.trim()); } });
+      body.append(item.why ? el("p", { class: "ag-why" }, icon("warning"), item.why) : "",
+        el("div", { class: "ag-say" },
+          button("Allow", { class: "ag-btn main", onclick: () => act("once") }),
+          item.always ? button(item.name.endsWith("_file") && item.name !== "read_file" ? "Allow all edits" : "Allow in this chat", { onclick: () => act("always") }) : null,
+          button("Deny", { onclick: () => act("deny", text.value.trim()) }), text));
+    }
+    if (item.background) body.append(el("div", { class: "ag-say" }, el("span", { class: "busy" }), el("small", {}, "Runs in the background"), button("Stop", { onclick: () => act("end", "", { background: item.background }) }, "stop")));
+
+    const state = running ? icon("progress_activity", "spin") : waiting ? el("em", {}, item.name === "ask_user" ? "Needs your answer" : "Needs your OK") : MARK[item.state] ? icon(MARK[item.state], `is-${item.state}`) : null;
+    const time = item.ms > 2000 ? el("small", skip, item.ms > 60000 ? `${Math.floor(item.ms / 60000)}m ${Math.round(item.ms / 1000) % 60}s` : `${Math.round(item.ms / 1000)}s`) : null;
+    const node = el("details", { class: "ag-tool", "data-state": item.state, "data-name": item.name },
+      el("summary", {}, icon(symbol), el("span", { class: "what", ...(item.server || item.name === "run_command" ? skip : {}) }, verb), target ? el("code", { title: target }, target) : null, item.diff ? stats(item.diff) : null, el("span", { class: "end" }, time, state)),
+      body);
+    node.open = open ?? (waiting || Boolean(item.diff) || item.name === "ask_user" || Boolean(item.images?.length) || (running && item.name === "run_command"));
+    if (!body.childNodes.length) node.classList.add("bare");
+    return node;
+  }
+
+  function plan(item) {
+    const done = item.steps.filter((s) => s.status === "done").length;
+    return el("section", { class: "ag-plan" },
+      el("header", {}, icon("checklist"), el("strong", {}, "Plan"), el("small", skip, `${done}/${item.steps.length}`)),
+      el("ol", {}, item.steps.map((s) => el("li", { "data-status": s.status, ...skip }, s.status === "done" ? icon("check") : el("i"), el("span", skip, s.text)))));
+  }
+
+  // ---- dialogs ----
+
+  function dialog(title, className, ...children) {
+    const close = () => { box.close(); box.remove(); };
+    const box = el("dialog", { class: `picker lg-surface ag-dialog ${className}`, "aria-label": title },
+      el("header", {}, el("h3", {}, title), el("button", { type: "button", class: "icon", "aria-label": "Close", onclick: () => box.dispatchEvent(new Event("cancel")) }, icon("close"))), ...children);
+    box.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+    box.addEventListener("click", (e) => { if (e.target === box) box.dispatchEvent(new Event("cancel")); });
+    document.body.append(box);
+    box.showModal();
+    return [box, close];
+  }
+
+  /** Resolves to a path, "" for none, or null. */
+  function pickFolder(current) {
+    return new Promise((resolve) => {
+      const list = el("div", { class: "ag-folders" }), places = el("nav", { class: "ag-places", "aria-label": "Places" }), where = el("input", { type: "text", class: "ag-path", "aria-label": "Folder path", spellcheck: "false" });
+      const use = button("Use this folder", { class: "ag-btn main" }), make = button("New folder", {}, "add"), none = button("No folder");
+      let here = "";
+      const [box, close] = dialog("Working folder", "wide", el("p", { class: "ag-note" }, "The agent reads and changes files only in this folder. Commands start here."),
+        where, el("div", { class: "ag-split" }, places, list), el("footer", {}, make, current ? none : null, use));
+      const done = (v) => { close(); resolve(v); };
+      box.addEventListener("cancel", () => resolve(null));
+      const row = (name, path, symbol, extra) => el("button", { type: "button", onclick: () => show(path) }, icon(symbol), el("span", skip, name), extra);
+      async function show(path) {
+        let data;
+        try { data = await api(`/api/agent/folders?path=${encodeURIComponent(path)}`); } catch (e) { return toast(e.message, false); }
+        here = data.path;
+        where.value = here;
+        use.disabled = !data.usable;
+        use.title = data.usable ? "" : t("Choose a project folder, not a whole disk or your home folder");
+        places.replaceChildren(...(data.recent.length ? [el("h4", {}, "Recent"), ...data.recent.map((p) => el("button", { type: "button", title: p, onclick: () => done(p), ...skip }, icon("history"), el("span", skip, p.split(/[\\/]/).pop())))] : []),
+          el("h4", {}, "Places"), ...data.places.map((p) => row(p.name, p.path, "folder_open")));
+        list.replaceChildren(...(data.parent ? [row("..", data.parent, "arrow_upward")] : []),
+          ...data.folders.map((f) => row(f.name, f.path, "folder_open", f.git ? el("small", skip, "git") : null)));
+        if (!data.folders.length) list.append(el("p", {}, "No folders in here"));
+        list.scrollTop = 0;
+      }
+      where.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); show(where.value.trim()); } });
+      use.addEventListener("click", () => done(here));
+      none.addEventListener("click", () => done(""));
+      make.addEventListener("click", () => {
+        const name = el("input", { type: "text", placeholder: "Name of the new folder", "aria-label": "Name of the new folder" });
+        const create = async () => {
+          try { done((await api("/api/agent/folders", { method: "POST", body: { path: here, name: name.value } })).path); } catch (e) { toast(e.message, false); }
+        };
+        name.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); create(); } });
+        make.replaceWith(el("div", { class: "ag-say" }, name, button("Create", { onclick: create })));
+        name.focus();
+      });
+      show(current || "");
+    });
+  }
+
+  const STATE = { off: "Off", starting: "Starting…", ready: "Connected", failed: "Failed" };
+
+  /** Skills, MCP servers and plugins of all agents on this computer. */
+  function extensions(folder, changed) {
+    const search = el("input", { type: "search", class: "lg-inset", placeholder: "Search", "aria-label": "Search" });
+    const tabs = el("div", { class: "ag-tabs", role: "tablist" }), list = el("div", { class: "ag-ext" }), note = el("p", { class: "ag-note" });
+    const [box] = dialog("Skills, MCP servers and plugins", "wide", note, tabs, search, list);
+    const TABS = [["skills", "Skills"], ["servers", "MCP servers"], ["plugins", "Plugins"]];
+    const NOTES = {
+      skills: "Found in the agents on this computer. The model picks a skill when it fits, or you call one with /.",
+      servers: "A server that you switch on starts on this computer with your rights. Its tools ask before they run.",
+      plugins: "A plugin brings skills, commands and MCP servers. Its hooks are not run here.",
+    };
+    let data, tab = "skills", timer;
+    const load = async () => {
+      data = await api(`/api/agent/extensions?folder=${encodeURIComponent(folder || "")}`);
+      draw();
+      clearTimeout(timer);
+      if (box.isConnected && data.servers.some((s) => s.status.state === "starting")) timer = setTimeout(() => load().catch(() => {}), 1200);
+    };
+    const flip = async (kind, entry, on) => {
+      if (kind === "servers" && on && !await RO.ask({ title: `${t("Start")} ${entry.name}?`, message: `${t("This runs on your computer or sends requests to:")}\n${entry.what}`, confirm: "Start", danger: false })) return draw();
+      try {
+        await api("/api/agent/extensions", { method: "POST", body: { kind, id: entry.id, on, folder } });
+        await new Promise((r) => setTimeout(r, kind === "servers" && on ? 250 : 0));
+      } catch (e) { toast(e.message, false); }
+      await load().catch((e) => toast(e.message, false));
+      changed();
+    };
+    function row(kind, e) {
+      const about = [];
+      if (e.description) about.push(el("p", skip, e.description));
+      if (kind === "servers") {
+        about.push(el("p", skip, el("code", {}, e.what)));
+        const s = e.status;
+        if (e.missing.length) about.push(el("p", { class: "bad" }, "Needs a value for", el("b", skip, ` ${e.missing.join(", ")}`)));
+        if (s.state === "failed") about.push(el("p", { class: "bad", ...skip }, s.error));
+        if (s.state === "ready") about.push(el("details", {}, el("summary", {}, el("span", skip, `${s.tools.length} `), "tools"), el("p", skip, s.tools.join(", "))));
+      }
+      if (kind === "plugins") about.push(el("p", skip, [[e.skills, "skills"], [e.commands, "commands"], [e.servers, "MCP servers"]].filter((x) => x[0]).map(([n, w]) => `${n} ${t(w)}`).join(" · ")));
+      const on = el("button", { type: "button", role: "switch", "aria-checked": String(e.on), "aria-label": e.name, disabled: kind === "servers" && !e.usable, onclick: () => flip(kind, e, !e.on), ...skip });
+      return el("article", {}, el("div", {}, el("h4", skip, e.name, e.version ? el("small", skip, ` ${e.version}`) : null),
+        el("div", { class: "ag-tags" }, e.sources.map((s) => el("span", { class: "tag", ...skip }, s)), e.project ? el("span", { class: "tag" }, "This project") : null,
+          e.plugin ? el("span", { class: "tag", ...skip }, e.plugin) : null, kind === "servers" && (e.on || e.status.state !== "off") ? el("span", { class: `tag s-${e.status.state}` }, STATE[e.status.state]) : null, kind === "skills" && !e.auto ? el("span", { class: "tag" }, "Only by name") : null),
+        ...about), on);
+    }
+    function draw() {
+      tabs.replaceChildren(...TABS.map(([key, label]) => el("button", { type: "button", role: "tab", "aria-selected": String(key === tab), onclick: () => { tab = key; draw(); } }, label, el("small", skip, ` ${data[key].length}`))));
+      note.textContent = t(NOTES[tab]);
+      const text = search.value.trim().toLowerCase();
+      const found = data[tab].filter((e) => `${e.name} ${e.description || ""} ${e.sources.join(" ")} ${e.what || ""}`.toLowerCase().includes(text));
+      const top = list.scrollTop;
+      list.replaceChildren(...found.map((e) => row(tab, e)));
+      if (!found.length) list.append(el("p", {}, data[tab].length ? "Nothing found" : "Nothing is installed. Add it in Claude Code, Codex, Gemini CLI, Cursor, OpenCode or another agent, and it appears here."));
+      list.scrollTop = top;
+    }
+    search.addEventListener("input", draw);
+    list.append(el("div", { class: "skeleton" }), el("div", { class: "skeleton" }));
+    load().catch((e) => { list.replaceChildren(el("p", { class: "bad" }, e.message)); });
+  }
+
+  return { tool, plan, stats, button, pickFolder, extensions, dialog };
+})();

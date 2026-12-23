@@ -1,0 +1,117 @@
+name: Build
+
+# macOS bundles are ad-hoc signed. Distribution builds still need notarization.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["desktop-v*"]
+    branches: [main]
+    paths: ["desktop/**", "crates/**", "Cargo.*", ".cargo/**", ".github/workflows/desktop.yml"]
+
+permissions:
+  contents: read
+
+# A newer push replaces a run that is still going.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  TAURI_CLI: "2.13.1"
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: test-${{ runner.os }}-
+      - run: cargo test --locked --workspace --no-run
+      - run: cargo test --locked --workspace --no-fail-fast
+        env:
+          # Tests cannot reach a provider. A failing proxy alone does not stop them.
+          RORCHESTRATOR_OFFLINE: 1
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Webview libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      # The Tauri program and the compiled dependencies take most of the time.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri*
+            ~/.cargo/registry
+            desktop/target
+            !desktop/target/release/bundle
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.TAURI_CLI }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.TAURI_CLI }}-
+      - name: Tauri program
+        shell: bash
+        run: command -v cargo-tauri || cargo install tauri-cli --locked --version "$TAURI_CLI"
+      - run: cargo tauri build -- --locked
+        working-directory: desktop
+      - name: Verify application signature
+        if: runner.os == 'macOS'
+        run: codesign --verify --deep --strict --verbose=2 desktop/target/release/bundle/macos/*.app
+      # The command line program, under the name that `rorchestrator update` looks for.
+      - name: Server program
+        shell: bash
+        run: |
+          cargo build --release --locked -p rorchestrator-server
+          case "${{ runner.os }}" in Windows) os=windows ext=.exe;; macOS) os=macos ext=;; *) os=linux ext=;; esac
+          case "${{ runner.arch }}" in ARM64) arch=aarch64;; *) arch=x86_64;; esac
+          mkdir server && cp "target/release/rorchestrator$ext" "server/rorchestrator-$os-$arch$ext"
+      - uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+          name: rorchestrator-server-${{ runner.os }}-${{ runner.arch }}
+          path: server/*
+      - uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+          name: ROrchestrator-desktop-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            desktop/target/release/bundle/*/*.deb
+            desktop/target/release/bundle/*/*.rpm
+            desktop/target/release/bundle/*/*.AppImage
+            desktop/target/release/bundle/*/*.exe
+            desktop/target/release/bundle/*/*.msi
+            desktop/target/release/bundle/*/*.dmg
+
+  # Updates come from the latest published release. This one stays a draft until someone publishes it.
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, desktop]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "ROrchestrator ${GITHUB_REF_NAME#desktop-v}" --generate-notes $(find files -type f)
+        env:
+          GH_TOKEN: ${{ github.token }}

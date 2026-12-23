@@ -1,0 +1,43 @@
+[package]
+name = "rorchestrator-exec"
+description = "Upstream HTTP client, executors and token refresh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jsval.workspace = true
+rorchestrator-db.workspace = true
+rorchestrator-providers.workspace = true
+rorchestrator-stream.workspace = true
+rorchestrator-translator.workspace = true
+aws-config = { version = "1.15", default-features = false, features = ["rt-tokio", "sso"] }
+aws-credential-types = "1.4"
+aws-smithy-http-client = { version = "1.6", features = ["rustls-ring"] }
+aes = "0.8"
+base64.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+flate2 = "1"
+gethostname = "1"
+hickory-resolver.workspace = true
+unicode-normalization.workspace = true
+http.workspace = true
+iana-time-zone = "0.1"
+indexmap.workspace = true
+reqwest = { workspace = true, features = ["gzip", "brotli", "deflate", "zstd", "http2"] }
+ring = "0.17"
+rsa = "0.9"
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+tracing.workspace = true
+
+[dev-dependencies]
+h2 = "0.4"
+rcgen = "0.13"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+parity.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "rorchestrator-stream"
+description = "Response translation, SSE streaming and usage accounting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jsval.workspace = true
+rorchestrator-providers.workspace = true
+rorchestrator-translator.workspace = true
+
+[dev-dependencies]
+parity.workspace = true

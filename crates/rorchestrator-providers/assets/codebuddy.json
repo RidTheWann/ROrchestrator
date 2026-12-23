@@ -1,0 +1,1069 @@
+{
+ "entries": {
+  "hy4std": {
+   "id": "hy4std",
+   "name": "Hy4",
+   "aliases": [
+    "hy4free"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 960000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "high"
+   ]
+  },
+  "hy4flash-free": {
+   "id": "hy4flash-free",
+   "name": "Hy4 flash",
+   "aliases": [
+    "hy4flash-dev"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 960000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "high"
+   ]
+  },
+  "hy4flash": {
+   "id": "hy4flash",
+   "name": "Hy4 flash",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 960000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "high"
+   ]
+  },
+  "minimax-m4": {
+   "id": "minimax-m4",
+   "name": "MiniMax-M4",
+   "aliases": [
+    "minimax-m2.7",
+    "minimax-m2.7-ioa"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 128000
+   },
+   "thinkingLevels": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ]
+  },
+  "deepseek-v4.1-flash": {
+   "id": "deepseek-v4.1-flash",
+   "name": "DeepSeek-V4.1-Flash",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000
+   },
+   "thinkingLevels": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  "glm-5.4": {
+   "id": "glm-5.4",
+   "name": "GLM-5.4",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": true,
+    "contextWindow": 1000000,
+    "maxOutput": 32768
+   },
+   "thinkingLevels": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  "glm-5.3": {
+   "id": "glm-5.3",
+   "name": "GLM-5.3",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  "glm-5.3-flash": {
+   "id": "glm-5.3-flash",
+   "name": "GLM-5.3-Flash",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 131072
+   },
+   "thinkingLevels": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  "glm-5.2": {
+   "id": "glm-5.2",
+   "name": "GLM-5.2",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": null
+  },
+  "space-bunny": {
+   "id": "space-bunny",
+   "name": "Space-Bunny",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 128000
+   },
+   "thinkingLevels": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ]
+  },
+  "minimax-m3.1-flash": {
+   "id": "minimax-m3.1-flash",
+   "name": "MiniMax-M3.1-Flash",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 128000
+   },
+   "thinkingLevels": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ]
+  },
+  "kimi-k3.1-pro": {
+   "id": "kimi-k3.1-pro",
+   "name": "Kimi-K3.1-Pro",
+   "aliases": [
+    "kimi-k2.6",
+    "kimi-k2.6-ioa"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 32000
+   },
+   "thinkingLevels": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  "kimi-k3-1": {
+   "id": "kimi-k3-1",
+   "name": "Kimi-K3",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 32000
+   },
+   "thinkingLevels": null
+  },
+  "kimi-k2.8-preview": {
+   "id": "kimi-k2.8-preview",
+   "name": "Kimi-K2.8-Preview",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": true,
+    "contextWindow": 300000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  "deepseek-v4-pro": {
+   "id": "deepseek-v4-pro",
+   "name": "DeepSeek-V4-Pro",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 128000
+   },
+   "thinkingLevels": null
+  },
+  "step-5": {
+   "id": "step-5",
+   "name": "Step-5",
+   "aliases": [
+    "step-5-preview"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  "mimo-v2.6-pro": {
+   "id": "mimo-v2.6-pro",
+   "name": "Xiaomi MiMo-V2.6-Pro",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 128000
+   },
+   "thinkingLevels": null
+  },
+  "deepseek-v4-flash": {
+   "id": "deepseek-v4-flash",
+   "name": "Deepseek-V4-Flash",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 50000
+   },
+   "thinkingLevels": null
+  },
+  "deepseek-v3-2-volc": {
+   "id": "deepseek-v3-2-volc",
+   "name": "DeepSeek-V3.2",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": false,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 96000,
+    "maxOutput": 32000
+   },
+   "thinkingLevels": null
+  },
+  "minimax-m2.5": {
+   "id": "minimax-m2.5",
+   "name": "MiniMax-M2.5",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": false,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 200000,
+    "maxOutput": 48000
+   },
+   "thinkingLevels": null
+  },
+  "glm-5.0": {
+   "id": "glm-5.0",
+   "name": "GLM-5.0",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": false,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": true,
+    "contextWindow": 200000,
+    "maxOutput": 48000
+   },
+   "thinkingLevels": null
+  },
+  "glm-5.0-turbo": {
+   "id": "glm-5.0-turbo",
+   "name": "GLM-5.0-Turbo",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": false,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 200000,
+    "maxOutput": 48000
+   },
+   "thinkingLevels": null
+  },
+  "glm-4.7": {
+   "id": "glm-4.7",
+   "name": "GLM-4.7",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": false,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": true,
+    "contextWindow": 200000,
+    "maxOutput": 48000
+   },
+   "thinkingLevels": null
+  },
+  "glm-4.6": {
+   "id": "glm-4.6",
+   "name": "GLM-4.6",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": false,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": true,
+    "contextWindow": 168000,
+    "maxOutput": 32000
+   },
+   "thinkingLevels": null
+  },
+  "glm-4.6v": {
+   "id": "glm-4.6v",
+   "name": "GLM-4.6V",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": true,
+    "contextWindow": 128000,
+    "maxOutput": 32000
+   },
+   "thinkingLevels": null
+  },
+  "kimi-k2.5": {
+   "id": "kimi-k2.5",
+   "name": "Kimi-K2.5",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 164000,
+    "maxOutput": 32000
+   },
+   "thinkingLevels": null
+  },
+  "kimi-k2-thinking": {
+   "id": "kimi-k2-thinking",
+   "name": "Kimi-K2-Thinking",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": false,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 164000,
+    "maxOutput": 32000
+   },
+   "thinkingLevels": null
+  },
+  "hy4-preview-x": {
+   "id": "hy4-preview-x",
+   "name": "Hy4 preview",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 960000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "high"
+   ]
+  },
+  "hunyuan-chat": {
+   "id": "hunyuan-chat",
+   "name": "Hunyuan-Turbos",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": false,
+    "reasoning": false,
+    "thinkingFormat": null,
+    "thinkingCanDisable": true,
+    "contextWindow": 200000,
+    "maxOutput": 8192
+   },
+   "thinkingLevels": null
+  },
+  "hy4free": {
+   "id": "hy4std",
+   "name": "Hy4",
+   "aliases": [
+    "hy4free"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 960000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "high"
+   ]
+  },
+  "hy4flash-dev": {
+   "id": "hy4flash-free",
+   "name": "Hy4 flash",
+   "aliases": [
+    "hy4flash-dev"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 960000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "high"
+   ]
+  },
+  "minimax-m2.7": {
+   "id": "minimax-m4",
+   "name": "MiniMax-M4",
+   "aliases": [
+    "minimax-m2.7",
+    "minimax-m2.7-ioa"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 128000
+   },
+   "thinkingLevels": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ]
+  },
+  "minimax-m2.7-ioa": {
+   "id": "minimax-m4",
+   "name": "MiniMax-M4",
+   "aliases": [
+    "minimax-m2.7",
+    "minimax-m2.7-ioa"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 128000
+   },
+   "thinkingLevels": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ]
+  },
+  "kimi-k2.6": {
+   "id": "kimi-k3.1-pro",
+   "name": "Kimi-K3.1-Pro",
+   "aliases": [
+    "kimi-k2.6",
+    "kimi-k2.6-ioa"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 32000
+   },
+   "thinkingLevels": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  "kimi-k2.6-ioa": {
+   "id": "kimi-k3.1-pro",
+   "name": "Kimi-K3.1-Pro",
+   "aliases": [
+    "kimi-k2.6",
+    "kimi-k2.6-ioa"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 32000
+   },
+   "thinkingLevels": [
+    "low",
+    "high",
+    "max"
+   ]
+  },
+  "step-5-preview": {
+   "id": "step-5",
+   "name": "Step-5",
+   "aliases": [
+    "step-5-preview"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 1000000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "low",
+    "medium",
+    "high"
+   ]
+  },
+  "hy4": {
+   "id": "hy4std",
+   "name": "Hy4",
+   "aliases": [
+    "hy4free"
+   ],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 960000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "high"
+   ]
+  },
+  "hy4-flash": {
+   "id": "hy4flash",
+   "name": "Hy4 flash",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 960000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "high"
+   ]
+  },
+  "hy4-preview": {
+   "id": "hy4-preview-x",
+   "name": "Hy4 preview",
+   "aliases": [],
+   "caps": {
+    "tools": true,
+    "vision": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": false,
+    "contextWindow": 960000,
+    "maxOutput": 64000
+   },
+   "thinkingLevels": [
+    "high"
+   ]
+  }
+ },
+ "published": {
+  "codebuddy-cn": [
+   {
+    "id": "hy4std",
+    "name": "Hy4"
+   },
+   {
+    "id": "hy4flash-free",
+    "name": "Hy4 flash"
+   },
+   {
+    "id": "hy4flash",
+    "name": "Hy4 flash"
+   },
+   {
+    "id": "minimax-m4",
+    "name": "MiniMax-M4"
+   },
+   {
+    "id": "deepseek-v4.1-flash",
+    "name": "DeepSeek-V4.1-Flash"
+   },
+   {
+    "id": "glm-5.4",
+    "name": "GLM-5.4"
+   },
+   {
+    "id": "glm-5.3",
+    "name": "GLM-5.3"
+   },
+   {
+    "id": "glm-5.3-flash",
+    "name": "GLM-5.3-Flash"
+   },
+   {
+    "id": "glm-5.2",
+    "name": "GLM-5.2"
+   },
+   {
+    "id": "space-bunny",
+    "name": "Space-Bunny"
+   },
+   {
+    "id": "minimax-m3.1-flash",
+    "name": "MiniMax-M3.1-Flash"
+   },
+   {
+    "id": "kimi-k3.1-pro",
+    "name": "Kimi-K3.1-Pro"
+   },
+   {
+    "id": "kimi-k3-1",
+    "name": "Kimi-K3"
+   },
+   {
+    "id": "kimi-k2.8-preview",
+    "name": "Kimi-K2.8-Preview"
+   },
+   {
+    "id": "deepseek-v4-pro",
+    "name": "DeepSeek-V4-Pro"
+   },
+   {
+    "id": "step-5",
+    "name": "Step-5"
+   },
+   {
+    "id": "mimo-v2.6-pro",
+    "name": "Xiaomi MiMo-V2.6-Pro"
+   },
+   {
+    "id": "deepseek-v4-flash",
+    "name": "Deepseek-V4-Flash"
+   },
+   {
+    "id": "deepseek-v3-2-volc",
+    "name": "DeepSeek-V3.2"
+   },
+   {
+    "id": "minimax-m2.5",
+    "name": "MiniMax-M2.5"
+   },
+   {
+    "id": "glm-5.0-turbo",
+    "name": "GLM-5.0-Turbo"
+   },
+   {
+    "id": "glm-4.6",
+    "name": "GLM-4.6"
+   },
+   {
+    "id": "glm-4.6v",
+    "name": "GLM-4.6V"
+   },
+   {
+    "id": "kimi-k2.5",
+    "name": "Kimi-K2.5"
+   },
+   {
+    "id": "kimi-k2-thinking",
+    "name": "Kimi-K2-Thinking"
+   },
+   {
+    "id": "hunyuan-chat",
+    "name": "Hunyuan-Turbos"
+   },
+   {
+    "id": "glm-5.1",
+    "name": "GLM-5.1"
+   },
+   {
+    "id": "minimax-m3",
+    "name": "MiniMax-M3"
+   },
+   {
+    "id": "hy3",
+    "name": "Hy3"
+   },
+   {
+    "id": "hy4-preview",
+    "name": "Hy4-Preview"
+   }
+  ],
+  "codebuddy-intl": [
+   {
+    "id": "hy4std",
+    "name": "Hy4"
+   },
+   {
+    "id": "hy4flash-free",
+    "name": "Hy4 flash"
+   },
+   {
+    "id": "hy4flash",
+    "name": "Hy4 flash"
+   },
+   {
+    "id": "minimax-m4",
+    "name": "MiniMax-M4"
+   },
+   {
+    "id": "deepseek-v4.1-flash",
+    "name": "DeepSeek-V4.1-Flash"
+   },
+   {
+    "id": "glm-5.4",
+    "name": "GLM-5.4"
+   },
+   {
+    "id": "glm-5.3",
+    "name": "GLM-5.3"
+   },
+   {
+    "id": "glm-5.3-flash",
+    "name": "GLM-5.3-Flash"
+   },
+   {
+    "id": "glm-5.2",
+    "name": "GLM-5.2"
+   },
+   {
+    "id": "space-bunny",
+    "name": "Space-Bunny"
+   },
+   {
+    "id": "minimax-m3.1-flash",
+    "name": "MiniMax-M3.1-Flash"
+   },
+   {
+    "id": "kimi-k3.1-pro",
+    "name": "Kimi-K3.1-Pro"
+   },
+   {
+    "id": "kimi-k3-1",
+    "name": "Kimi-K3"
+   },
+   {
+    "id": "kimi-k2.8-preview",
+    "name": "Kimi-K2.8-Preview"
+   },
+   {
+    "id": "deepseek-v4-pro",
+    "name": "DeepSeek-V4-Pro"
+   },
+   {
+    "id": "step-5",
+    "name": "Step-5"
+   },
+   {
+    "id": "mimo-v2.6-pro",
+    "name": "Xiaomi MiMo-V2.6-Pro"
+   },
+   {
+    "id": "deepseek-v4-flash",
+    "name": "Deepseek-V4-Flash"
+   },
+   {
+    "id": "deepseek-v3-2-volc",
+    "name": "DeepSeek-V3.2"
+   },
+   {
+    "id": "minimax-m2.5",
+    "name": "MiniMax-M2.5"
+   },
+   {
+    "id": "glm-5.0-turbo",
+    "name": "GLM-5.0-Turbo"
+   },
+   {
+    "id": "glm-4.6",
+    "name": "GLM-4.6"
+   },
+   {
+    "id": "glm-4.6v",
+    "name": "GLM-4.6V"
+   },
+   {
+    "id": "kimi-k2.5",
+    "name": "Kimi-K2.5"
+   },
+   {
+    "id": "kimi-k2-thinking",
+    "name": "Kimi-K2-Thinking"
+   },
+   {
+    "id": "hunyuan-chat",
+    "name": "Hunyuan-Turbos"
+   },
+   {
+    "id": "glm-5.1",
+    "name": "GLM-5.1"
+   },
+   {
+    "id": "glm-5v-turbo",
+    "name": "GLM-5v-Turbo"
+   },
+   {
+    "id": "minimax-m3",
+    "name": "MiniMax-M3"
+   },
+   {
+    "id": "minimax-m2.7",
+    "name": "MiniMax-M2.7"
+   },
+   {
+    "id": "kimi-k2.7",
+    "name": "Kimi-K2.7-Code"
+   },
+   {
+    "id": "kimi-k2.6",
+    "name": "Kimi-K2.6"
+   },
+   {
+    "id": "hy3-preview",
+    "name": "Hy3 Preview"
+   }
+  ]
+ },
+ "legacy": {
+  "codebuddy-cn": [
+   {
+    "id": "glm-5.2",
+    "name": "GLM-5.2"
+   },
+   {
+    "id": "glm-5.1",
+    "name": "GLM-5.1"
+   },
+   {
+    "id": "minimax-m3",
+    "name": "MiniMax-M3"
+   },
+   {
+    "id": "hy3",
+    "name": "Hy3"
+   },
+   {
+    "id": "hy4-preview",
+    "name": "Hy4-Preview"
+   },
+   {
+    "id": "glm-5.3",
+    "name": "GLM-5.3"
+   },
+   {
+    "id": "glm-5.3-flash",
+    "name": "GLM-5.3-Flash"
+   },
+   {
+    "id": "kimi-k3-1",
+    "name": "Kimi-K3"
+   },
+   {
+    "id": "kimi-k2.8-preview",
+    "name": "Kimi-K2.8-Preview"
+   },
+   {
+    "id": "deepseek-v4-pro",
+    "name": "DeepSeek-V4-Pro"
+   },
+   {
+    "id": "deepseek-v4.1-flash",
+    "name": "DeepSeek-V4.1-Flash"
+   }
+  ],
+  "codebuddy-intl": [
+   {
+    "id": "glm-5.2",
+    "name": "GLM-5.2"
+   },
+   {
+    "id": "glm-5.1",
+    "name": "GLM-5.1"
+   },
+   {
+    "id": "glm-5.0-turbo",
+    "name": "GLM-5.0-Turbo"
+   },
+   {
+    "id": "glm-5v-turbo",
+    "name": "GLM-5v-Turbo"
+   },
+   {
+    "id": "minimax-m3",
+    "name": "MiniMax-M3"
+   },
+   {
+    "id": "minimax-m2.7",
+    "name": "MiniMax-M2.7"
+   },
+   {
+    "id": "kimi-k2.7",
+    "name": "Kimi-K2.7-Code"
+   },
+   {
+    "id": "kimi-k2.6",
+    "name": "Kimi-K2.6"
+   },
+   {
+    "id": "kimi-k2.5",
+    "name": "Kimi-K2.5"
+   },
+   {
+    "id": "hy3-preview",
+    "name": "Hy3 Preview"
+   },
+   {
+    "id": "deepseek-v4-pro",
+    "name": "DeepSeek-V4-Pro"
+   },
+   {
+    "id": "deepseek-v4.1-flash",
+    "name": "DeepSeek-V4.1-Flash"
+   },
+   {
+    "id": "deepseek-v3-2-volc",
+    "name": "DeepSeek-V3.2"
+   }
+  ]
+ }
+}

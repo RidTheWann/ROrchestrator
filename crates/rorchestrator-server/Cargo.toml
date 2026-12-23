@@ -1,0 +1,71 @@
+[package]
+name = "rorchestrator-server"
+description = "The rorchestrator gateway server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rorchestrator"
+path = "src/main.rs"
+
+[dependencies]
+serde_yaml_ng = "0.10"
+rpassword = "7"
+hostname = "0.4"
+jsval.workspace = true
+# Patterns written by a model: this engine cannot be made to run forever.
+regex.workspace = true
+rorchestrator-providers.workspace = true
+rorchestrator-translator.workspace = true
+rorchestrator-stream.workspace = true
+rorchestrator-rtk.workspace = true
+rorchestrator-db.workspace = true
+rorchestrator-exec.workspace = true
+axum.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+http.workspace = true
+form_urlencoded.workspace = true
+multer.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tower.workspace = true
+url.workspace = true
+jsonwebtoken.workspace = true
+bcrypt.workspace = true
+subtle.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+unicode-normalization.workspace = true
+flate2 = "1"
+png = "0.18"
+dotenvy = "0.15.7"
+
+aes-gcm.workspace = true
+ring.workspace = true
+roxmltree.workspace = true
+sha1.workspace = true
+chrono-tz.workspace = true
+hickory-resolver.workspace = true
+if-addrs.workspace = true
+tokio-tungstenite.workspace = true
+rsa = "0.9"
+rcgen = "0.13"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+zeroize = "1"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+reqwest.workspace = true
+rusqlite.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+parity.workspace = true

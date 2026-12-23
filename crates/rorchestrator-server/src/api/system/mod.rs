@@ -1,0 +1,133 @@
+//! Programs around the server: tunnels to the internet, the Headroom proxy,
+//! local MCP servers, and the end of the server itself.
+//!
+//! `src/app/api/{tunnel,headroom,mcp,shutdown}/**`, `version/{shutdown,update}`.
+//! In-process context rendering is in the pxpipe module.
+
+mod cloudflared;
+mod headroom;
+mod mcp;
+mod monitor;
+pub(crate) mod process;
+mod tailscale;
+mod tunnel;
+
+pub use monitor::start;
+
+use crate::client_ip::{Client, first, is_loopback_name};
+use crate::{json, json_error};
+use axum::body::Body;
+use axum::extract::Request;
+use axum::middleware::{Next, from_fn};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodRouter, any, get, post};
+use axum::{Extension, Router};
+use futures_util::StreamExt;
+use http::{StatusCode, header};
+use jsval::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+pub fn routes() -> Router {
+    let local = |route: MethodRouter| route.route_layer(from_fn(this_machine_only));
+    let mut router = Router::new()
+        .route("/api/headroom/status", get(headroom::status))
+        .route("/api/headroom/start", local(post(headroom::start)))
+        .route("/api/headroom/stop", local(post(headroom::stop)))
+        .route("/api/headroom/restart", local(post(headroom::restart)))
+        .route(
+            "/api/headroom/extras",
+            local(post(headroom::install).delete(headroom::uninstall)).get(headroom::extras),
+        )
+        .route("/api/headroom/proxy/{*path}", any(headroom::proxy).layer(from_fn(this_machine_only)))
+        .route("/api/mcp/{plugin}/sse", local(get(mcp::sse)))
+        .route("/api/mcp/{plugin}/message", local(post(mcp::message)))
+        .route("/api/shutdown", post(refuse_shutdown))
+        .route("/api/version/shutdown", post(shutdown))
+        .route("/api/version/update", post(update));
+    {
+        router = router
+            .route("/api/tunnel/status", get(tunnel::status))
+            .route("/api/tunnel/enable", local(post(tunnel::enable)))
+            .route("/api/tunnel/disable", local(post(tunnel::disable)))
+            .route("/api/tunnel/tailscale-check", local(get(tailscale::check)))
+            .route("/api/tunnel/tailscale-install", local(post(tailscale::install)))
+            .route("/api/tunnel/tailscale-enable", local(post(tunnel::tailscale_enable)))
+            .route("/api/tunnel/tailscale-disable", local(post(tunnel::tailscale_disable)));
+    }
+    router
+}
+
+/// For routes that start programs. On top of `guard.rs`, which knows most of
+/// them: `headroom/restart` and changing its extras are open to remote users in
+/// the JS, and a site whose name points at 127.0.0.1 counts as local there.
+pub(crate) async fn this_machine_only(Extension(client): Extension<Client>, req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    // An invalid token was removed before the request got here.
+    let allowed = headers.contains_key("x-9r-cli-token")
+        || (client.is_local(headers) && first(headers, header::HOST).is_some_and(|h| is_loopback_name(&h)));
+    if !allowed {
+        return json_error(StatusCode::FORBIDDEN, "Local only: CLI token required");
+    }
+    next.run(req).await
+}
+
+/// Ends the programs that must not outlive the server.
+pub fn stop() {
+    mcp::end_all();
+    crate::agent::stop();
+    {
+        cloudflared::end_own();
+    }
+}
+
+/// `catch (error) { 500 error.message }`
+fn reply(result: Result<Value, String>) -> Response {
+    match result {
+        Ok(v) => json(StatusCode::OK, &v),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+/// Runs work to its end even when the client goes away.
+async fn to_the_end<T, E>(work: impl Future<Output = Result<T, E>> + Send + 'static) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<String> + Send + 'static,
+{
+    tokio::spawn(work).await.unwrap_or_else(|e| Err(e.to_string().into()))
+}
+
+/// A client that trusts what the JS trusts.
+fn http_client() -> reqwest::ClientBuilder {
+    let new = reqwest::Client::builder().http1_only();
+    rorchestrator_exec::http::EXTRA_CA.iter().fold(new, |client, cert| client.add_root_certificate(cert.clone()))
+}
+
+/// Server-sent events.
+fn sse(frames: UnboundedReceiver<String>, cache: &'static str) -> Response {
+    let stream = futures_util::stream::unfold(frames, |mut frames| async { Some((frames.recv().await?, frames)) });
+    let headers = [(header::CONTENT_TYPE, "text/event-stream"), (header::CACHE_CONTROL, cache)];
+    (headers, Body::from_stream(stream.map(Ok::<_, std::convert::Infallible>))).into_response()
+}
+
+async fn shutdown() -> Response {
+    crate::run::SHUTDOWN.notify_one();
+    json(StatusCode::OK, &json!({"success": true, "message": "Shutting down for manual update..."}))
+}
+
+/// Ends the server; a copy of the program installs the latest release and starts it again.
+async fn update() -> Response {
+    let port = crate::run::LISTEN_PORT.load(std::sync::atomic::Ordering::Acquire);
+    match crate::update::spawn_updater(port) {
+        Ok(()) => {
+            crate::run::SHUTDOWN.notify_one();
+            json(StatusCode::OK, &json!({"success": true, "message": "Updater started. This app will exit shortly."}))
+        }
+        Err(message) => json(StatusCode::FORBIDDEN, &json!({"success": false, "message": message})),
+    }
+}
+
+/// The JS allows it in development only.
+async fn refuse_shutdown() -> Response {
+    json(StatusCode::FORBIDDEN, &json!({"success": false, "message": "Not allowed in production"}))
+}

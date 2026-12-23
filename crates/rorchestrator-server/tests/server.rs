@@ -1,0 +1,779 @@
+//! The real binary with native routes. A client bound to
+//! 127.0.0.2 stands for a remote one: only 127.0.0.1 and ::1 count as local.
+
+use axum::Router;
+use axum::body::Body;
+use axum::response::Response;
+use http::HeaderMap;
+use jsval::{Js, Value, json};
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::net::TcpStream;
+
+const REMOTE: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+
+/// Scripts come from the program's own files, never from the page itself.
+fn only_own_scripts(html: &str) -> bool {
+    html.matches("<script").count() == html.matches(r#"<script src="/ui/"#).count()
+}
+
+struct Server {
+    child: Child,
+    port: u16,
+    dir: PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Server {
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+}
+
+async fn start(legacy: Option<u16>, env: &[(&str, &str)]) -> Server {
+    start_with(legacy, |c, _| { c.envs(env.iter().copied()); }).await
+}
+
+async fn start_with(legacy: Option<u16>, configure: impl FnOnce(&mut Command, &Path)) -> Server {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("rorchestrator-server-test-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rorchestrator"));
+    for name in ["JWT_SECRET", "INITIAL_PASSWORD", "AUTH_COOKIE_SECURE", "NINEROUTER_LEGACY_URL"] {
+        c.env_remove(name);
+    }
+    c.env("PORT", port.to_string()).env("HOSTNAME", "127.0.0.1").env("DATA_DIR", &dir);
+    if let Some(l) = legacy {
+        c.env("NINEROUTER_LEGACY_URL", format!("http://127.0.0.1:{l}"));
+    }
+    c.current_dir(&dir);
+    configure(&mut c, &dir);
+    let child = c.stdout(std::process::Stdio::null()).spawn().unwrap();
+    let server = Server { child, port, dir };
+    for _ in 0..200 {
+        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return server;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("server did not start");
+}
+
+fn client(from: Option<IpAddr>) -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .local_address(from)
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn stale_configuration_cannot_forward_credentials() {
+    let (hits, port) = counter(None).await;
+    let s = start(Some(port), &[]).await;
+    let local = client(None);
+    let (_, headers, _) = login(&local, &s, r#"{"password":"123456"}"#).await;
+    let cookie = headers["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+    for method in [http::Method::GET, http::Method::POST, http::Method::DELETE] {
+        for path in ["/v1/unported?x=1", "/api/unported", "/api/%75nported"] {
+            let r = local.request(method.clone(),s.url(path)).header("cookie",cookie)
+                .bearer_auth("sensitive").body("private").send().await.unwrap();
+            assert!(r.status().is_client_error(), "{method} {path} {:?}", r.status());
+        }
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let r = client(None).request(http::Method::OPTIONS, s.url("/v1/messages")).send().await.unwrap();
+    assert_eq!((r.status().as_u16(), &r.headers()["access-control-allow-origin"]), (200, &"*".parse().unwrap()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigterm_ends_the_server_even_with_an_open_stream() {
+    let mut s = start(None, &[]).await;
+    let local = client(None);
+    let (_, headers, _) = login(&local, &s, r#"{"password":"123456"}"#).await;
+    let cookie = headers["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+    let sse = local.get(s.url("/api/translator/console-logs/stream")).header("cookie",cookie)
+        .send().await.unwrap();
+    assert_eq!(sse.status(),200);
+    assert!(sse.headers()["content-type"].to_str().unwrap().starts_with("text/event-stream"));
+    Command::new("kill").arg(s.child.id().to_string()).status().unwrap();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = s.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(start.elapsed() < Duration::from_secs(8), "still running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(status.success(), "{status}");
+}
+
+// ---- login ----
+
+async fn login(http: &reqwest::Client, s: &Server, body: &str) -> (u16, HeaderMap, Value) {
+    let r = http.post(s.url("/api/auth/login")).body(body.to_string()).send().await.unwrap();
+    let (status, headers) = (r.status().as_u16(), r.headers().clone());
+    (status, headers, jsval::parse(&r.text().await.unwrap()).unwrap())
+}
+
+#[tokio::test]
+async fn launch_env_supplies_defaults_but_process_variables_win() {
+    let s = start_with(None, |c, dir| {
+        std::fs::write(dir.join(".env"), concat!(
+            "DATA_DIR='./app data'\n",
+            "INITIAL_PASSWORD='from file #1'\n",
+            "AUTH_COOKIE_SECURE=false\n",
+            "HOSTNAME=invalid.invalid\n",
+        )).unwrap();
+        c.env_remove("DATA_DIR").env("AUTH_COOKIE_SECURE", "true");
+    }).await;
+    assert!(s.dir.join("app data/db/data.sqlite").is_file());
+    let local = client(None);
+    assert_eq!(login(&local, &s, r#"{"password":"123456"}"#).await.0, 401);
+    let (status, headers, _) = login(&local, &s, r#"{"password":"from file #1"}"#).await;
+    assert_eq!(status, 200);
+    assert!(headers["set-cookie"].to_str().unwrap().contains("; Secure;"));
+}
+
+#[test]
+fn invalid_env_fails_without_printing_secrets() {
+    let dir = std::env::temp_dir().join(format!("nr-bad-env-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for bad in ["JWT_SECRET='sensitive-value\n", "INITIAL_PASSWORD=sensitive-value\0\n"] {
+        std::fs::write(dir.join(".env"), bad).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_rorchestrator"))
+            .current_dir(&dir)
+            .arg("--version")
+            .output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(".env"));
+        for output in [result.stdout, result.stderr] {
+            assert!(!String::from_utf8_lossy(&output).contains("sensitive-value"));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn obsolete_launch_path_is_ignored_and_data_stays_local() {
+    let s = start_with(None, |c, dir| {
+        std::fs::write(dir.join("custom-server.js"), "require('fs').writeFileSync('started','1')").unwrap();
+        c.env("OLD_APP_DIR",dir).env("DATA_DIR","./data").env("PATH","");
+    }).await;
+    assert!(s.dir.join("data/db/data.sqlite").is_file());
+    assert_eq!(login(&client(None), &s, r#"{"password":"123456"}"#).await.0, 200);
+    assert!(!s.dir.join("started").exists());
+}
+
+#[tokio::test]
+async fn login_session_and_logout() {
+    let s = start(None, &[]).await;
+    let (local, remote) = (client(None), client(Some(REMOTE)));
+
+    // The default password opens the dashboard only from this machine.
+    let (status, headers, body) = login(&remote, &s, r#"{"password":"123456"}"#).await;
+    assert_eq!((status, body.at("mustChangePassword")), (403, &json!(true)));
+    assert!(!headers.contains_key("set-cookie"));
+
+    let (status, headers, body) = login(&local, &s, r#"{"password":"123456"}"#).await;
+    assert_eq!((status, jsval::stringify(&body).as_str()), (200, r#"{"success":true,"mustChangePassword":false}"#));
+    assert_eq!(headers["cache-control"], "no-store");
+    let cookie = headers["set-cookie"].to_str().unwrap();
+    let (pair, attributes) = cookie.split_once("; ").unwrap();
+    assert!(attributes.starts_with("Path=/; Expires=") && attributes.ends_with(" GMT; Max-Age=86400; HttpOnly; SameSite=lax"));
+
+    let status_of = |cookie: Option<String>| {
+        let mut r = local.get(s.url("/api/auth/status"));
+        if let Some(c) = cookie {
+            r = r.header("cookie", c);
+        }
+        async move { jsval::parse(&r.send().await.unwrap().text().await.unwrap()).unwrap() }
+    };
+    assert_eq!(status_of(None).await.at("authenticated"), &json!(false));
+    assert_eq!(status_of(Some(pair.into())).await.at("authenticated"), &json!(true));
+    let settings = |cookie: String| local.get(s.url("/api/settings")).header("cookie", cookie).send();
+    assert_eq!(settings(pair.into()).await.unwrap().status(), 200);
+    assert_eq!(settings(format!("{pair}x")).await.unwrap().status(), 401);
+
+    let r = local.post(s.url("/api/auth/logout")).send().await.unwrap();
+    let cleared: Vec<_> = r.headers().get_all("set-cookie").iter().filter_map(|c| c.to_str().ok()).collect();
+    assert_eq!(cleared.len(), 4);
+    assert_eq!(cleared[0], "auth_token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+
+    let secure = local.post(s.url("/api/auth/login")).header("x-forwarded-proto", "https");
+    let r = secure.body(r#"{"password":"123456"}"#).send().await.unwrap();
+    assert!(r.headers()["set-cookie"].to_str().unwrap().contains("; Secure; HttpOnly"));
+    assert_eq!(login(&local, &s, "{").await.0, 500);
+}
+
+#[tokio::test]
+async fn a_remote_client_must_sign_in() {
+    let s = start(None, &[]).await;
+    let (local, remote) = (client(None), client(Some(REMOTE)));
+    let (_, headers, _) = login(&local, &s, r#"{"password":"123456"}"#).await;
+    let cookie = headers["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    let get = http::Method::GET;
+    let post = http::Method::POST;
+    for (method, path, signed_in) in [
+        (&get, "/api/translator/load?file=1_req_client.json", 404),
+        (&post, "/api/translator/save", 500),
+        (&post, "/api/translator/translate", 500),
+        (&post, "/api/translator/send", 500),
+        (&get, "/api/translator/console-logs", 200),
+        (&http::Method::DELETE, "/api/translator/console-logs", 200),
+        (&get, "/api/translator/console-logs/stream", 200),
+        (&get, "/api/media-providers/tts/deepgram/voices", 400),
+        (&get, "/api/media-providers/tts/inworld/voices", 400),
+        (&get, "/api/media-providers/tts/elevenlabs/voices", 400),
+        (&get, "/api/media-providers/tts/elevenlabs/models", 200),
+        (&get, "/api/media-providers/tts/minimax/voices", 400),
+        (&post, "/api/auth/oidc/test", 400),
+    ] {
+        let send = |cookie: Option<&str>| {
+            let r = remote.request(method.clone(), s.url(path));
+            cookie.into_iter().fold(r, |r, c| r.header("cookie", c)).send()
+        };
+        let refused = send(None).await.unwrap();
+        assert_eq!(refused.status(), 401, "{path}");
+        assert_eq!(refused.text().await.unwrap(), r#"{"error":"Unauthorized"}"#, "{path}");
+        assert_eq!(send(Some(&cookie)).await.unwrap().status(), signed_in, "{path}");
+    }
+    let voices = |c: &reqwest::Client| c.get(s.url("/v1/audio/voices?provider=deepgram")).header("cookie", &cookie).send();
+    let refused = voices(&remote).await.unwrap();
+    assert_eq!(refused.status(), 401);
+    assert!(refused.text().await.unwrap().contains("API key required"));
+}
+
+#[tokio::test]
+async fn parallel_guesses_do_not_get_past_the_limiter() {
+    let s = start(None, &[("INITIAL_PASSWORD", "correct horse")]).await;
+    let remote = client(Some(REMOTE));
+    let guesses = (0..30).map(|i| {
+        let (remote, s) = (&remote, &s);
+        async move { login(remote, s, &format!(r#"{{"password":"guess{i}"}}"#)).await.0 }
+    });
+    let statuses = futures_util::future::join_all(guesses).await;
+    assert_eq!(statuses.iter().filter(|s| **s == 401).count(), 4, "{statuses:?}");
+    assert_eq!(statuses.iter().filter(|s| **s == 429).count(), 26);
+
+    // Locked out even with the right password, until the time is up.
+    let (status, headers, body) = login(&remote, &s, r#"{"password":"correct horse"}"#).await;
+    assert_eq!((status, body.at("retryAfter").number().map(|n| n <= 30.0)), (429, Some(true)));
+    assert_eq!(headers["retry-after"].to_str().unwrap(), jsval::js_string(body.at("retryAfter")));
+    // Another address is not affected.
+    assert_eq!(login(&client(None), &s, r#"{"password":"correct horse"}"#).await.0, 200);
+}
+
+#[tokio::test]
+async fn quotas_and_the_catalog_are_for_the_dashboard_only() {
+    let s = start(None, &[("INITIAL_PASSWORD", "correct horse")]).await;
+    let remote = client(Some(REMOTE));
+    let (_, headers, _) = login(&remote, &s, r#"{"password":"correct horse"}"#).await;
+    let cookie = headers["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    let routes = [
+        ("GET", "/api/usage/none", 404),
+        ("GET", "/api/usage/none/codex-reset-credits", 404),
+        ("POST", "/api/usage/none/codex-reset-credits", 404),
+        ("GET", "/api/models/catalog-sync", 200),
+    ];
+    for (method, path, status) in routes {
+        for http in [&remote, &client(None)] {
+            let ask = || http.request(method.parse().unwrap(), s.url(path));
+            assert_eq!(ask().send().await.unwrap().status(), 401, "{method} {path}");
+            // An API key opens the gateway, not this.
+            let r = ask().header("authorization", "Bearer sk-none").send().await.unwrap();
+            assert_eq!(r.status(), 401, "{method} {path}");
+            let r = ask().header("cookie", &cookie).send().await.unwrap();
+            assert_eq!(r.status(), status, "{method} {path}");
+        }
+    }
+    // Without a login the models.dev download cannot be started either.
+    assert_eq!(remote.post(s.url("/api/models/catalog-sync")).send().await.unwrap().status(), 401);
+}
+
+/// Counts the requests it gets, and sends them on to `to` if there is one.
+async fn counter(to: Option<String>) -> (Arc<AtomicUsize>, u16) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = hits.clone();
+    let app = Router::new().fallback(async move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        match to {
+            Some(to) => Response::builder().status(302).header("location", to).body(Body::empty()).unwrap(),
+            None => Response::new(Body::from(r#"{"data":[{"id":"internal"}]}"#)),
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (hits, port)
+}
+
+#[tokio::test]
+async fn provider_probes_are_for_the_dashboard_only_and_stay_off_internal_hosts() {
+    let (internal, inside) = counter(None).await;
+    // Every address outside is this proxy, which redirects to the internal server.
+    let (outside, proxy) = counter(Some(format!("http://127.0.0.1:{inside}/secret"))).await;
+    let proxy = format!("http://127.0.0.1:{proxy}");
+    let env = [
+        ("INITIAL_PASSWORD", "correct horse"),
+        ("HTTP_PROXY", &proxy),
+        ("http_proxy", &proxy),
+        // Nothing listens there: https goes nowhere.
+        ("HTTPS_PROXY", "http://127.0.0.1:9"),
+        ("NO_PROXY", "127.0.0.1"),
+        ("no_proxy", "127.0.0.1"),
+    ];
+    let s = start(None, &env).await;
+    let (local, remote) = (client(None), client(Some(REMOTE)));
+    let (_, headers, _) = login(&remote, &s, r#"{"password":"correct horse"}"#).await;
+    let cookie = headers["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    let routes = [
+        ("POST", "/api/providers/validate", 400),
+        ("POST", "/api/providers/none/test", 404),
+        ("POST", "/api/providers/test-batch", 400),
+        ("GET", "/api/providers/none/models", 404),
+        ("POST", "/api/providers/none/models", 404),
+        ("POST", "/api/providers/none/test-models", 404),
+        ("GET", "/api/providers/suggested-models", 400),
+        // 0: only the refusals; a permitted request would go to the provider.
+        ("GET", "/api/providers/kilo/free-models", 0),
+        ("POST", "/api/models/test", 400),
+        ("POST", "/api/provider-nodes/validate", 400),
+        ("POST", "/api/proxy-pools/none/test", 404),
+        ("POST", "/api/proxy-pools/vercel-deploy", 400),
+        ("POST", "/api/proxy-pools/cloudflare-deploy", 400),
+        ("POST", "/api/proxy-pools/deno-deploy", 400),
+        ("POST", "/api/proxy-pools/netlify-deploy", 400),
+        ("POST", "/api/settings/proxy-test", 400),
+        ("GET", "/api/combos/presets", 400),
+        ("POST", "/api/combos/presets", 400),
+        ("POST", "/api/settings/database", 401),
+    ];
+    for (method, path, status) in routes {
+        for http in [&remote, &local] {
+            let ask = || http.request(method.parse().unwrap(), s.url(path)).body(if method == "GET" { "" } else { "{}" });
+            assert_eq!(ask().send().await.unwrap().status(), 401, "{method} {path}");
+            let r = ask().header("authorization", "Bearer sk-none").header("x-9r-cli-token", "made-up").send().await.unwrap();
+            assert_eq!(r.status(), 401, "{method} {path}");
+            if status == 0 {
+                continue;
+            }
+            let r = ask().header("cookie", &cookie).header("x-9r-cli-token", "made-up").send().await.unwrap();
+            assert_eq!(r.status(), status, "{method} {path}");
+        }
+    }
+
+    // An account that has no test gets its own error in the batch, without a request.
+    let post = async |path: &str, body: Value| {
+        let r = local.post(s.url(path)).header("cookie", &cookie).body(body.to_string()).send().await.unwrap();
+        jsval::parse(&r.text().await.unwrap()).unwrap()
+    };
+    let made = post("/api/providers", json!({"provider": "elevenlabs", "apiKey": "k", "name": "zen"})).await;
+    assert!(made.at("connection").at("id").is_string(), "{made}");
+    let tested = post("/api/providers/test-batch", json!({"mode": "all"})).await;
+    let only = tested.at("results").nth(0);
+    assert_eq!((only.at("connectionName"), only.at("valid")), (&json!("zen"), &json!(false)));
+    assert_eq!(only.at("error").text(), "Provider test not supported", "{tested}");
+
+    let node = async |http: &reqwest::Client, base: String| {
+        let body = json!({"baseUrl": base, "apiKey": "k", "modelId": "m"}).to_string();
+        let r = http.post(s.url("/api/provider-nodes/validate")).header("cookie", &cookie).body(body).send().await.unwrap();
+        (r.status().as_u16(), jsval::parse(&r.text().await.unwrap()).unwrap())
+    };
+    let list = async |http: &reqwest::Client, url: &str| {
+        let r = http.get(s.url(&format!("/api/providers/suggested-models?type=opencode-go&url={url}")));
+        r.header("cookie", &cookie).send().await.unwrap().text().await.unwrap()
+    };
+    let at = |port: u16| format!("http://127.0.0.1:{port}/v1");
+    assert_eq!(node(&remote, at(inside)).await, (400, json!({"error": "URL not allowed"})));
+    for http in [&remote, &local] {
+        assert_eq!(list(http, &at(inside)).await, r#"{"data":[]}"#);
+        // Pinned lookups must bypass proxies that could resolve the name again.
+        assert_eq!(list(http, "http://8.8.8.8/list").await, r#"{"data":[]}"#);
+    }
+    assert_eq!(node(&remote, "http://8.8.8.8/v1".into()).await.0, 500);
+    assert_eq!((internal.load(Ordering::SeqCst), outside.load(Ordering::SeqCst)), (0, 0));
+    // From this machine a node on it may be tried.
+    assert_eq!(node(&local, at(inside)).await, (200, json!({"valid": true})));
+    assert_eq!(internal.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn native_dashboard_login_provision_and_oauth_callback() {
+    let s = start(None, &[("INITIAL_PASSWORD", "native-test"), ("PATH", "")]).await;
+    let http = client(None);
+    let form = |path: &str| http.post(s.url(path)).header("content-type", "application/x-www-form-urlencoded");
+    let cross = form("/login").header("origin", "https://example.test")
+        .body("password=native-test").send().await.unwrap();
+    assert_eq!(cross.status(), 403);
+    let mut token = String::new();
+    for _ in 0..2 {
+        let reply = form("/login").header("origin", s.url("")).body("password=native-test").send().await.unwrap();
+        assert_eq!(reply.status(), 303);
+        token = reply.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    }
+    let page = http.get(s.url("/dashboard")).header("cookie", &token).send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(page.headers()["content-security-policy"].to_str().unwrap().contains("default-src 'none'"));
+    let html = page.text().await.unwrap();
+    assert!(only_own_scripts(&html));
+    assert_eq!(html.matches("<strong>Default Key</strong>").count(), 1);
+    let page = form("/dashboard/providers/codex").header("origin", s.url("")).header("cookie", &token)
+        .body("action=oauth&id=codex").send().await.unwrap();
+    let status = page.status();
+    let html = page.text().await.unwrap();
+    assert_eq!(status, 200, "{}", html.split("role=\"status\">").nth(1).unwrap_or_default().split('<').next().unwrap());
+    let state = html.split("state=").nth(1).unwrap().split(['&','"']).next().unwrap();
+    let callback = http.get(format!("http://127.0.0.1:1455/auth/callback?error=access_denied&state={state}"))
+        .send().await.unwrap();
+    assert_eq!(callback.status(), 200);
+    assert!(callback.text().await.unwrap().contains("access_denied"));
+}
+
+#[tokio::test]
+async fn forwarded_login_attempts_share_the_socket_limit() {
+    let s = start(None, &[("INITIAL_PASSWORD", "native-test")]).await;
+    for n in 1..=6 {
+        let res = client(None).post(s.url("/api/auth/login")).header("x-forwarded-for", format!("192.0.2.{n}"))
+            .body(r#"{"password":"wrong"}"#).send().await.unwrap();
+        if n == 6 { assert_eq!(res.status(), 429); }
+    }
+}
+
+#[tokio::test]
+async fn backup_retains_key_limits_and_rolls_back_invalid_restore() {
+    let s = start(None, &[("INITIAL_PASSWORD", "native-test")]).await;
+    let http = client(None);
+    let (_, headers, _) = login(&http, &s, r#"{"password":"native-test"}"#).await;
+    let cookie = headers["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+    let url = s.url("/api/settings/database");
+    let create = http.post(s.url("/api/keys")).header("cookie",cookie)
+        .body(r#"{"name":"bounded","limit":{"type":"usd","value":3,"reset":"monthly"},"expiresAt":"2099-01-01T00:00:00.000Z"}"#)
+        .send().await.unwrap();
+    assert_eq!(create.status(), 201);
+    for invalid in [false, true] {
+        let reply = http.get(&url).header("cookie",cookie).header("x-9r-password","native-test").send().await.unwrap();
+        let mut backup: Value = jsval::parse(&reply.text().await.unwrap()).unwrap();
+        let key = &backup["apiKeys"][0];
+        assert_eq!(key["limit"]["type"], "usd");
+        assert_eq!(key["limit"]["value"].as_f64(), Some(3.0));
+        assert_eq!(key["limit"]["reset"], "monthly");
+        assert_eq!(key["expiresAt"], "2099-01-01T00:00:00.000Z");
+        backup["password"] = "native-test".into();
+        if invalid { backup["apiKeys"][0]["limit"]["value"] = (-3).into(); }
+        let reply = http.post(&url).header("cookie",cookie).body(backup.to_string()).send().await.unwrap();
+        assert_eq!(reply.status(), if invalid {400} else {200});
+    }
+    let reply = http.get(s.url("/api/keys")).header("cookie",cookie).send().await.unwrap();
+    let data = jsval::parse(&reply.text().await.unwrap()).unwrap();
+    assert_eq!(data.at("keys").nth(0).at("limit").at("value").as_f64(), Some(3.0));
+}
+
+#[tokio::test]
+async fn provider_grid_filters_and_token_form_work_without_scripts() {
+    let s = start(None, &[("INITIAL_PASSWORD", "test-only"), ("PATH", "")]).await;
+    let http = client(None);
+    let (_, session, _) = login(&http, &s, r#"{"password":"test-only"}"#).await;
+    let cookie = session["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+    let post = |path: &str, body: &'static str| {
+        http.post(s.url(path)).header("cookie", cookie).header("origin", s.url(""))
+            .header("content-type", "application/x-www-form-urlencoded").body(body).send()
+    };
+    let page = async |path: &str| {
+        http.get(s.url(path)).header("cookie", cookie).send().await.unwrap()
+            .error_for_status().unwrap().text().await.unwrap()
+    };
+    let usage = page("/dashboard/usage").await;
+    assert!(usage.contains("usage-map") && usage.contains("Recent Requests") && usage.contains("Top models"));
+    assert!(usage.contains("period=today") && only_own_scripts(&usage));
+    assert!(usage.contains("viewMode=tokens") && usage.contains("sortBy=inputCost"));
+    let tokens = page("/dashboard/usage?viewMode=tokens&sortBy=totalTokens&sortOrder=desc").await;
+    assert!(tokens.contains("aria-sort=\"descending\"") && tokens.contains("sortBy=totalTokens"));
+    assert!(page("/dashboard/usage?tab=logs").await.contains("data-request-log"));
+    let px = page("/dashboard/pxpipe?window=today").await;
+    assert!(px.contains("window=last7d") && px.contains("Tokens saved") && px.contains("pxpipe-licenses.txt"));
+    let details = page("/dashboard/usage?tab=details&model=%22%3E%3Cimg%3E&pageSize=50").await;
+    assert!(details.contains("name=\"startDate\"") && details.contains("name=\"endDate\"") && details.contains("usage-providers"));
+    assert!(details.contains("Request Details") && details.contains("50</option>"));
+    assert!(!details.contains("\"><img>"));
+    let aws = "/dashboard/providers/bedrock";
+    assert!(page(aws).await.contains("name=\"profile\""));
+    assert_eq!(post(aws,"action=account&id=bedrock&name=Local&profile=demo&region=us-west-2").await.unwrap().status(),303);
+    assert_eq!(post(aws,"action=account&id=bedrock&name=Test&accessKeyId=ASIAEXAMPLE&apiKey=synthetic-key&sessionToken=synthetic-session").await.unwrap().status(),303);
+    for response in [page(aws).await, page("/api/providers").await] {
+        assert!(response.contains("demo") && response.contains("us-west-2"));
+        assert!(!response.contains("synthetic-session") && !response.contains("synthetic-key"));
+    }
+    let map = page("/dashboard/usage?period=24h&group=byApiKey").await;
+    assert!(map.contains("/dashboard/providers/bedrock") && !map.contains("synthetic-"));
+    let grid = page("/dashboard/providers").await;
+    assert!(grid.find("Claude Code").unwrap() < grid.find("Antigravity").unwrap());
+    assert!(grid.contains("Test All") && only_own_scripts(&grid));
+    assert!(!grid.contains("@@FILTER@@"));
+    let selected = page("/dashboard/providers/new?type=anthropic-compatible").await;
+    assert!(selected.contains("anthropic-compatible") && selected.contains("selected"));
+    let form = page("/dashboard/providers/codebuddy-cn").await;
+    assert!(form.contains("name=\"accessToken\""));
+    let saved = post("/dashboard/providers/codebuddy-cn",
+        "action=token-account&id=codebuddy-cn&name=Demo&accessToken=local-test-secret").await.unwrap();
+    assert_eq!(saved.status(), 303);
+    let active = page("/dashboard/providers?status=active&q=CodeBuddy").await;
+    assert!(active.contains("/dashboard/providers/codebuddy-cn"));
+    assert!(!active.contains("/dashboard/providers/codebuddy-intl"));
+    let inactive = page("/dashboard/providers?status=none&q=CodeBuddy").await;
+    assert!(!inactive.contains("/dashboard/providers/codebuddy-cn"));
+    assert!(inactive.contains("/dashboard/providers/codebuddy-intl"));
+    assert!(!page("/dashboard/providers/codebuddy-cn").await.contains("local-test-secret"));
+    let filtered = page("/dashboard/providers?q=%22%3E%3Cscript%3E").await;
+    assert!(!filtered.contains("<script>"));
+}
+
+#[tokio::test]
+async fn provider_detail_persists_models_routing_and_account_edits() {
+    let s = start(None, &[("INITIAL_PASSWORD", "test-only"), ("PATH", "")]).await;
+    let http = client(None);
+    let (_, session, _) = login(&http, &s, r#"{"password":"test-only"}"#).await;
+    let cookie = session["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+    let path = "/dashboard/providers/openai";
+    let post = async |body: &str| {
+        let res = http.post(s.url(path)).header("cookie", cookie).header("origin", s.url(""))
+            .header("content-type", "application/x-www-form-urlencoded").body(body.to_owned()).send().await.unwrap();
+        assert_eq!(res.status(), 303, "{body} {}", res.text().await.unwrap().chars().take(180).collect::<String>());
+    };
+    let page = async |path: &str| {
+        http.get(s.url(path)).header("cookie", cookie).send().await.unwrap().error_for_status().unwrap().text().await.unwrap()
+    };
+    let html = page(path).await;
+    assert!(html.contains("Available Models") && html.contains("openai/gpt-"));
+    post("action=add-model&id=openai&model=vendor%2Ffoo&name=Custom").await;
+    assert!(page(path).await.contains("Disable openai/vendor/foo"));
+    post("action=disable-model&id=openai&model=vendor%2Ffoo").await;
+    assert!(page(path).await.contains("Enable openai/vendor/foo"));
+    post("action=enable-model&id=openai&model=vendor%2Ffoo").await;
+    assert!(page(path).await.contains("Disable openai/vendor/foo"));
+    post("action=delete-model&id=openai&model=vendor%2Ffoo&confirmed=yes").await;
+    assert!(!page(path).await.contains("vendor/foo"));
+    post("action=provider-rotation&id=openai&value=true").await;
+    post("action=provider-thinking&id=openai&mode=high").await;
+    let settings = jsval::parse(&page("/api/settings").await).unwrap();
+    assert_eq!(settings["providerStrategies"]["openai"]["fallbackStrategy"],"round-robin");
+    assert_eq!(settings["providerThinking"]["openai"]["mode"],"high");
+    post("action=account&id=openai&name=one&apiKey=test-synthetic").await;
+    let data = jsval::parse(&page("/api/providers").await).unwrap();
+    let id = data["connections"][0]["id"].as_str().unwrap();
+    post(&format!("action=edit-account&id={id}&name=two&priority=4&defaultModel=demo")).await;
+    let data = jsval::parse(&page("/api/providers").await).unwrap();
+    assert_eq!(data["connections"][0]["name"],"two");
+    assert_eq!(data["connections"][0]["defaultModel"],"demo");
+    assert!(!page(path).await.contains("test-synthetic"));
+}
+
+#[tokio::test]
+async fn cli_tool_form_offers_keys_by_name() {
+    let s = start_with(None, |c, dir| {
+        c.env("INITIAL_PASSWORD", "native-test").env("HOME", dir).env("USERPROFILE", dir).env("PATH", "");
+    }).await;
+    let http = client(None);
+    let post = async |path: &str, cookie: &str, body: String| {
+        http.post(s.url(path)).header("content-type", "application/x-www-form-urlencoded").header("origin", s.url(""))
+            .header("cookie", cookie).body(body).send().await.unwrap()
+    };
+    let reply = post("/login", "", "password=native-test".into()).await;
+    let cookie = reply.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let get = async |path: &str| http.get(s.url(path)).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+    let keys: Value = jsval::parse(&get("/api/keys").await).unwrap();
+    let (id, key) = (keys.at("keys").nth(0).at("id").text(), keys.at("keys").nth(0).at("key").text());
+
+    let path = "/dashboard/cli-tools/claude";
+    let html = get(path).await;
+    assert!(html.contains(&format!(r#"<option value="{id}" selected>Default Key</option>"#)) && !html.contains(key));
+    let wrong = post(path, &cookie, format!("action=tool&id=claude&baseUrl={}&keyId=nope&ANTHROPIC_DEFAULT_OPUS_MODEL=x", s.url(""))).await;
+    assert_eq!(wrong.status(), 400);
+    let saved = post(path, &cookie, format!("action=tool&id=claude&baseUrl={}&keyId={id}&ANTHROPIC_DEFAULT_OPUS_MODEL=test/tiny", s.url(""))).await;
+    assert_eq!(saved.status(), 303, "{}", saved.text().await.unwrap());
+    let settings = std::fs::read_to_string(s.dir.join(".claude/settings.json")).unwrap();
+    assert!(settings.contains(key) && settings.contains("test/tiny"));
+    // The token stays until a reset; the page says so and still hides it.
+    let html = get(path).await;
+    assert!(html.contains("Claude Code keeps this key") && html.contains(r#"value="Default Key""#) && !html.contains(key));
+    let kept = post(path, &cookie, format!("action=tool&id=claude&baseUrl={}&keyId=keep&ANTHROPIC_DEFAULT_OPUS_MODEL=test/large", s.url(""))).await;
+    assert_eq!(kept.status(), 303);
+    let read = || std::fs::read_to_string(s.dir.join(".claude/settings.json")).unwrap();
+    assert!(read().contains(key) && read().contains("test/large"));
+    assert_eq!(post(path, &cookie, "action=reset-tool&id=claude&confirmed=yes".into()).await.status(), 303);
+    let own = post(path, &cookie, format!("action=tool&id=claude&baseUrl={}&keyId=custom&apiKey=sk-own&ANTHROPIC_DEFAULT_OPUS_MODEL=x", s.url(""))).await;
+    assert_eq!(own.status(), 303);
+    assert!(read().contains("sk-own"));
+}
+
+#[tokio::test]
+async fn dashboard_cli_profiles_are_isolated() {
+    let s = start_with(None, |c, dir| {
+        c.env("INITIAL_PASSWORD", "native-test").env("HOME", dir).env("USERPROFILE", dir).env("PATH", "");
+        std::fs::create_dir_all(dir.join(".hermes/profiles/work")).unwrap();
+        std::fs::write(dir.join(".hermes/config.yaml"), "model:\n  default: personal\n  provider: other\n").unwrap();
+        std::fs::write(dir.join(".hermes/profiles/work/SOUL.md"), "Work").unwrap();
+    }).await;
+    let http = client(None);
+    let (_, headers, _) = login(&http, &s, r#"{"password":"native-test"}"#).await;
+    let cookie = headers["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+    let post = async |path: &str, body: &str| {
+        http.post(s.url(path)).header("content-type", "application/x-www-form-urlencoded").header("origin", s.url(""))
+            .header("cookie", cookie).body(body.to_owned()).send().await.unwrap()
+    };
+    let get = async |path: &str| http.get(s.url(path)).header("cookie", cookie).send().await.unwrap().text().await.unwrap();
+    let codex = "/dashboard/cli-tools/codex";
+    let save = "action=tool&id=codex&baseUrl=http://localhost&keyId=custom&apiKey=secret-test&model=demo/main&subagentModel=demo/sub";
+    assert_eq!(post(codex, save).await.status(), 303);
+    let create = "action=codex-profile&id=codex&name=Work&model=demo/small";
+    assert_eq!(post(codex, create).await.status(), 303);
+    assert_eq!(post(codex, create).await.status(), 400);
+    let html = get(codex).await;
+    for expected in ["codex -p work", "demo/small", "demo/main", "demo/sub"] {
+        assert!(html.contains(expected), "{expected}");
+    }
+    assert!(!html.contains("secret-test"));
+    let delete = "action=delete-codex-profile&id=codex&name=work";
+    assert_eq!(post(codex, delete).await.status(), 400);
+    assert_eq!(post(codex, &format!("{delete}&confirmed=yes")).await.status(), 303);
+    assert!(!s.dir.join(".codex/work.config.toml").exists());
+    let work = "/dashboard/cli-tools/hermes?profile=work";
+    let save = "action=tool&id=hermes&profile=work&baseUrl=http://localhost&keyId=custom&apiKey=secret-test&model=demo/dev&delegation=demo/fast&vision=demo/image&audio=on&sttModel=demo/audio";
+    assert_eq!(post(work, save).await.headers()["location"], work);
+    let html = get(work).await;
+    for expected in ["hermes -p work", "demo/dev", "demo/fast", "demo/image", "demo/audio"] {
+        assert!(html.contains(expected), "{expected}");
+    }
+    assert!(!html.contains("secret-test"));
+    let bulk = post(work, &format!("{save}&applyToAll=on")).await.text().await.unwrap();
+    assert!(bulk.contains("skipped") && bulk.contains("updated"));
+    let reset = "action=reset-tool&id=hermes&confirmed=yes&profile=work";
+    assert_eq!(post("/dashboard/cli-tools/hermes", reset).await.status(), 400);
+    assert_eq!(post(work, reset).await.status(), 303);
+    assert!(!get(work).await.contains("demo/dev"));
+    assert_eq!(std::fs::read_to_string(s.dir.join(".hermes/config.yaml")).unwrap(), "model:\n  default: personal\n  provider: other\n");
+    let tools = jsval::parse(&get("/api/cli-tools/all-statuses").await).unwrap();
+    assert_eq!(tools["codex"]["has9Router"], true);
+    assert_eq!(tools["codex"]["hasROrchestrator"], true);
+}
+
+#[tokio::test]
+async fn reference_pages_and_media_forms() {
+    let s = start_with(None, |c, dir| {
+        c.env("INITIAL_PASSWORD", "native-test").env("HOME", dir).env("USERPROFILE", dir).env("PATH", "")
+            .env("RORCHESTRATOR_MITM_FAKE", "1").env("RORCHESTRATOR_OFFLINE", "1");
+    }).await;
+    let http = client(None);
+    let reply = http.post(s.url("/login")).header("content-type","application/x-www-form-urlencoded")
+        .header("origin", s.url("")).body("password=native-test").send().await.unwrap();
+    let cookie = reply.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+    let get = async |path: &str| http.get(s.url(path)).header("cookie", cookie).send().await.unwrap();
+    let keys = jsval::parse(&get("/api/keys").await.text().await.unwrap()).unwrap();
+    let secret = keys.at("keys").nth(0).at("key").non_empty().unwrap();
+    for template in include_str!("oracle/routes.txt").lines().filter_map(|s| s.strip_prefix("PAGE ")) {
+        let path = template.replace("[toolId]", "codex").replace("[kind]", "embedding").replace("[id]", "openai");
+        let res = get(&path).await;
+        let status = res.status().as_u16();
+        let html = res.text().await.unwrap();
+        match template {
+            "/" => assert_eq!(status, 307),
+            "/callback" => assert!(status == 400 && html.contains("Missing OAuth state")),
+            _ => assert_eq!(status, 200, "{path}"),
+        }
+        if matches!(template, "/dashboard/profile" | "/landing") {
+            assert!(html.contains("is a fork of") && html.contains("decolua/9router") && html.contains("/ui/license.txt"));
+        }
+    }
+    let license = get("/ui/license.txt").await.text().await.unwrap();
+    assert_eq!(license, include_str!("../../../LICENSE"));
+    let web = "/api/providers/web-login";
+    let list = get(web).await.text().await.unwrap();
+    assert_eq!(jsval::parse(&list).unwrap(), json!({"profiles":[],"providers":["chatgpt-web","deepseek-web","gemini-web","grok-web","muse-web","perplexity-web","uc-web"]}));
+    assert_eq!(get(&format!("{web}?provider=test")).await.status(), 404);
+    let unsupported = http.post(s.url(web)).header("origin",s.url("")).header("cookie",cookie)
+        .header("content-type","application/json").body(r#"{"provider":"test"}"#).send().await.unwrap();
+    assert_eq!(unsupported.status(), 400);
+    assert!(unsupported.text().await.unwrap().contains("Web login not supported"));
+    let cancelled = http.delete(s.url(&format!("{web}?provider=test"))).header("origin",s.url(""))
+        .header("cookie",cookie).send().await.unwrap();
+    assert_eq!(cancelled.status(), 200);
+    assert_eq!(jsval::parse(&cancelled.text().await.unwrap()).unwrap(), json!({"cancelled":false}));
+    for (kind, provider, endpoint) in [
+        ("embedding", "openai", "embeddings"), ("tts", "openai", "audio/speech"),
+        ("stt", "openai", "audio/transcriptions"), ("image", "openai", "images/generations"),
+        ("webSearch", "jina-reader", "search"), ("webFetch", "jina-reader", "web/fetch"),
+        ("video", "xai", "videos/generations"), ("systemone", "systemone", "systemone"),
+    ] {
+        let path = format!("/dashboard/media-providers/{kind}/{provider}");
+        let html = get(&path).await.text().await.unwrap();
+        assert!(html.contains("run-media") && html.contains(&format!("POST /v1/{endpoint}")), "{path}");
+        assert!(html.contains(&format!("data-media=\"{kind}\"")));
+        if kind == "video" { assert!(html.contains("video-status")); }
+        assert!(!html.contains(secret));
+        assert_eq!(html.contains("multipart/form-data"), kind == "stt");
+    }
+    let post = |path: &str| http.post(s.url(path)).header("cookie",cookie).header("origin", s.url(""));
+    let bad = post("/dashboard/media-providers/embedding/openai")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("action=run-media&model=openai/test&input=test&keyId=missing").send().await.unwrap();
+    assert_eq!(bad.status(), 400);
+    assert!(bad.text().await.unwrap().contains("Select an active API key"));
+    let upload = "--sample\r\nContent-Disposition: form-data; name=\"action\"\r\n\r\nrun-media\r\n--sample\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\nsample\r\n--sample--\r\n";
+    let bad = post("/dashboard/media-providers/stt/openai").header("content-type", "multipart/form-data; boundary=sample")
+        .body(upload).send().await.unwrap();
+    assert_eq!(bad.status(), 400);
+    assert!(bad.text().await.unwrap().contains("Choose a model"));
+
+    // Exercise the entire dashboard -> key guard -> provider -> HTML path.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route("/v1/embeddings", axum::routing::post(|headers: HeaderMap, body: String| async move {
+        assert_eq!(headers["authorization"], "Bearer provider-only");
+        let data = jsval::parse(&body).unwrap();
+        assert_eq!(data["model"], "tiny");
+        assert_eq!(data["input"], "hello");
+        assert!(data.get("keyId").is_none());
+        r#"{"data":[{"embedding":[0.125,0.5]}],"model":"<b>unsafe</b>"}"#
+    }));
+    let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let form = async |path: &str, data: String| post(path)
+        .header("content-type", "application/x-www-form-urlencoded").body(data).send().await.unwrap();
+    let root = "/dashboard/media-providers/embedding";
+    let add = format!("action=node&name=Demo&prefix=local-test&type=custom-embedding&baseUrl=http://{address}/v1");
+    assert_eq!(form(root, add).await.status(), 303);
+    let nodes = jsval::parse(&get("/api/provider-nodes").await.text().await.unwrap()).unwrap();
+    let node = nodes.at("nodes").nth(0).at("id").non_empty().unwrap();
+    let path = format!("{root}/{node}");
+    assert!(get(root).await.text().await.unwrap().contains(&path));
+    assert_eq!(form(&path, format!("action=account&id={node}&name=test&apiKey=provider-only")).await.status(), 303);
+    let key_id = keys.at("keys").nth(0).at("id").text();
+    let test = format!("action=run-media&id={node}&model=local-test/tiny&input=hello&keyId={key_id}");
+    let res = form(&path, test.clone()).await;
+    let status = res.status();
+    let html = res.text().await.unwrap();
+    assert_eq!(status, 200, "{}", html.split("role=\"status\">").nth(1).unwrap_or_default().split('<').next().unwrap());
+    assert!(html.contains("0.125") && html.contains("&lt;b&gt;unsafe&lt;/b&gt;"));
+    assert!(!html.contains("provider-only") && !html.contains(secret));
+    let restrict = format!("action=edit-key&id={key_id}&name=test&access=Restricted&allow=&limit=&expiresAt=");
+    assert_eq!(form("/dashboard", restrict).await.status(), 303);
+    assert!(get("/dashboard").await.text().await.unwrap().contains("No models"));
+    let denied = form(&path, test).await;
+    assert_eq!(denied.status(), 400);
+    assert!(denied.text().await.unwrap().contains("not allowed"));
+    mock.abort();
+}

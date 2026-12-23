@@ -1,0 +1,11 @@
+**
+!Cargo.toml
+!Cargo.lock
+!CHANGELOG.md
+!LICENSE
+!crates/
+!crates/**
+**/target/
+**/node_modules/
+**/.env*
+crates/*/tests/

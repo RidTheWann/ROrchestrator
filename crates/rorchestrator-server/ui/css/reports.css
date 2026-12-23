@@ -1,0 +1,37 @@
+.usage-live .usage-map { overflow: hidden; }
+.px-controls { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; margin-block:.75rem; }
+.px-controls form.fields { margin:0; display:inline-flex; }
+.metrics.usage-metrics.px-status { grid-template-columns:repeat(6,minmax(0,1fr)); }
+.metrics.usage-metrics.px-savings { grid-template-columns:repeat(4,minmax(0,1fr)); margin-block:1rem; }
+.metrics.px-status strong { font-size:1rem; }
+.usage-tabs h2 { margin-right:auto; }
+@media(max-width:1150px) { .metrics.usage-metrics.px-status { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media(max-width:720px) {
+  .metrics.usage-metrics:is(.px-status,.px-savings) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+.metrics.usage-metrics:is(.px-status,.px-savings)>div:last-child { grid-column:auto; }
+.usage-live .usage-map .map-status { bottom: .45rem; left: .9rem; }
+.usage-map > svg { display: none; }
+.usage-map.radial::before { display: none; }
+.usage-map.radial > svg, .usage-map.radial .usage-nodes { display: block; position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; overflow: hidden; padding: 0; }
+.usage-map.radial > svg { pointer-events: none; fill: none; stroke: var(--color-border,#8886); stroke-width: 1.5; }
+.usage-map.radial .usage-nodes > div, .usage-map.radial .router-node { position: absolute; transform: translate(-50%,-50%); }
+.usage-map.radial .router-node { left: 50%; font-size: .95rem; padding: .6rem .8rem; gap: .5rem; border-radius: 14px; }
+.usage-map.radial .router-node img { width: 26px; height: 26px; }
+.usage-map.radial.narrow-map .router-node { font-size: 0; gap: 0; }
+.usage-map.radial .usage-nodes > div a { width: var(--node-width); padding: .55rem; gap: .45rem; font-size: .875rem; line-height: 1.25; border-radius: 12px; }
+.usage-map.radial.narrow-map .usage-nodes > div a { font-size: .75rem; padding-inline: .35rem; gap: .25rem; }
+.usage-map.radial .usage-nodes a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-map.radial .usage-nodes a :is(img,svg) { width: 20px; height: 20px; flex: none; }
+.usage-map .node-Active a { box-shadow: 0 0 0 3px #22baab22,0 0 20px #22baab33; }
+.usage-map path.node-Active { stroke: #22baab; stroke-width: 3; }
+.usage-map path.node-Error { stroke: #ef4444; stroke-width: 2.5; }
+.usage-map .active-count { position:absolute; top:-.6rem; right:-.6rem; padding:.12rem .4rem; font-size:.75rem; color:white; background:#0c8278; border-radius:1rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .usage-map path.node-Active { stroke-dasharray: 9 4; animation: usage-flow 1s linear infinite; }
+  @keyframes usage-flow { to { stroke-dashoffset: -52; } }
+}
+.usage-scroll details > summary { cursor: pointer; }
+.usage-scroll details[open] table { margin-top: .5rem; border-left: 2px solid var(--color-border); }
+.usage-scroll th a { color: inherit; }
+.usage-scroll th[aria-sort=ascending] a,.usage-scroll th[aria-sort=descending] a { color: var(--color-primary,#ef7728); }

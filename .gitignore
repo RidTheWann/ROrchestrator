@@ -1,0 +1,18 @@
+# Rust
+target/
+/target-*
+
+# Settings, secrets and data
+.env*
+!.env.example
+*.pem
+/data/
+/logs/
+*.log
+
+# Local tools
+.claude/
+.idea/
+.scratch/
+node_modules/
+.DS_Store

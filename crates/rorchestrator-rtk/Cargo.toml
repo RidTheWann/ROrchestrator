@@ -1,0 +1,20 @@
+[package]
+name = "rorchestrator-rtk"
+description = "RTK token saver and system prompt injection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jsval.workspace = true
+rorchestrator-providers.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+flate2 = "1"
+parity.workspace = true

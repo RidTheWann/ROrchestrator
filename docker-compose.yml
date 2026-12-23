@@ -1,0 +1,32 @@
+services:
+  rorchestrator:
+    image: rorchestrator:local
+    build: .
+    container_name: rorchestrator
+    restart: always
+    ports:
+      - "127.0.0.1:20128:20128"
+    volumes:
+      - rorchestrator-data:/app/data
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATA_DIR: /app/data
+      PORT: "20128"
+      HOSTNAME: "0.0.0.0"
+      INITIAL_PASSWORD: ${INITIAL_PASSWORD:?Set a strong INITIAL_PASSWORD in .env}
+      HEADROOM_URL: http://headroom:8787
+    depends_on:
+      - headroom
+
+  headroom:
+    image: ghcr.io/chopratejas/headroom:latest
+    container_name: headroom
+    restart: always
+    ports:
+      - "127.0.0.1:8787:8787"
+
+volumes:
+  rorchestrator-data:
+    name: ${RORCHESTRATOR_VOLUME:-rorchestrator-data}

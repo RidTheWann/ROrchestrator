@@ -1,0 +1,11 @@
+<form action="/login" class="flex flex-col gap-4" method="post">
+ @@NOTES@@
+ <div class="flex flex-col gap-2">
+  <label class="flex flex-col gap-1.5 text-sm font-medium text-text-main"><span>Password</span>
+   <input autocomplete="current-password" autofocus class="w-full py-2.5 px-3.5 text-sm text-text-main rounded-[14px] lg-inset placeholder-text-muted/70 font-normal" name="password" placeholder="Enter password" required type="password">
+  </label>
+  @@ALERT@@
+ </div>
+ <button class="lg-btn inline-flex items-center justify-center gap-2 font-semibold cursor-pointer whitespace-nowrap transition-all duration-150 ease-out active:scale-[0.97] bg-[#e56a4a] hover:bg-[#c24a2f] text-white h-9 px-4 text-sm rounded-full w-full" type="submit">Login</button>
+ @@HINTS@@
+</form>

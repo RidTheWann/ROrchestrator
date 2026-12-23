@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ROrchestrator",
+  "identifier": "io.github.ridthewann.rorchestrator",
+  "build": {},
+  "app": {
+    "windows": [],
+    "security": { "capabilities": [] }
+  },
+  "bundle": {
+    "active": true,
+    "macOS": { "signingIdentity": "-" },
+    "category": "DeveloperTool",
+    "publisher": "RidTheWann",
+    "copyright": "9Router (c) 2024-2026 decolua and contributors. ROrchestrator (c) 2026 Ridwan Gatro.",
+    "licenseFile": "../LICENSE",
+    "homepage": "https://github.com/RidTheWann/ROrchestrator",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+  }
+}

@@ -1,0 +1,36 @@
+//! Routes besides chat, one file per group.
+
+mod codebuddy_live;
+mod codex_images;
+pub mod cli_tools;
+pub mod embeddings;
+pub mod images;
+mod local_device;
+pub mod manage;
+pub mod pxpipe;
+pub(crate) mod media;
+mod media_combo;
+pub mod saml;
+pub mod speech;
+mod stt_audio;
+mod stt_codex;
+mod stt_gemini_live;
+pub mod system;
+pub mod transcriptions;
+pub mod videos;
+mod videos_vertex;
+pub mod voices;
+pub mod catalog;
+pub mod catalog_sync;
+pub mod discovery;
+pub mod live;
+pub mod models;
+pub mod quota;
+pub mod oauth;
+pub mod gemini;
+pub mod provider_catalog;
+pub mod systemone;
+pub mod translator;
+pub mod web;
+mod web_speech;
+mod xmldsig;

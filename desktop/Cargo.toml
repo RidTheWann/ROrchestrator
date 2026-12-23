@@ -1,0 +1,32 @@
+# Not part of the main workspace: building it needs the system's webview libraries.
+[workspace]
+
+[package]
+name = "rorchestrator-desktop"
+description = "ROrchestrator as a desktop program"
+version = "0.6.5"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "rorchestrator-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rorchestrator-server = { path = "../crates/rorchestrator-server" }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-autostart = "2.7"
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["sync", "net", "time"] }
+tracing-subscriber = "0.3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
