@@ -61,16 +61,56 @@ fn path(id: &str) -> PathBuf {
 }
 
 fn load(file: &Path) -> Result<Value, String> {
-    let Some(s) = files::read_if_any(file).map_err(|e| e.message)? else {
-        return Ok(json!({}));
+    let ext = file.extension().and_then(|s| s.to_str());
+    let data = match ext {
+        Some("yml") => files::read_if_any(file).map(|s| {
+            let s = s.filter(|s| !config::is_blank(s))?;
+            Some(serde_yaml_ng::from_str(&s).unwrap_or_default())
+        }),
+        Some("toml") => toml::load(file).map(|d| d.map(|d| d.value)),
+        _ => config::load(file),
     };
-    let data = match file.extension().and_then(|s| s.to_str()) {
-        Some("yml") => serde_yaml_ng::from_str(&s).ok(),
-        Some("toml") => toml::parse(&s).ok().flatten().map(|d| d.value),
-        _ => config::parse(&s).ok(),
+    match data.map_err(|e| e.message)? {
+        None => Ok(json!({})),
+        Some(data) if data.is_object() => Ok(data),
+        Some(_) => Err(config::unreadable(file, "does not hold settings").message),
+    }
+}
+
+/// Only to look at the file: comments do no harm then.
+fn look(file: &Path) -> Result<Value, String> {
+    if file.extension().is_none_or(|e| e != "json") {
+        return load(file);
+    }
+    let data = config::load_lenient(file).map_err(|e| e.message)?;
+    Ok(if data.is_object() { data } else { json!({}) })
+}
+
+/// The model that a tool uses on the server whose settings route answered with `info`.
+pub fn server_model(id: &str, info: &Value) -> Option<String> {
+    match id {
+        // Its list has every model; the one in use is what counts.
+        "opencode" => super::own_name(info.at("config").at("model").text()).map(str::to_owned),
+        _ => super::current::seen(id, info).models.into_iter().next(),
+    }
+}
+
+/// Keeps the file as it was before the first change, once.
+fn back_up(file: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let mut name = file.file_name().unwrap_or_default().to_owned();
+    name.push(".bak-rorchestrator");
+    let copy = file.with_file_name(name);
+    let Some(text) = files::read_if_any(file).map_err(|e| e.message)?.filter(|_| !copy.exists()) else {
+        return Ok(());
     };
-    data.filter(Value::is_object)
-        .ok_or_else(|| format!("Cannot parse {}. File left unchanged.", file.display()))
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // It may have a key in it.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&copy).and_then(|mut f| f.write_all(text.as_bytes()));
+    written.map_err(|e| format!("Cannot keep a copy of {}, so it was left as it is: {e}", file.display()))
 }
 
 fn save(path: &Path, data: Value) -> Result<(), String> {
@@ -87,7 +127,7 @@ fn tier_key(t: &str) -> String {
     format!("ANTHROPIC_DEFAULT_{}_MODEL", t.to_uppercase())
 }
 fn ours(m: &&Value) -> bool {
-    m.at("id").text().starts_with("custom:ROrchestrator")
+    ["custom:ROrchestrator", "custom:9Router"].iter().any(|start| m.at("id").text().starts_with(start))
 }
 fn mask(key: &str) -> String {
     let chars: Vec<_> = key.chars().collect();
@@ -104,7 +144,7 @@ fn mask(key: &str) -> String {
 pub fn inspect(id: &str) -> Result<Value, String> {
     let file = path(id);
     let mut paths = vec![file.clone()];
-    let c = load(&file)?;
+    let c = look(&file)?;
     let p = super::profile(c.at("providers"));
     let mut models = json!({});
     let mut add = |key: &str, v: &Value| {
@@ -159,7 +199,7 @@ pub fn inspect(id: &str) -> Result<Value, String> {
         }
         "cline" => {
             paths.push(file.with_file_name("secrets.json"));
-            secret = load(&paths[1])?;
+            secret = look(&paths[1])?;
             add("act", c.at("openAiModelId"));
             add("plan", c.at("planModeOpenAiModelId"));
             active = Some(c.at("actModeApiProvider").eq_str("openai"));
@@ -216,10 +256,16 @@ pub fn configure(
     }
     let body =
         jsval::stringify(&json!({"apiKey":key,"baseUrl":base,"model":model,"models":[model]}));
-    if matches!(id, "codex" | "opencode" | "cline") {
+    if id == "cline" {
+        load(&file.with_file_name("secrets.json"))?;
+    }
+    if !reset {
+        back_up(&file)?;
         if id == "cline" {
-            load(&file.with_file_name("secrets.json"))?;
+            back_up(&file.with_file_name("secrets.json"))?;
         }
+    }
+    if matches!(id, "codex" | "opencode" | "cline") {
         let r = match (id, reset) {
             ("codex", false) => super::codex::apply(body.as_bytes()),
             ("codex", true) => super::codex::reset(),
@@ -319,4 +365,46 @@ pub fn configure(
         }
     }
     save(&file, c)
+}
+
+#[test]
+fn a_file_is_copied_before_the_first_change_only() {
+    let dir = std::env::temp_dir().join(format!("rorchestrator-copy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, copy) = (dir.join("settings.json"), dir.join("settings.json.bak-rorchestrator"));
+    back_up(&file).unwrap();
+    assert!(!copy.exists());
+    for text in ["before", "after"] {
+        std::fs::write(&file, text).unwrap();
+        back_up(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "before");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn each_tool_has_its_own_model_on_the_server() {
+    let provider = |key: &str| json!({ (key): { "models": [{ "id": "a/one" }, { "id": "a/two" }] } });
+    for key in ["rorchestrator", "9router"] {
+        let prefix = if key == "9router" { "custom:9Router" } else { "custom:ROrchestrator" };
+        let toml = format!("model = \"a/one\"\nmodel_provider = \"{key}\"\n");
+        for (id, info) in [
+            ("codex", json!({ "config": toml })),
+            ("opencode", json!({ "config": { "model": format!("{key}/a/one") } })),
+            ("droid", json!({ "settings": { "customModels": [{ "id": "mine", "model": "x" }, { "id": format!("{prefix}-0"), "model": "a/one" }] } })),
+            ("crush", json!({ "config": { "providers": provider(key) } })),
+            ("pi", json!({ "config": { "providers": provider(key) } })),
+            ("cline", json!({ "settings": { "actModeApiProvider": "openai", "openAiModelId": "a/one" } })),
+        ] {
+            assert_eq!(server_model(id, &info).as_deref(), Some("a/one"), "{id} {key}");
+        }
+    }
+    for (id, info) in [
+        ("codex", json!({ "config": "model = \"gpt\"\nmodel_provider = \"openai\"\n" })),
+        ("opencode", json!({ "config": { "model": "anthropic/x" } })),
+        ("cline", json!({ "settings": { "actModeApiProvider": "cline", "openAiModelId": "a/one" } })),
+        ("kilo", json!({ "settings": { "auth": ["openai-compatible"] } })),
+    ] {
+        assert_eq!(server_model(id, &info), None, "{id}");
+    }
 }

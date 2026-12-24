@@ -1,9 +1,9 @@
 //! `api/cli-tools/openclaw-settings`: `~/.openclaw/openclaw.json` and the
 //! `models.json` of each agent.
 
-use super::config::{self, get, is_empty, object, set, spread, starts_with, type_error, values};
-use super::files::{home, installed, join, make_dir, read_if_any, string, write};
-use super::{Reply, Result, attempt, bad, ok, parse_body, path_text, with_v1};
+use super::config::{self, get, is_empty, object, set, spread, starts_with, tuned, type_error, values};
+use super::files::{home, installed, join, make_dir, string, write};
+use super::{Reply, Result, attempt, bad, ok, own_name, parse_body, path_text, with_v1};
 use jsval::{Js, JsMut, Value, js_string, json};
 use std::path::{Path, PathBuf};
 
@@ -30,7 +30,7 @@ fn model_entry(model: &str) -> Value {
 
 fn read_agent_model(dir: &Value) -> Result<Value> {
     let Some(dir) = dir.as_str() else { return Ok(Value::Null) };
-    let data = config::load(&join(dir, "models.json"))?.unwrap_or_default();
+    let data = config::load_lenient(&join(dir, "models.json"))?;
     let model = super::profile(data.at("providers")).at("models").nth(0).at("id");
     Ok(jsval::or(model, &Value::Null).clone())
 }
@@ -63,14 +63,25 @@ pub fn status() -> Reply {
     })
 }
 
+/// What the user added to the provider or to a model in `old` stays.
+pub fn provider(url: &str, key: &Value, models: &[String], old: &Value) -> Value {
+    let entry = |m: &String| {
+        let before = old.at("models").items().iter().find(|o| o.at("id").eq_str(m));
+        tuned(model_entry(m), before.unwrap_or(&Value::Null), &["id"])
+    };
+    let models: Value = models.iter().map(entry).collect();
+    let fresh = json!({ "baseUrl": url, "apiKey": key, "api": "openai-completions", "models": models });
+    tuned(fresh, old, &["baseUrl", "apiKey", "models"])
+}
+
 fn write_agent_models(agent_dir: &Value, model: &str, url: &str, key: &Value) -> Result<()> {
     let agent_dir = string(agent_dir, "path")?;
     make_dir(Path::new(agent_dir))?;
     let path = join(agent_dir, "models.json");
     let mut existing = config::load(&path)?.unwrap_or_else(|| json!({}));
-    let provider =
-        json!({ "baseUrl": url, "apiKey": key, "api": "openai-completions", "models": [model_entry(model)] });
-    set(object(&mut existing, "providers")?, "rorchestrator", provider)?;
+    let providers = object(&mut existing, "providers")?;
+    let provider = provider(url, key, &[model.to_string()], super::profile(providers));
+    set(providers, "rorchestrator", provider)?;
     write(&path, &config::stringify(existing))
 }
 
@@ -107,17 +118,16 @@ pub fn apply(body: &[u8]) -> Reply {
         let defaults = object(settings.slot("agents"), "defaults")?;
         set(object(defaults, "model")?, "primary", format!("{PREFIX}{model}"))?;
         let allowed = object(defaults, "models")?;
+        let before = allowed.clone();
         remove_ours(allowed, PREFIX);
         for m in &all {
-            set(allowed, &format!("{PREFIX}{m}"), json!({}))?;
+            let name = format!("{PREFIX}{m}");
+            let options = before.get(&name).cloned().unwrap_or_else(|| json!({}));
+            set(allowed, &name, options)?;
         }
-        let provider = json!({
-            "baseUrl": url,
-            "apiKey": key,
-            "api": "openai-completions",
-            "models": all.iter().map(|m| model_entry(m)).collect::<Value>(),
-        });
-        set(object(settings.slot("models"), "providers")?, "rorchestrator", provider)?;
+        let providers = object(settings.slot("models"), "providers")?;
+        let provider = provider(&url, &key, &all, super::profile(providers));
+        set(providers, "rorchestrator", provider)?;
 
         let list = settings.at("agents").at("list");
         if list.truthy() {
@@ -125,13 +135,18 @@ pub fn apply(body: &[u8]) -> Reply {
             let mut agents = Vec::new();
             for agent in list {
                 let mut agent = agent.clone();
-                if starts_with(&agent_model(get(&agent, "model")?), PREFIX)? {
-                    agent.del("model");
-                }
                 let own = per_agent.at(&agent.get("id").map_or("undefined".into(), js_string)).non_empty();
-                if let Some(own) = own {
-                    agent = spread(&agent);
-                    agent.set("model", format!("{PREFIX}{own}"));
+                let wanted = own.map(|own| format!("{PREFIX}{own}"));
+                let current = agent_model(get(&agent, "model")?);
+                // The same model stays as it is written, with its fallbacks.
+                if wanted.as_deref() != current.as_str() {
+                    if own_name(current.text()).is_some() {
+                        agent.del("model");
+                    }
+                    if let Some(wanted) = wanted {
+                        agent = spread(&agent);
+                        agent.set("model", wanted);
+                    }
                 }
                 agents.push((agent, own.unwrap_or(model)));
             }
@@ -155,10 +170,9 @@ fn remove_ours(models: &mut Value, prefix: &str) {
 pub fn reset() -> Reply {
     attempt("Failed to reset openclaw settings", || {
         let path = join(dir(), "openclaw.json");
-        let Some(text) = read_if_any(&path)? else {
+        let Some(mut settings) = config::load(&path)? else {
             return ok(json!({ "success": true, "message": "No settings file to reset" }));
         };
-        let mut settings = config::parse(&text)?;
         let name = super::profile_key(get(&settings, "models")?.at("providers"));
         let prefix = format!("{name}/");
         if settings.at("models").at("providers").truthy() {

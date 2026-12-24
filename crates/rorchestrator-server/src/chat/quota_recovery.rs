@@ -1,6 +1,7 @@
-//! `src/sse/services/codexQuotaRecovery.js` and `releaseRateLimitFromUsage` of
-//! `auth.js`: unlocks accounts whose limit was reset outside rorchestrator. A model
-//! lock only knows the reset time that came with the 429.
+//! `src/sse/services/codexQuotaRecovery.js`, `claudeQuotaRecovery.js` and
+//! `releaseRateLimitFromUsage` of `auth.js`: unlocks accounts whose limit was
+//! reset outside rorchestrator. A model lock only knows the reset time that came
+//! with the 429.
 
 use super::fallback::{MODEL_LOCK_PREFIX, is_model_lock_active};
 use super::log;
@@ -13,59 +14,77 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 /// An account that is really limited keeps failing requests: ask about it once
 /// in this time only.
 const PROBE_TTL_MS: i64 = 180_000;
+/// Anthropic limits these questions themselves.
+const CLAUDE_PROBE_TTL_MS: i64 = 300_000;
+/// Until when an account is not asked about again, by id.
 static PROBED: LazyLock<Mutex<HashMap<String, i64>>> = LazyLock::new(Default::default);
 
 pub fn is_rate_limited(connection: &Value) -> bool {
     to_number(connection.at("errorCode")) == 429.0
 }
 
-/// `recoverCodexRateLimitLocks("codex", model)`: whether an account was unlocked.
-pub async fn recover_codex(model: &str) -> bool {
-    let connections = get_provider_connections(Some("codex"), Some(true)).unwrap_or_default();
+/// `recoverCodexRateLimitLocks` and `recoverClaudeRateLimitLocks`: whether an
+/// account was unlocked.
+pub async fn recover(provider: &str, model: &str) -> bool {
+    let connections = get_provider_connections(Some(provider), Some(true)).unwrap_or_default();
+    let ttl = if provider == "claude" { CLAUDE_PROBE_TTL_MS } else { PROBE_TTL_MS };
     let mut recovered = false;
     for c in connections.iter().filter(|c| is_model_lock_active(c, Some(model)) && is_rate_limited(c)) {
-        recovered |= claim_probe(c.at("id").text()) && probe(c).await;
+        recovered |= claim_probe(c.at("id").text(), ttl) && probe(c, provider, model).await;
     }
     recovered
 }
 
 /// Claimed before the request, so that parallel requests share one probe.
-fn claim_probe(id: &str) -> bool {
+fn claim_probe(id: &str, ttl: i64) -> bool {
     let mut probed = PROBED.lock().unwrap_or_else(PoisonError::into_inner);
     let now = now_ms();
-    probed.retain(|_, at| now - *at < PROBE_TTL_MS);
+    probed.retain(|_, until| now < *until);
     if probed.contains_key(id) {
         return false;
     }
-    probed.insert(id.to_string(), now);
+    probed.insert(id.to_string(), now + ttl);
     true
 }
 
-async fn probe(connection: &Value) -> bool {
+async fn probe(connection: &Value, provider: &str, model: &str) -> bool {
     let proxy = usage::proxy_of(connection);
     let connection = usage::refreshed(connection, false, &proxy).await.unwrap_or_else(|e| {
-        log::debug("AUTH", &format!("codex | refresh before usage probe failed: {e}"));
+        log::debug("AUTH", &format!("{provider} | refresh before usage probe failed: {e}"));
         connection.clone()
     });
     if !connection.at("accessToken").truthy() {
         return false;
     }
-    match usage::codex::usage(connection.at("accessToken"), &proxy).await {
-        // Anything but an explicit "not limited" keeps the lock.
-        Ok(usage) if usage.at("limitReached") != &Value::Bool(false) => return false,
-        Ok(_) => {}
-        Err(e) => {
-            log::debug("AUTH", &format!("codex | usage recovery probe failed: {e}"));
-            return false;
-        }
-    }
-    if let Err(e) = clear_locks(&connection) {
-        log::debug("AUTH", &format!("codex | usage recovery probe failed: {e}"));
+    // Anything but an explicit "not limited" keeps the lock.
+    let open = match provider {
+        "claude" => Ok(claude_has_room(&usage::claude::usage(connection.at("accessToken"), &proxy, true).await, model)),
+        _ => usage::codex::usage(connection.at("accessToken"), &proxy).await.map(|u| u.at("limitReached") == &Value::Bool(false)),
+    };
+    let cleared = match open {
+        Ok(false) => return false,
+        Ok(true) => clear_locks(&connection).map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = cleared {
+        log::debug("AUTH", &format!("{provider} | usage recovery probe failed: {e}"));
         return false;
     }
     let id = slice16(connection.at("id").text(), 0, Some(8));
-    log::info("AUTH", &format!("codex | upstream usage reset detected, cleared locks for {id}"));
+    log::info("AUTH", &format!("{provider} | upstream usage reset detected, cleared locks for {id}"));
     true
+}
+
+/// `isClaudeUsageAvailable(usage, model)`: no window is used up. The week of
+/// another model does not count.
+fn claude_has_room(usage: &Value, model: &str) -> bool {
+    let model = model.to_lowercase();
+    let family = |window: &str| window.strip_prefix("weekly ")?.strip_suffix(" (7d)").map(str::to_string);
+    let windows = usage.at("quotas").as_object().into_iter().flatten();
+    let mut counted = windows.filter(|(name, _)| family(name).is_none_or(|f| model.contains(&f))).peekable();
+    usage.at("plan").eq_str("Claude Code")
+        && counted.peek().is_some()
+        && counted.all(|(_, w)| w.at("used").as_f64().is_some_and(|used| used < 100.0))
 }
 
 /// Marks the account active and drops all its model locks.

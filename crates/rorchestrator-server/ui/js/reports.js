@@ -89,7 +89,7 @@ RO.on(".usage-live", (root) => {
       const literal = {"data-i18n-skip": true};
       const entries = rows.map(r => el("div", {class: "usage-item", ...literal},
         el("strong", literal, r.model), " ", r.provider,
-        el("small", literal, [r.timestamp, "↑" + (r.promptTokens || 0) + " ↓" + (r.completionTokens || 0), r.status].join(" · "))));
+        el("small", literal, r.timestamp ? RO.time(r.timestamp) : "—", ["", "↑" + (r.promptTokens || 0) + " ↓" + (r.completionTokens || 0), r.status].join(" · "))));
       list.replaceChildren(heading, ...(entries.length ? entries : [el("p", {}, "No requests yet.")]));
     };
   }

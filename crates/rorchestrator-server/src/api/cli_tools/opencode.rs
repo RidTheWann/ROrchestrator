@@ -1,9 +1,9 @@
 //! `api/cli-tools/opencode-settings`: `~/.config/opencode/opencode.json`.
 
-use super::config::{self, get, is_empty, object, set, spread, starts_with};
+use super::config::{self, get, is_empty, object, set, spread, starts_with, tuned};
 use super::droid::sent_models;
-use super::files::{home, installed, join, make_dir, read_if_any, write};
-use super::{Reply, Result, attempt, bad, ok, param, parse_body, path_text, resolve_api_key, with_v1};
+use super::files::{home, installed, join, make_dir, write};
+use super::{Reply, attempt, bad, ok, param, parse_body, path_text, resolve_api_key, with_v1};
 use crate::api::catalog::any_alias_to_id;
 use jsval::{Js, JsMut, Value, js_string, json};
 use rorchestrator_providers::thinking_levels::thinking_levels;
@@ -20,6 +20,25 @@ fn effort_variants(full: &str) -> Option<Value> {
     let (alias, model) = full.split_once('/').filter(|(alias, _)| !alias.is_empty())?;
     let levels = thinking_levels(Some(any_alias_to_id(alias)), model).filter(|l| !l.is_empty())?;
     Some(levels.into_iter().map(|level| (level.clone(), json!({ "reasoningEffort": level }))).collect())
+}
+
+/// A model of ours in the settings. What the user tuned in `old` stays.
+pub fn model_entry(model: &str, old: &Value) -> Value {
+    let mut entry = json!({ "name": model, "modalities": { "input": ["text", "image"], "output": ["text"] } });
+    entry = tuned(entry, old, &[]);
+    if !entry.at("variants").truthy() {
+        entry.set_opt("variants", effort_variants(model));
+    }
+    entry
+}
+
+/// The subagent that OpenCode uses to look through code.
+pub fn explorer(model: &str) -> Value {
+    json!({
+        "description": "Fast explorer subagent for codebase exploration",
+        "mode": "subagent",
+        "model": format!("{PREFIX}{model}"),
+    })
 }
 
 pub fn status() -> Reply {
@@ -48,6 +67,8 @@ pub fn status() -> Reply {
     })
 }
 
+/// `body.replaceModels`: the list is complete, others of ours go. `body.keepActiveModel`: the
+/// model in use is not one of ours and stays.
 pub fn apply(body: &[u8]) -> Reply {
     attempt("Failed to apply settings", || {
         let body = parse_body(body)?;
@@ -62,8 +83,8 @@ pub fn apply(body: &[u8]) -> Reply {
         let key = resolve_api_key(body.at("apiKey"))?;
 
         let providers = object(&mut config, "provider")?;
-        let mut provider = match get(providers, "rorchestrator")? {
-            p if p.truthy() => p.clone(),
+        let mut provider = match super::profile(providers) {
+            p if p.is_object() => p.clone(),
             _ => json!({ "npm": "@ai-sdk/openai-compatible", "options": {}, "models": {} }),
         };
         let mut options = spread(provider.at("options"));
@@ -71,34 +92,43 @@ pub fn apply(body: &[u8]) -> Reply {
         options.set("apiKey", key);
         set(&mut provider, "options", options)?;
         let known = object(&mut provider, "models")?;
+        let old = known.clone();
+        if body.at("replaceModels").truthy() {
+            *known = json!({});
+        }
         for m in models.iter().filter_map(Js::non_empty) {
-            let mut entry = json!({ "name": m, "modalities": { "input": ["text", "image"], "output": ["text"] } });
-            // Those the user tuned stay.
-            let variants = known.at(m).at("variants");
-            entry.set_opt("variants", if variants.truthy() { Some(variants.clone()) } else { effort_variants(m) });
-            set(known, m, entry)?;
+            set(known, m, model_entry(m, old.at(m)))?;
         }
         set(providers, "rorchestrator", provider)?;
 
         let active = body.at("activeModel");
-        if active.eq_str("") {
+        let keep = body.at("keepActiveModel").truthy();
+        if !keep && active.eq_str("") {
             set(&mut config, "model", "")?;
-        } else if active.truthy() || first.truthy() {
+        } else if !keep && (active.truthy() || first.truthy()) {
             set(&mut config, "model", format!("{PREFIX}{}", js_string(jsval::or(active, first))))?;
         }
-        let explorer = json!({
-            "description": "Fast explorer subagent for codebase exploration",
-            "mode": "subagent",
-            "model": format!("{PREFIX}{}", js_string(jsval::or(body.at("subagentModel"), first))),
-        });
-        set(object(&mut config, "agent")?, "explorer", explorer)?;
+        let agents = object(&mut config, "agent")?;
+        let old = agents.at("explorer").clone();
+        let subagent = body.at("subagentModel");
+        // An explorer of the user with a model of its own stays, unless one was chosen here.
+        if subagent.truthy() || !old.at("model").truthy() || is_ours(old.at("model")) {
+            let next = explorer(&js_string(jsval::or(subagent, first)));
+            set(agents, "explorer", tuned(next, &old, &["model"]))?;
+        }
         write(&path, &config::stringify(config))?;
         ok(json!({ "success": true, "message": "OpenCode settings applied successfully!", "configPath": path_text(&path) }))
     })
 }
 
-fn read_config(path: &std::path::Path) -> Result<Option<Value>> {
-    read_if_any(path)?.map(|text| config::parse(&text)).transpose()
+/// A model of ours, also under the name that 9Router gave the provider.
+pub fn is_ours(model: &Value) -> bool {
+    own_name(model.text()).is_some()
+}
+
+/// The model without the name of our provider.
+pub fn own_name(model: &str) -> Option<&str> {
+    model.strip_prefix(PREFIX).or_else(|| model.strip_prefix("9router/"))
 }
 
 /// PATCH: `{ clearActiveModel: true }`
@@ -106,7 +136,7 @@ pub fn clear(body: &[u8]) -> Reply {
     attempt("Failed to patch settings", || {
         let body = parse_body(body)?;
         let path = join(dir(), "opencode.json");
-        let Some(mut config) = read_config(&path)? else {
+        let Some(mut config) = config::load(&path)? else {
             return ok(json!({ "success": true, "message": "No config file found" }));
         };
         if body.at("clearActiveModel") == &Value::Bool(true) && starts_with(get(&config, "model")?, &format!("{}/", super::profile_key(config.at("provider"))))? {
@@ -121,7 +151,7 @@ pub fn clear(body: &[u8]) -> Reply {
 pub fn reset(query: &Option<String>) -> Reply {
     attempt("Failed to reset opencode settings", || {
         let path = join(dir(), "opencode.json");
-        let Some(mut config) = read_config(&path)? else {
+        let Some(mut config) = config::load(&path)? else {
             return ok(json!({ "success": true, "message": "No config file to reset" }));
         };
         let model = param(query, "model").filter(|m| !m.is_empty());

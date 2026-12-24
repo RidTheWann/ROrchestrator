@@ -62,6 +62,35 @@ pub(in crate::ui) async fn catalog(c: &Context, key: &str) -> Result<Vec<(String
     Ok(models)
 }
 
+/// Every effort that some model knows, the least first.
+const EFFORTS: [&str; 8] = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+
+/// What the thinking of a provider can be set to.
+pub(in crate::ui) fn is_thinking_mode(mode: &str) -> bool {
+    matches!(mode, "auto" | "on" | "off") || EFFORTS.contains(&mode)
+}
+
+/// The choices that the models of a provider really have. Empty when none of them thinks.
+fn thinking_modes(key: &str, models: &[(String, String, bool)], now: &str) -> Vec<&'static str> {
+    let known: std::collections::HashSet<String> =
+        models.iter().filter_map(|(id, _, _)| rorchestrator_providers::thinking_levels(Some(key), id)).flatten().collect();
+    let efforts = EFFORTS.into_iter().filter(|level| known.contains(*level) || *level == now);
+    if known.is_empty() && now == "auto" { Vec::new() } else { ["auto", "on", "off"].into_iter().chain(efforts).collect() }
+}
+
+#[test]
+fn a_provider_offers_the_efforts_of_its_models() {
+    let of = |key: &str, ids: &[&str], now: &str| {
+        let models: Vec<_> = ids.iter().map(|id| (id.to_string(), id.to_string(), false)).collect();
+        thinking_modes(key, &models, now).join(" ")
+    };
+    assert_eq!(of("codex", &["gpt-6.3-astra", "gpt-5.5"], "auto"), "auto on off minimal low medium high xhigh max ultra persistent");
+    assert_eq!(of("codex", &["gpt-6-luna"], "auto"), "auto on off low medium high xhigh max");
+    assert_eq!(of("claude", &["claude-opus-5-6"], "auto"), "auto on off low medium high xhigh max");
+    assert_eq!(of("antigravity", &["gemini-4-carbon"], "max"), "auto on off low medium high max", "what is saved stays visible");
+    assert_eq!(of("openai", &["gpt-4o"], "auto"), "", "nothing to choose");
+}
+
 /// An account whose own list of models can be asked for.
 fn live_account(key: &str) -> Option<Value> {
     let accounts = get_provider_connections(Some(key), Some(true)).unwrap_or_default();
@@ -138,25 +167,12 @@ pub(super) fn editor(conn: &Value, pools: &Value) -> String {
         "text",
         conn.at("defaultModel").text(),
     );
-    let selected = conn.at("providerSpecificData").at("proxyPoolId").text();
-    fields +=
-        r#"<label>Proxy Pool<select class="lg-inset" name="pool"><option value="">None</option>"#;
-    for pool in pools.at("proxyPools").items() {
-        let id = pool.at("id").text();
-        let mark = if selected == id { " selected" } else { "" };
-        write!(
-            fields,
-            r#"<option value="{}"{mark}>{}</option>"#,
-            esc(id),
-            esc(pool.at("name").text())
-        )
-        .unwrap();
-    }
-    fields += "</select></label>";
+    fields += &account::pool_choice(pools, conn.at("providerSpecificData").at("proxyPoolId").text());
     if matches!(conn.at("provider").text(), "bedrock" | "bedrock-xai") {
         fields += &aws_fields(conn.at("providerSpecificData"), true);
     } else if conn.at("authType").eq_str("apikey") {
         fields += &password("apiKey", "New API key (optional)");
+        fields += &account::own_fields(conn.at("provider").text(), conn.at("providerSpecificData"));
     }
     expandable(
         "Edit",
@@ -252,6 +268,11 @@ pub(super) async fn detail(c: &Context, key: &str, accounts: &str, count: usize)
 <form class="line" method="post">{switch}<label for="rotation">Round Robin</label><button id="rotation" role="switch" aria-checked="{rr}" aria-label="Round Robin"></button></form></div>"#,
         esc(&name)
     );
+    if rr {
+        let own = settings.at("providerStrategies").at(key).at("stickyRoundRobinLimit");
+        let now = if own.truthy() { own } else { settings.at("stickyRoundRobinLimit") };
+        html += &form("provider-sticky", key, &input("limit", "Requests in a row with the same account", "number", &jsval::js_string(now)), "Save");
+    }
     if count == 0 {
         html += r#"<div class="line"><p>No connections yet</p>"#;
     }
@@ -268,25 +289,20 @@ pub(super) async fn detail(c: &Context, key: &str, accounts: &str, count: usize)
         ))
         .await?;
     let hidden_ids = disabled.at("ids").items();
-    let mut controls = select(
-        "mode",
-        "Thinking",
-        &["auto", "on", "off", "low", "medium", "high"],
-        mode,
-    );
-    controls = form("provider-thinking", key, &controls, "Save") + &headers_form(c, key).await?;
+    let modes = thinking_modes(key, &models, mode);
+    let mut controls = if modes.is_empty() { String::new() } else { form("provider-thinking", key, &select("mode", "Thinking", &modes, mode), "Save") };
+    controls += &headers_form(c, key).await?;
     if live_account(key).is_some() {
         controls += &form("refresh-models", key, "", "Refresh models");
     } else if count > 0 && (is_openai_compatible(key) || is_anthropic_compatible(key)) {
         controls += &form("import-models", key, "", "Import from /models");
     }
     if !models.is_empty() {
-        if models
-            .iter()
-            .all(|(id, _, _)| hidden_ids.iter().any(|v| v.eq_str(id)))
-        {
+        let off = models.iter().filter(|(id, _, _)| hidden_ids.iter().any(|v| v.eq_str(id))).count();
+        if off > 0 {
             controls += &form("enable-models", key, "", "Enable All");
-        } else {
+        }
+        if off < models.len() {
             let ask = format!("<p>Disable all {} models?</p>", models.len());
             let body = ask + &form("disable-models", key, &hidden("confirmed", "yes"), "Confirm");
             controls += &modal("Disable All", "action", "Disable All", &body);
@@ -299,8 +315,14 @@ pub(super) async fn detail(c: &Context, key: &str, accounts: &str, count: usize)
         let verb = if off { "Enable" } else { "Disable" };
         let symbol = if off { "visibility_off" } else { "visibility" };
         let fields = hidden("model", &model) + &hidden("id", key) + &hidden("action", action);
-        let full = esc(&format!("{prefix}/{model}"));
-        write!(html,r#"<div class="model-card" data-disabled="{off}"><span class="material-symbols-outlined">smart_toy</span><div><code title="{full}">{full}</code><small>{}</small></div><form method="post">{fields}<button aria-label="{verb} {full}" title="{verb}"><span class="material-symbols-outlined">{symbol}</span></button></form>"#,esc(&title)).unwrap();
+        // As in the name that a client sends: the effort in brackets, where the model has it.
+        let effort = rorchestrator_providers::thinking_levels(Some(key), &model).is_some_and(|l| l.iter().any(|l| l == mode));
+        let plain = format!("{prefix}/{model}");
+        let full = if effort { format!("{plain}({mode})") } else { plain.clone() };
+        let test = hidden("model", &plain) + &hidden("id", key) + &hidden("action", "test-model");
+        let copy = copy(&full, "Copy the name");
+        let full = esc(&full);
+        write!(html,r#"<div class="model-card" data-disabled="{off}"><span class="material-symbols-outlined">smart_toy</span><div><code title="{full}">{full}</code><small>{}</small></div>{copy}<form method="post">{test}<button aria-label="Test {full}" title="Test"><span class="material-symbols-outlined">play_arrow</span></button></form><form method="post">{fields}<button aria-label="{verb} {full}" title="{verb}"><span class="material-symbols-outlined">{symbol}</span></button></form>"#,esc(&title)).unwrap();
         if custom {
             html += &confirm("delete-model", key, "Remove", &hidden("model", &model));
         }
@@ -347,7 +369,21 @@ pub(in crate::ui) async fn submit(c: &Context, action: &str, fields: &Form) -> R
             let name = jsval::text::encode_uri_component(f("alias"));
             c.json("DELETE", &format!("/api/models/alias?alias={name}"), Value::Null).await?;
         }
-        "provider-headers" if ai_provider(f("id")).is_some() => {
+        "test-model" => {
+            let answer = c.json("POST", "/api/models/test", json!({"model": f("model")})).await?;
+            let ok = answer.at("ok").truthy();
+            let message = if ok {
+                format!("{} answers. ({} ms)", f("model"), answer.at("latencyMs").as_u64().unwrap_or(0))
+            } else {
+                format!("{} does not answer: {}", f("model"), answer.at("error").non_empty().unwrap_or("no reason given"))
+            };
+            return Ok(Some(c.notice(&message, ok)));
+        }
+        "provider-sticky" => {
+            let limit: u32 = f("limit").parse().ok().filter(|n| (1..=1000).contains(n)).ok_or("Enter a number from 1 to 1000")?;
+            account::save_strategy(c, f("id"), |own| own.set("stickyRoundRobinLimit", limit)).await?;
+        }
+        "provider-headers" if ai_provider(f("id")).is_some() || of_node(f("id"), "name").is_some() => {
             let path = format!("/api/providers/{}/overrides", f("id"));
             let saved = c.get(&path).await?;
             let mut headers = json!({});

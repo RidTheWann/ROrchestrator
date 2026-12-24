@@ -119,7 +119,7 @@ pub(crate) async fn authorize(
     store(
         format!("{key}:{state}"),
         json!({"redirect":redirect,"challenge":challenge,"idp":meta.at("provider")}),
-        300,
+        600,
     )?;
     Ok(link.into())
 }
@@ -229,12 +229,18 @@ fn project(d: &Value) -> Result<Option<String>> {
         .unwrap_or_else(|| v.at("id").text())
         .trim()
         .trim_start_matches("projects/");
-    if !jsval::re!("^[a-z][a-z0-9-]{4,28}[a-z0-9]$").test(id)
-        || matches!(
-            id,
-            "default-cli-project" | "outside-of-project" | "agy-sobi-project"
-        )
-    {
+    // Names that stand for "no project": the account still has to get one.
+    if matches!(
+        id,
+        "default-cli-project" | "outside-of-project" | "agy-sobi-project"
+    ) {
+        return Ok(None);
+    }
+    if !jsval::re!("^[a-z][a-z0-9-]{4,28}[a-z0-9]$").test(id) {
+        // Its form is enough to tell what Google changed; the name itself is the user's.
+        let form = jsval::re!("[0-9]", "g").sub(id, "9");
+        let form = jsval::re!("[a-zA-Z]", "g").sub(&form, "a");
+        tracing::warn!("[oauth] antigravity: a project of an unknown form: {form:?}");
         return Err("Invalid Google project".into());
     }
     Ok(Some(id.into()))

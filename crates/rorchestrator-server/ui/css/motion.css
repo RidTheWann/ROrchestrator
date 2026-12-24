@@ -12,7 +12,8 @@
   & .dock a:active,& .action:active,& .lg-btn:active,& .round:active,& .sso:active{scale:.96}
   & :is(.action,.lg-btn,.round,.tabs a,.dock a,.sso,.tiles a,.saver-table button){transition:background-color .16s,color .16s,border-color .16s,scale .12s}
   & :is(.shell-dialog,#app-menu,.picker){transition:opacity .2s,translate .26s cubic-bezier(.2,.9,.3,1),display .2s allow-discrete,overlay .2s allow-discrete;opacity:0;translate:0 10px}
-  & :is(.shell-dialog,#app-menu):popover-open,& .picker[open]{opacity:1;translate:0 0}
+  /* The same list as above: its id outweighs every rule for `.picker` alone. */
+  & :is(.shell-dialog,#app-menu,.picker):is(:popover-open,[open]){opacity:1;translate:0 0}
   & .modal[open] .modal-panel{animation:rise .26s cubic-bezier(.2,.9,.3,1)}
   & .toast{animation:rise .26s cubic-bezier(.2,.9,.3,1)}
   & .pet[data-mood=walk] svg{animation:waddle .5s ease-in-out infinite;will-change:transform}

@@ -543,13 +543,19 @@ fn jwt_claims(token: &str) -> Option<Value> {
     jsval::parse_body(&BASE64_URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?)
 }
 
+/// Whether the provider tells how much of this account is left.
+pub fn tells_quota(connection: &Value) -> bool {
+    let Some(provider) = registry_entry(connection.at("provider").text()) else { return false };
+    let feature = |name: &str| provider.at("features").at(name).truthy();
+    feature("usage") && (matches!(connection.at("authType").text(), "oauth" | "mcode-lease") || feature("usageApikey"))
+}
+
 /// Accounts whose quota can be read, a page at a time.
 pub async fn client(RawQuery(query): RawQuery) -> Response {
     attempt("Failed to fetch providers", || {
         if let Err(e) = backfill_codex_accounts() {
             tracing::warn!("codex account backfill: {e}");
         }
-        let feature = |id: &str, name: &str| registry_entry(id).is_some_and(|p| p.at("features").at(name).truthy());
         let text_param = |name: &str, fallback: &str| filled_param(&query, name).unwrap_or_else(|| fallback.into());
         let positive = |name: &str, fallback: f64| {
             let n = parse_int(&param(&query, name).unwrap_or_default());
@@ -560,11 +566,7 @@ pub async fn client(RawQuery(query): RawQuery) -> Response {
         let page_size = positive("pageSize", 20.0).min(500.0);
 
         let mut list = get_provider_connections(None, None)?;
-        list.retain(|c| {
-            let id = c.at("provider").text();
-            feature(id, "usage")
-                && (matches!(c.at("authType").text(), "oauth" | "mcode-lease") || feature(id, "usageApikey"))
-        });
+        list.retain(tells_quota);
         let eligible = list.len();
         let mut options: Vec<Value> = list.iter().map(|c| c.at("provider").clone()).collect();
         options.sort_by(|a, b| a.text().cmp(b.text()));

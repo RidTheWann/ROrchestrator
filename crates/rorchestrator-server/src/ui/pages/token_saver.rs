@@ -113,7 +113,7 @@ fn level_label(s: &Value, key: &str) -> &'static str {
 }
 
 /// The simple view: one choice for all savers, side by side.
-fn basic(s: &Value) -> String {
+fn basic(c: &Context, s: &Value) -> String {
     let chosen = PRESETS.iter().position(|p| p.is_chosen(s));
     let cell = |tag: &str, n: usize, body: &str| {
         let class = if chosen == Some(n) { r#" class="on""# } else { "" };
@@ -157,7 +157,8 @@ fn basic(s: &Value) -> String {
     // Only a preset that uses Headroom has to ask how it is.
     let service = if s.at("headroomEnabled").truthy() {
         format!(
-            r#"<div data-headroom class="saver-service"><p>Headroom {STATE}</p><p data-when="external" hidden>Start Headroom separately at the configured URL, then recheck.</p><div data-headroom-setup hidden></div></div>"#
+            r#"<div data-headroom class="saver-service"><p>Headroom {STATE}</p>{}<p data-when="external" hidden>Start Headroom separately at the configured URL, then recheck.</p><div data-headroom-setup hidden></div></div>"#,
+            headroom_page(c)
         )
     } else {
         String::new()
@@ -262,21 +263,33 @@ fn presets(s: &Value) -> String {
     html
 }
 
+/// The page of Headroom itself, for people at this computer: `api/system` answers nobody else.
+fn headroom_page(c: &Context) -> String {
+    if !c.local {
+        return String::new();
+    }
+    format!(
+        r#"<a data-when="page" hidden class="text-sm text-primary underline" href="/api/headroom/proxy/dashboard" target="_blank" rel="noopener noreferrer">{}</a>"#,
+        lit("Open the page of Headroom")
+    )
+}
+
 /// `ui/js/saver.js` writes here how Headroom is.
 const STATE: &str = r#"<span class="text-xs px-2 py-0.5 rounded font-normal bg-warning/15 text-warning" data-headroom-state>Checking…</span>"#;
 
-fn headroom(s: &Value) -> String {
+fn headroom(c: &Context, s: &Value) -> String {
     let install = r#"pip install "headroom-ai[proxy]""#;
     let service = |command: &str, label: &str, variant: &str| {
         post("headroom", command, "", &send(variant, "md", "", label, "")).replacen("<form ", &format!("<form data-when=\"{command}\" hidden "), 1)
     };
     let body = format!(
         r#"<div class="flex flex-col gap-4"><p class="text-sm text-text-muted">Headroom compresses prompts on a local service before they go to the model. If it does not answer, requests are sent as they are.</p>
-<div class="flex items-center justify-between text-sm"><span>Status</span><span data-headroom-state>Checking…</span></div>{}
+<div class="flex items-center justify-between text-sm"><span>Status</span><span data-headroom-state>Checking…</span></div>{}{}
 <p class="text-sm text-text-muted" data-when="external" hidden>Start Headroom separately at the configured URL, then recheck.</p>
 <div data-headroom-setup hidden></div>
 <div data-when="install" hidden class="flex flex-col gap-1"><p class="text-xs text-text-muted">Or install it yourself:</p><div class="flex items-center gap-2"><code class="flex-1 rounded lg-inset p-2 text-xs overflow-x-auto">{}</code>{}</div></div>
 {}<div class="grid grid-cols-2 gap-2">{}{}</div></div>"#,
+        headroom_page(c),
         post("saver-headroom", "", "flex flex-col gap-4", &format!(
             "{}{}{}",
             Field { name: "headroomUrl", label: "Proxy URL", value: s.at("headroomUrl").text(), placeholder: "http://localhost:8787", hint: "Use a local proxy for Start/Stop, or an external Docker sidecar like http://headroom:8787.", ..Default::default() }.html(),
@@ -321,7 +334,7 @@ pub(in crate::ui) async fn render(c: &Context) -> Result<String> {
     Ok(if is_advanced {
         format!(r#"{view}<div class="ref">{}</div>"#, card(&advanced(c, &s)))
     } else {
-        format!(r#"{view}<section class="lg-surface">{}</section>"#, basic(&s))
+        format!(r#"{view}<section class="lg-surface">{}</section>"#, basic(c, &s))
     })
 }
 
@@ -340,7 +353,7 @@ fn advanced(c: &Context, s: &Value) -> String {
     let rows = [
         row("Compress tool output", ("https://github.com/rtk-ai/rtk", "RTK"), "git/grep/ls/tree/logs → 60-90% fewer input tokens", "",
             &on_off("rtkEnabled", "Compress tool output", on("rtkEnabled"))),
-        headroom(s),
+        headroom(c, s),
         row("Compress LLM output", ("https://github.com/JuliusBrussee/caveman", "Caveman"), "Terse-style system prompt → ~65% fewer output tokens (up to 87%)", "",
             &(controls[0].clone() + &on_off("cavemanEnabled", "Compress LLM output", on("cavemanEnabled")))),
         row("Lazy senior dev", ("https://github.com/DietrichGebert/ponytail", "Ponytail"), "Bias the model toward minimal code: YAGNI, reuse stdlib, deletion over addition", "",

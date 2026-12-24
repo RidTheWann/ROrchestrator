@@ -20,6 +20,13 @@
 .agent-recent{flex:1;min-height:3rem;overflow-y:auto;scrollbar-width:thin}
 .agent-recent h2{padding:.7rem .6rem .2rem;font-size:.72rem;font-weight:600;color:var(--color-text-muted)}
 .agent-recent a{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 .5rem;font-size:.825rem}
+.agent-row{position:relative}
+.agent-row[hidden]{display:none}
+.agent-row button{display:none;position:absolute;right:.2rem;top:50%;translate:0 -50%;width:1.8rem;height:1.8rem}
+.agent-app.live .agent-row button{display:grid;opacity:0}
+.agent-app.live .agent-row:is(:hover,:focus-within) button{opacity:1}
+.agent-app.live .agent-row:is(:hover,:focus-within) a{padding-right:2.3rem}
+@media(hover:none){.agent-app.live .agent-row button{opacity:1}.agent-app.live .agent-row a{padding-right:2.3rem}}
 .agent-recent a>span,.agent-recent small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .agent-recent small{grid-column:1;font-size:.7rem;color:var(--color-text-muted)}
 .agent-recent small:empty{display:none}

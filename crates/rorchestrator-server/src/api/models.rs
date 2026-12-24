@@ -290,61 +290,31 @@ pub async fn build_models_list(kinds: &[&str], skip_dynamic: bool) -> Option<Vec
         .map(|c| combo_entry(c, &combos))
         .collect();
 
-    if stored.connections.is_empty() {
-        models.extend(static_entries(&stored, kinds));
-    } else {
-        let mut seen = HashSet::new();
-        let mut accounts: Vec<(&str, &Value)> = Vec::new();
-        for c in &stored.connections {
-            let provider = c.at("provider").text();
-            if seen.insert(provider) {
-                accounts.push((provider, c));
-            }
+    // Only what can answer: the providers with an account, and the free ones on the accounts page that need none.
+    let mut seen = HashSet::new();
+    let mut accounts: Vec<(&str, &Value)> = Vec::new();
+    for c in &stored.connections {
+        let provider = c.at("provider").text();
+        if seen.insert(provider) {
+            accounts.push((provider, c));
         }
-        // Free providers that need no account.
-        for p in ai_providers().iter().filter(|p| p.at("category").eq_str("free") && p.at("noAuth").truthy()) {
-            let id = p.at("id").text();
-            if seen.insert(id) {
-                accounts.push((id, rorchestrator_providers::data::null()));
-            }
+    }
+    let ready = |p: &&&Value| p.at("category").eq_str("free") && p.at("noAuth").truthy() && !p.at("hidden").truthy();
+    for p in ai_providers().iter().filter(ready) {
+        let id = p.at("id").text();
+        if seen.insert(id) {
+            accounts.push((id, rorchestrator_providers::data::null()));
         }
-        for (provider, conn) in accounts {
-            if provider_matches(provider, kinds) {
-                models.extend(provider_entries(&stored, provider, conn, kinds, skip_dynamic).await);
-            }
+    }
+    for (provider, conn) in accounts {
+        if provider_matches(provider, kinds) {
+            models.extend(provider_entries(&stored, provider, conn, kinds, skip_dynamic).await);
         }
     }
 
     let mut seen = HashSet::new();
     models.retain(|m| m.at("id").non_empty().is_some_and(|id| seen.insert(id.to_string())));
     Some(models)
-}
-
-/// Without any connection: the static catalog.
-fn static_entries(stored: &Stored, kinds: &[&str]) -> Vec<Value> {
-    let mut out = Vec::new();
-    for (alias, list) in rorchestrator_providers::data::provider_models().as_object().into_iter().flatten() {
-        let provider = any_alias_to_id(alias);
-        if !provider_matches(provider, kinds) {
-            continue;
-        }
-        for m in list.items().iter().filter(|m| kinds.contains(&listed_kind(m))) {
-            let id = m.at("id").text();
-            if !stored.is_disabled(&[alias, provider], id) {
-                out.push(jsval::json!({
-                    "id": format!("{alias}/{id}"), "object": "model", "owned_by": alias,
-                    "capabilities": capabilities_for(Some(alias), id),
-                }));
-            }
-        }
-    }
-    for m in stored.custom.items().iter().filter(|_| kinds.contains(&LLM)) {
-        let (alias, id) = (m.at("providerAlias").text(), js_string(m.at("id")));
-        if m.at("id").truthy() && matches!(m.at("type").text(), "" | LLM) && !alias.is_empty() && !is_blank(&id) {
-            out.push(jsval::json!({"id": format!("{alias}/{}", trim(&id)), "object": "model", "owned_by": alias}));
-        }
-    }
-    out
 }
 
 /// The models of one connected provider. `conn` is null for one without account.

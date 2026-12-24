@@ -25,7 +25,7 @@ pub fn status() -> Reply {
             return ok(json!({ "installed": false, "config": null, "message": "Pi CLI is not installed" }));
         }
         let path = models_path();
-        let config = config::load(&path)?.unwrap_or_default();
+        let config = config::load_lenient(&path)?;
         let providers = config.at("providers");
         let mut ours = super::profile(providers).at("baseUrl").truthy();
         if !ours && providers.truthy() {
@@ -68,7 +68,7 @@ fn model_caps(raw: &Value) -> Vec<(&'static str, Value)> {
 }
 
 /// A model as sent, over what the file has for it.
-fn model_entry(sent: &Value, previous: &[Value]) -> Value {
+pub fn model_entry(sent: &Value, previous: &[Value]) -> Value {
     let id = sent.at("id");
     let none = json!({});
     let prev = previous.iter().rev().find(|m| m.at("id") == id).unwrap_or(&none);
@@ -114,7 +114,7 @@ pub fn apply(body: &[u8]) -> Reply {
         make_dir(path.parent().unwrap_or(&path))?;
         let mut existing = config::load(&path)?.unwrap_or_else(|| json!({}));
         let providers = object(&mut existing, "providers")?;
-        let current = providers.at("rorchestrator").clone();
+        let current = super::profile(providers).clone();
         let previous: Vec<Value> = current
             .at("models")
             .items()

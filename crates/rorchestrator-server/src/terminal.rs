@@ -11,6 +11,8 @@ use rorchestrator_server::api::cli_tools::command;
 use std::{
     io::{self, Write},
     process::Command,
+    sync::{Arc, OnceLock},
+    time::Duration,
 };
 use tower::ServiceExt;
 
@@ -51,16 +53,22 @@ fn open(url: &str) -> Result<()> {
 
 pub fn desktop(port: u16) -> Result<std::path::PathBuf> {
     if port != 20128 {
-        return Err("The desktop tray uses port 20128".into());
+        return Err("The tray only works on port 20128. Start ROrchestrator again without --port.".into());
     }
     let file = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(format!("rorchestrator-desktop{}", std::env::consts::EXE_SUFFIX));
     file.is_file()
         .then_some(file)
-        .ok_or("Install rorchestrator-desktop next to rorchestrator for tray mode".into())
+        .ok_or_else(|| {
+            format!(
+                "The tray needs the desktop program. Download it from {} and use it instead of this window, or put rorchestrator-desktop into the folder of rorchestrator.",
+                rorchestrator_server::update::RELEASES
+            )
+        })
 }
 
+#[derive(Clone)]
 struct Menu {
     router: Router,
     base: String,
@@ -458,9 +466,31 @@ fn models() -> Result<Vec<String>> {
     Ok(models)
 }
 
+/// What `/api/version` says about a newer version.
+fn update_note(version: &Value) -> Option<String> {
+    let latest = version.at("latestVersion").non_empty().filter(|_| version.at("hasUpdate").truthy())?;
+    Some(format!("⬆ Version {} is available. Choose 4 to exit, then run: rorchestrator update", clean(latest)))
+}
+
+/// The tray only answers this computer. A server for others too must not disappear unasked.
+fn may_hide(local_only: bool) -> bool {
+    local_only || {
+        println!("In the tray, only this computer can use ROrchestrator. Phones and other computers in your network cannot reach it until you start it here again.");
+        ask("Hide it anyway? [y/N]").is_ok_and(|answer| answer.eq_ignore_ascii_case("y"))
+    }
+}
+
+#[test]
+fn an_update_is_named_when_there_is_one() {
+    let note = |has: bool| update_note(&json!({"currentVersion": "1.0.0", "latestVersion": "9.0.0\u{1b}", "hasUpdate": has}));
+    assert!(note(true).unwrap().contains("Version 9.0.0 is available"));
+    assert_eq!(note(false), None);
+    assert_eq!(update_note(&json!({"latestVersion": null, "hasUpdate": true})), None);
+}
+
 /// The receiver resolves on explicit Exit. A detached input thread must not
 /// hold up dashboard shutdown or a Ctrl-C while the terminal is idle.
-pub async fn launcher(port: u16, can_hide: bool) -> bool {
+pub async fn launcher(port: u16, local_only: bool) -> bool {
     let handle = tokio::runtime::Handle::current();
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
@@ -469,12 +499,22 @@ pub async fn launcher(port: u16, can_hide: bool) -> bool {
             base: format!("http://127.0.0.1:{port}"),
             port,
         };
+        // A slow connection must not hold up the menu: then the note comes with the next one.
+        let news = Arc::new(OnceLock::new());
+        let (found, answered) = (news.clone(), menu.clone());
+        let asked = handle.spawn(async move {
+            let _ = found.set(answered.get("/api/version").await.ok().as_ref().and_then(update_note));
+        });
+        let _ = handle.block_on(async { tokio::time::timeout(Duration::from_millis(1500), asked).await });
         let hide = loop {
             println!(
                 "\nChoose Interface (v{})\n🚀 Server: {}",
                 env!("CARGO_PKG_VERSION"),
                 menu.base
             );
+            if let Some(note) = news.get().and_then(Option::as_ref) {
+                println!("{note}");
+            }
             let Ok(choice) = ask(
                 "1. 🌐 Web UI (Open in Browser)\n2. 💻 Terminal UI (Interactive CLI)\n3. 🔔 Hide to Tray (Background)\n4. 🚪 Exit\n>",
             ) else {
@@ -492,11 +532,11 @@ pub async fn launcher(port: u16, can_hide: bool) -> bool {
                         eprintln!("{}", clean(&e))
                     }
                 }
-                "3" if can_hide => match desktop(port) {
-                    Ok(_) => break true,
+                "3" => match desktop(port) {
+                    Ok(_) if may_hide(local_only) => break true,
+                    Ok(_) => {}
                     Err(e) => eprintln!("{e}"),
                 },
-                "3" => eprintln!("Tray mode needs --host 127.0.0.1 and the built-in dashboard."),
                 "4" => break false,
                 _ => continue,
             }

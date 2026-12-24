@@ -841,7 +841,7 @@ async fn reference_pages_and_media_forms() {
         let html = res.text().await.unwrap();
         match template {
             "/" => assert_eq!(status, 307),
-            "/dashboard" => assert_eq!(status, 303),
+            "/dashboard" | "/login" => assert_eq!(status, 303, "somebody is signed in"),
             "/callback" => assert!(status == 400 && html.contains("Missing OAuth state")),
             _ => assert_eq!(status, 200, "{path}"),
         }
@@ -926,4 +926,476 @@ async fn reference_pages_and_media_forms() {
     assert_eq!(denied.status(), 400);
     assert!(denied.text().await.unwrap().contains("not allowed"));
     mock.abort();
+}
+
+/// A server with somebody signed in, for the forms of the dashboard.
+struct Visit {
+    s: Server,
+    http: reqwest::Client,
+    cookie: String,
+}
+
+impl Visit {
+    async fn new(env: &[(&str, &str)]) -> Visit {
+        let mut all = vec![("INITIAL_PASSWORD", "test-only"), ("PATH", ""), ("RORCHESTRATOR_OFFLINE", "1")];
+        all.extend(env);
+        let s = start(None, &all).await;
+        let http = client(None);
+        let (_, session, _) = login(&http, &s, r#"{"password":"test-only"}"#).await;
+        let cookie = session["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+        Visit { s, http, cookie }
+    }
+    async fn page(&self, path: &str) -> String {
+        self.http.get(self.s.url(path)).header("cookie", &self.cookie).send().await.unwrap().text().await.unwrap()
+    }
+    async fn api(&self, method: &str, path: &str, body: Value) -> Value {
+        let req = self.http.request(method.parse().unwrap(), self.s.url(path)).header("cookie", &self.cookie);
+        let req = if body.is_null() { req } else { req.body(body.to_string()) };
+        jsval::parse(&req.send().await.unwrap().text().await.unwrap()).unwrap()
+    }
+    async fn post(&self, path: &str, fields: &[(&str, &str)]) -> (u16, String) {
+        let body = form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+        let req = self.http.post(self.s.url(path)).header("cookie", &self.cookie).header("origin", self.s.url(""));
+        let res = req.header("content-type", "application/x-www-form-urlencoded").body(body).send().await.unwrap();
+        (res.status().as_u16(), res.text().await.unwrap())
+    }
+    /// The answer to a form: status, kind of notice, whether the page is drawn again, and its text.
+    async fn notice(&self, path: &str, fields: &[(&str, &str)]) -> (u16, String, bool, String) {
+        let (status, html) = self.post(path, fields).await;
+        let (_, rest) = html.split_once("data-notice=\"").unwrap_or_else(|| panic!("no notice: {status} {html}"));
+        let (kind, rest) = rest.split_once('"').unwrap();
+        let (attributes, rest) = rest.split_once("><p role=\"status\">").unwrap();
+        let text = rest.split("</p>").next().unwrap().replace("<span>", "").replace("</span>", "");
+        (status, kind.into(), attributes.contains("data-renew"), text)
+    }
+}
+
+/// Answers every request with this status and body; the address.
+async fn answers(status: u16, body: &'static str) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(move || async move { Response::builder().status(status).body(Body::from(body)).unwrap() });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}
+
+#[tokio::test]
+async fn the_sign_in_page_is_for_those_who_need_it() {
+    let v = Visit::new(&[]).await;
+    let ask = async |path: &str, cookie: &str| {
+        let res = v.http.get(v.s.url(path)).header("cookie", cookie).send().await.unwrap();
+        let to = res.headers().get("location").map(|l| l.to_str().unwrap().to_owned());
+        (res.status().as_u16(), to, res.text().await.unwrap().contains("name=\"password\""))
+    };
+    let form = (200, None, true);
+    let to = |path: &str| (303, Some(path.to_owned()), false);
+    assert_eq!(ask("/login", "").await, form);
+    assert_eq!(ask("/login", &v.cookie).await, to("/dashboard"));
+
+    v.api("PATCH", "/api/settings", json!({"requireLogin": false})).await;
+    assert_eq!(ask("/login", "").await, to("/dashboard"));
+    // MITM needs a session even then, and its page leads to the form and back.
+    let page = v.http.get(v.s.url("/dashboard/profile")).send().await.unwrap().text().await.unwrap();
+    assert!(page.contains("/login?next=/dashboard/profile"));
+    assert!(!v.page("/dashboard/profile").await.contains("/login?next="));
+    assert_eq!(ask("/login?next=/dashboard/mitm", "").await, form);
+    assert_eq!(ask("/login?error=oidc_not_configured", "").await, form);
+    let stop = v.http.post(v.s.url("/dashboard/profile")).header("origin", v.s.url("")).header("content-type", "application/x-www-form-urlencoded");
+    let stop = stop.body("action=shutdown&confirmed=yes").send().await.unwrap();
+    assert_eq!((stop.status().as_u16(), stop.headers()["location"].to_str().unwrap()), (303, "/login?next=/dashboard/profile"));
+    let back = async |next: &str| {
+        let req = v.http.post(v.s.url(&format!("/login?next={next}"))).header("origin", v.s.url(""));
+        let res = req.header("content-type", "application/x-www-form-urlencoded").body("password=test-only").send().await.unwrap();
+        assert!(res.headers().contains_key("set-cookie"));
+        res.headers()["location"].to_str().unwrap().to_owned()
+    };
+    assert_eq!(back("/dashboard/mitm").await, "/dashboard/mitm");
+    for elsewhere in ["https://example.test", "//example.test", "/dashboard/..//example.test", "/dashboard/x%3Fy", "/api/shutdown", ""] {
+        assert_eq!(back(elsewhere).await, "/dashboard", "{elsewhere}");
+    }
+
+    // The guard sends a tunnel without access to the sign-in page, so that must not send it back.
+    v.api("PATCH", "/api/settings", json!({"tunnelUrl": "https://demo.example.test", "tunnelDashboardAccess": false})).await;
+    let tunnel = v.http.get(v.s.url("/login")).header("host", "demo.example.test").header("cookie", &v.cookie).send().await.unwrap();
+    assert_eq!(tunnel.status(), 200);
+}
+
+#[tokio::test]
+async fn notices_say_what_happened_and_keep_what_is_typed() {
+    let v = Visit::new(&[]).await;
+    let (good, bad) = (answers(200, r#"{"data":[]}"#).await, answers(407, "").await);
+
+    // Nothing is saved yet, so the page must not be drawn again.
+    let (status, kind, renew, text) = v.notice("/dashboard/profile", &[("action", "outbound-test"), ("outboundProxyUrl", "nonsense")]).await;
+    assert_eq!((status, kind.as_str(), renew, text.as_str()), (400, "error", false, "Invalid proxy URL: Invalid URL"));
+    let step = [("action", "tr-save-2"), ("step-1", "typed"), ("step-2", "{}")];
+    let (status, kind, renew, text) = v.notice("/dashboard/translator", &step).await;
+    assert_eq!((status, kind.as_str(), renew), (200, "ok", false));
+    assert!(text.starts_with("Saved 2_"), "{text}");
+
+    // One price at a time, while others are typed.
+    let prices = v.api("GET", "/api/pricing", Value::Null).await;
+    let (provider, models) = prices.as_object().unwrap().iter().next().unwrap();
+    let model = models.as_object().unwrap().keys().next().unwrap();
+    let price = async |input: &str| {
+        let fields = [("action", "price-model"), ("provider", provider), ("model", model), ("input", input), ("output", "2"), ("cached", "1"), ("reasoning", "1"), ("cache_creation", "1")];
+        v.notice("/dashboard/settings/pricing", &fields).await
+    };
+    assert_eq!(price("7.5").await, (200, "ok".into(), false, "Saved".into()));
+    assert_eq!(v.api("GET", "/api/pricing", Value::Null).await.at(provider).at(model).at("input").as_f64(), Some(7.5));
+    assert_eq!(price("").await.0, 400, "the built-in price would come back in silence");
+
+    // A test that finds a problem is not a success, although the API answers 200.
+    for (base, kind, says) in [(&good, "ok", "Works"), (&bad, "error", "Failed: ")] {
+        let prefix = format!("node-{kind}");
+        let node = json!({"name": "Demo", "prefix": prefix, "type": "openai-compatible", "apiType": "chat", "baseUrl": format!("{base}/v1")});
+        let node = v.api("POST", "/api/provider-nodes", node).await;
+        let provider = node.at("node").at("id").text().to_owned();
+        let made = v.api("POST", "/api/providers", json!({"provider": provider, "name": "demo", "apiKey": "sk-secret"})).await;
+        let id = made.at("connection").at("id").text().to_owned();
+        let tested = v.notice(&format!("/dashboard/providers/{provider}"), &[("action", "test-account"), ("id", &id)]).await;
+        assert_eq!((tested.1.as_str(), tested.2), (kind, kind == "ok"), "{tested:?}");
+        assert!(tested.3.starts_with(says) && !tested.3.contains("sk-secret") && !tested.3.contains('{'), "{tested:?}");
+
+        // The row of a proxy says more, so that page is drawn again either way.
+        let pool = v.api("POST", "/api/proxy-pools", json!({"name": prefix, "type": "vercel", "proxyUrl": base, "isActive": true})).await;
+        let id = pool.at("proxyPool").at("id").text().to_owned();
+        let tested = v.notice("/dashboard/proxy-pools", &[("action", "test-pool"), ("id", &id)]).await;
+        assert_eq!((tested.1.as_str(), tested.2), (kind, true), "{tested:?}");
+        assert!(tested.3.starts_with(says), "{tested:?}");
+    }
+}
+
+#[tokio::test]
+async fn large_backups_are_taken_and_other_large_forms_are_refused_with_a_reason() {
+    let v = Visit::new(&[]).await;
+    let req = v.http.get(v.s.url("/api/settings/database")).header("cookie", &v.cookie).header("x-9r-password", "test-only");
+    let mut backup = jsval::parse(&req.send().await.unwrap().text().await.unwrap()).unwrap();
+    let note = "\"{}\"".repeat(2 << 20);
+    backup["settings"]["customPrompt"] = note.as_str().into();
+    let fields = [("action", "import"), ("confirmed", "yes"), ("password", "test-only"), ("backup", &backup.to_string())];
+    let (status, html) = v.post("/dashboard/profile", &fields).await;
+    assert_eq!(status, 303, "{}", html.chars().take(300).collect::<String>());
+    assert_eq!(v.api("GET", "/api/settings", Value::Null).await.at("customPrompt").text().len(), note.len());
+
+    let (status, kind, _, text) = v.notice("/dashboard/combos", &[("action", "combo"), ("models", &note)]).await;
+    assert_eq!((status, kind.as_str()), (413, "error"));
+    assert!(text.contains("The limit is 4 MB"), "{text}");
+}
+
+#[tokio::test]
+async fn limits_list_the_accounts_that_can_be_asked() {
+    let v = Visit::new(&[]).await;
+    let add = async |provider: &str, name: &str| {
+        let made = v.api("POST", "/api/providers", json!({"provider": provider, "name": name, "apiKey": "sk-test"})).await;
+        made.at("connection").at("id").text().to_owned()
+    };
+    assert!(v.page("/dashboard/quota").await.contains("Nothing to track yet"));
+    add("openai", "cannot-tell").await;
+    assert!(v.page("/dashboard/quota").await.contains("Nothing to track yet"), "OpenAI does not report limits for a key");
+    let (deepseek, design) = (add("deepseek", "money").await, add("opendesign-go", "design").await);
+    v.api("PUT", &format!("/api/providers/{deepseek}"), json!({"isActive": false})).await;
+    v.api("PATCH", "/api/settings", json!({"quotaVisibility": {"codex": {"hidden": ["Weekly", "<x>"]}}})).await;
+
+    let html = v.page("/dashboard/quota").await;
+    assert_eq!(html.matches("data-quota=\"").count(), 2, "{html}");
+    assert!(!html.contains("cannot-tell"));
+    let card = |id: &str| html.split(&format!("data-quota=\"{id}\"")).nth(1).unwrap().split("</section>").next().unwrap().to_owned();
+    assert!(card(&deepseek).contains(r#"data-on="false""#) && card(&deepseek).contains(r#"data-off>Turned off"#));
+    assert!(card(&design).contains(r#"data-on="true""#) && card(&design).contains("data-off hidden"));
+    assert!(html.contains("data-quota-stop hidden") && html.contains("data-quota-start hidden") && html.contains(r#"<option value="off">"#));
+    assert!(html.contains("{&quot;codex&quot;:{&quot;hidden&quot;:[&quot;Weekly&quot;,&quot;&lt;x&gt;&quot;]}}"), "the setting of 9Router is used as it is");
+
+    // The key for the limits of OpenDesign goes in, and never comes out.
+    assert!(card(&design).contains(r#"type="password" name="opendesignControlKey""#) && !card(&deepseek).contains("quota-key"));
+    let save = async |id: &str, key: &str, space: &str| {
+        let fields = [("action", "quota-key"), ("id", id), ("opendesignControlKey", key), ("opendesignWorkspaceId", space), ("proxyPoolId", "x")];
+        v.post("/dashboard/quota", &fields).await.0
+    };
+    assert_eq!(save(&design, "", "").await, 400);
+    assert_eq!(save(&deepseek, "vela_ctrl_secret", "").await, 400, "only what the provider asks for");
+    assert_eq!(save(&design, "vela_ctrl_secret", "").await, 303);
+    assert_eq!(save(&design, "", "space-1").await, 303);
+    for path in ["/dashboard/quota".to_owned(), "/api/providers".into(), format!("/api/providers/{design}"), "/api/providers/client".into()] {
+        assert!(!v.page(&path).await.contains("vela_ctrl_secret"), "{path}");
+    }
+    let saved = v.api("GET", &format!("/api/providers/{design}"), Value::Null).await;
+    assert_eq!(saved.at("connection").at("providerSpecificData").at("opendesignWorkspaceId"), &json!("space-1"));
+    let req = v.http.get(v.s.url("/api/settings/database")).header("cookie", &v.cookie).header("x-9r-password", "test-only");
+    assert!(req.send().await.unwrap().text().await.unwrap().contains("vela_ctrl_secret"), "the first key was kept");
+}
+
+#[tokio::test]
+async fn the_test_of_a_sign_on_takes_the_typed_secret_and_keeps_it_to_itself() {
+    let v = Visit::new(&[]).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let token = format!("{issuer}/token");
+    let app = Router::new()
+        .route("/.well-known/openid-configuration", axum::routing::get(move || async move { json!({"token_endpoint": token}).to_string() }))
+        // A provider that repeats what it was sent.
+        .route("/token", axum::routing::post(|body: String| async move {
+            let secret = form_urlencoded::parse(body.as_bytes()).find(|(k, _)| k == "client_secret").map(|(_, v)| v.into_owned()).unwrap_or_default();
+            let error = if secret == "right one" { "invalid_grant" } else { "invalid_client" };
+            let body = json!({"error": error, "error_description": format!("client secret {secret} is invalid")}).to_string();
+            Response::builder().status(400).body(Body::from(body)).unwrap()
+        }));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    v.api("PATCH", "/api/settings", json!({"oidcIssuerUrl": issuer, "oidcClientId": "ror", "oidcClientSecret": "saved one"})).await;
+    let test = async |secret: Option<&str>| {
+        let mut body = json!({"issuerUrl": issuer, "clientId": "ror"});
+        if let Some(secret) = secret {
+            body["clientSecret"] = secret.into();
+        }
+        v.api("POST", "/api/auth/oidc/test", body).await
+    };
+    for (typed, used) in [(None, "saved one"), (Some("typed one"), "typed one")] {
+        let answer = test(typed).await;
+        assert_eq!((answer.at("ok"), answer.at("clientSecretTested")), (&json!(false), &json!(true)), "{answer}");
+        assert!(answer.at("error").text().contains("client secret *** is invalid") && !answer.to_string().contains(used), "{answer}");
+    }
+    let log = v.api("GET", "/api/translator/console-logs", Value::Null).await.to_string();
+    assert!(!log.contains("saved one") && !log.contains("typed one"), "{log}");
+    let script = v.page("/ui/app.js").await;
+    assert!(script.contains("body.clientSecret = value(\"oidcClientSecret\")"), "the page sends what is typed");
+}
+
+#[tokio::test]
+async fn the_console_has_a_colour_per_level() {
+    let v = Visit::new(&[]).await;
+    let html = v.page("/dashboard/console-log").await;
+    let log = html.split(r#"<div id="log"><pre>"#).nth(1).unwrap().split("</pre>").next().unwrap();
+    assert!(log == "No logs yet." || log.starts_with("<span data-level=\""), "{log}");
+    let css = v.page("/ui/app.css").await;
+    for level in ["error", "warn", "debug"] {
+        assert!(css.contains(&format!("#log [data-level={level}]")), "{level}");
+    }
+}
+
+/// A key for the tests of the media pages; its id.
+async fn key(s: &Server, cookie: &str) -> String {
+    let made = client(None).post(s.url("/api/keys")).header("cookie", cookie).body(r#"{"name":"Test"}"#).send().await.unwrap();
+    jsval::parse(&made.text().await.unwrap()).unwrap().at("id").text().to_owned()
+}
+
+/// Signs in with "native-test" and returns the cookie.
+async fn session(s: &Server) -> String {
+    let (_, headers, _) = login(&client(None), s, r#"{"password":"native-test"}"#).await;
+    headers["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned()
+}
+
+// Only what must be refused is asked for: a tunnel that opens would be a real one.
+#[tokio::test]
+async fn nothing_opens_to_the_internet_before_login_password_and_key() {
+    let s = start(None, &[("PATH", ""), ("RORCHESTRATOR_OFFLINE", "1")]).await;
+    let http = client(None);
+    let (_, headers, _) = login(&http, &s, r#"{"password":"123456"}"#).await;
+    let cookie = headers["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let refused = async |why: &str| {
+        for path in ["enable", "tailscale-enable"] {
+            let api = http.post(s.url(&format!("/api/tunnel/{path}"))).header("cookie", &cookie).send().await.unwrap();
+            assert_eq!(api.status(), 403, "{path}: {why}");
+            assert!(api.text().await.unwrap().contains(why), "{path}: {why}");
+        }
+    };
+    let page_refuses = async |why: &str| {
+        for target in ["enable", "tailscale-enable", "tailscale-install&confirmed=yes"] {
+            let page = http.post(s.url("/dashboard/endpoint")).header("cookie", &cookie).header("origin", s.url(""))
+                .header("content-type", "application/x-www-form-urlencoded").body(format!("action=tunnel&id={target}")).send().await.unwrap();
+            assert_eq!(page.status(), 400, "{target}: {why}");
+            assert!(page.text().await.unwrap().contains(why), "{target}: {why}");
+        }
+        let html = http.get(s.url("/dashboard/endpoint")).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+        assert!(html.contains(why) && html.matches("<button disabled ").count() == 2, "{why}");
+    };
+    let change = async |body: &str| {
+        let res = http.patch(s.url("/api/settings")).header("cookie", &cookie).body(body.to_owned()).send().await.unwrap();
+        assert_eq!(res.status(), 200);
+    };
+    refused("Choose a password of your own").await;
+    page_refuses("Choose a password of your own").await;
+    // The default one again is not one of your own.
+    change(r#"{"currentPassword":"123456","newPassword":"123456"}"#).await;
+    refused("Choose a password of your own").await;
+    change(r#"{"currentPassword":"123456","newPassword":"native-test","requireApiKey":false}"#).await;
+    refused("Require API key").await;
+    page_refuses("Require API key").await;
+    change(r#"{"requireApiKey":true,"requireLogin":false}"#).await;
+    refused("Require login").await;
+    page_refuses("Require login").await;
+}
+
+#[tokio::test]
+async fn keys_expire_on_a_chosen_day_and_stay_hidden() {
+    let s = start(None, &[("INITIAL_PASSWORD", "native-test"), ("PATH", "")]).await;
+    let http = client(None);
+    let cookie = session(&s).await;
+    let post = async |body: String| {
+        http.post(s.url("/dashboard/endpoint")).header("cookie", &cookie).header("origin", s.url(""))
+            .header("content-type", "application/x-www-form-urlencoded").body(body).send().await.unwrap()
+    };
+    let get = async |path: &str| http.get(s.url(path)).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+    let made = post("action=key&name=Laptop&limit=&type=tokens&reset=never&expiry=7d&expiresAt=".into()).await.text().await.unwrap();
+    assert!(made.contains(r#"href="/dashboard/endpoint">Back to your keys"#) && made.contains("data-copy="));
+    let key = async || jsval::parse(&get("/api/keys").await).unwrap().at("keys").nth(0).clone();
+    let first = key().await;
+    let days = (jsval::date::parse(first.at("expiresAt").text()).unwrap() - jsval::env::now_ms()) as f64 / 86_400_000.0;
+    assert!((6.9..=7.0).contains(&days), "{days}");
+    let html = get("/dashboard/endpoint").await;
+    assert!(!html.contains(first.at("key").text()) && html.contains(&format!(r#"data-key="{}""#, first.at("id").text())));
+
+    let edit = async |rest: &str| {
+        let saved = json!({"name": "Laptop", "note": "", "access": {"restricted": false, "allow": []}, "limit": null, "expiresAt": key().await.at("expiresAt")});
+        let original: String = form_urlencoded::byte_serialize(saved.to_string().as_bytes()).collect();
+        let id = first.at("id").text();
+        post(format!("action=edit-key&id={id}&original={original}&note=&access=All+models&allow=&limit=&type=tokens&reset=never&{rest}")).await.status().as_u16()
+    };
+    assert_eq!(edit("name=Laptop&expiry=custom&expiresAt=2099-03-04").await, 303);
+    let ends = key().await.at("expiresAt").text().to_owned();
+    assert!(ends.starts_with("2099-03-0"), "{ends}");
+    assert!(get("/dashboard/endpoint").await.contains(r#"type="date" name="expiresAt" value="2099-03-04""#));
+    // Another field changes nothing about the end.
+    assert_eq!(edit("name=Phone&expiry=custom&expiresAt=2099-03-04").await, 303);
+    assert_eq!((key().await.at("name").text(), key().await.at("expiresAt").text()), ("Phone", ends.as_str()));
+    assert_eq!(edit("name=Phone&expiry=custom&expiresAt=2001-01-01").await, 400);
+    assert_eq!(edit("name=Phone&expiry=never&expiresAt=2099-03-04").await, 303);
+    assert!(key().await.at("expiresAt").is_null());
+}
+
+#[tokio::test]
+async fn media_pages_keep_models_accounts_and_combos_of_their_kind() {
+    let s = start(None, &[("INITIAL_PASSWORD", "native-test"), ("PATH", ""), ("RORCHESTRATOR_OFFLINE", "1")]).await;
+    let http = client(None);
+    let cookie = session(&s).await;
+    let post = async |path: &str, body: &str| {
+        let res = http.post(s.url(path)).header("cookie", &cookie).header("origin", s.url(""))
+            .header("content-type", "application/x-www-form-urlencoded").body(body.to_owned()).send().await.unwrap();
+        (res.status().as_u16(), res.headers().get("location").map(|v| v.to_str().unwrap().to_owned()), res.text().await.unwrap())
+    };
+    let get = async |path: &str| http.get(s.url(path)).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+    let data = async |path: &str| jsval::parse(&get(path).await).unwrap();
+
+    // A model of one's own belongs to the kind of its page.
+    let image = "/dashboard/media-providers/image/openai";
+    assert_eq!(post("/dashboard/providers/openai", "action=account&id=openai&name=Main&apiKey=synthetic").await.0, 303);
+    for (path, kind) in [
+        (image, "image"), ("/dashboard/media-providers/tts/openai", "tts"), ("/dashboard/media-providers/stt/openai", "stt"),
+        ("/dashboard/media-providers/embedding/openai", "embedding"), ("/dashboard/media-providers/video/xai", "video"),
+    ] {
+        assert!(!get(path).await.contains("/own-model</code>"));
+        assert_eq!(post(path, "action=add-model&id=x&model=own-model&name=").await.0, 303, "{kind}");
+        let models = data("/api/models/custom").await;
+        assert!(models.at("models").items().iter().any(|m| m.at("type").eq_str(kind) && m.at("id").eq_str("own-model")), "{kind}: {models}");
+        let html = get(path).await;
+        assert!(html.contains("/own-model</code>") && html.contains(r#"/own-model"></option>"#), "{kind}");
+    }
+    assert!(!get("/dashboard/providers/openai").await.contains("own-model"), "it is no chat model");
+    for kind in ["image", "embedding"] {
+        assert!(get(&format!("/v1/models/{kind}")).await.contains("openai/own-model"), "{kind}");
+    }
+    assert!(!get("/v1/models").await.contains("own-model"));
+    assert_eq!(post(image, "action=delete-model&id=openai&model=own-model&alias=openai&confirmed=yes").await.0, 303);
+    let left = data("/api/models/custom").await;
+    assert_eq!(left.at("models").items().len(), 4, "only that of its kind went: {left}");
+    assert_eq!(post("/dashboard/media-providers/webSearch/tavily", "action=add-model&id=x&model=y").await.0, 400);
+
+    // Accounts are changed on the page of the provider, and imports work here too.
+    assert!(get(image).await.contains(r#"href="/dashboard/providers/openai">Edit</a>"#));
+    let codex = "/dashboard/media-providers/image/codex";
+    assert!(get(codex).await.contains("import-bulk"));
+    let (status, _, html) = post(codex, "action=import-bulk&id=codex&json=%5B%7B%22accessToken%22%3A%22synthetic%22%7D%2C%7B%7D%5D").await;
+    assert!(status == 400 && html.contains("Imported 1 accounts") && html.contains("Missing accessToken"), "{status}");
+    assert_eq!(data("/api/providers").await.at("connections").items().iter().filter(|c| c.at("provider").eq_str("codex")).count(), 1);
+
+    // Combos of services.
+    let web = "/dashboard/media-providers/web";
+    assert_eq!(post("/dashboard/providers/tavily", "action=account&id=tavily&name=Main&apiKey=synthetic").await.0, 303);
+    let html = get(web).await;
+    let offered = |id: &str| html.split(&format!(r#"<datalist id="{id}""#)).nth(1).unwrap().split("</datalist>").next().unwrap().to_owned();
+    assert!(offered("webSearch").contains(r#"value="tavily""#) && offered("webSearch").contains(r#"value="searxng""#));
+    assert!(offered("webFetch").contains(r#"value="tavily""#) && !offered("webFetch").contains("searxng") && !offered("webFetch").contains("exa"));
+    let (status, _, html) = post(web, "action=combo&kind=webFetch&name=pages&models=searxng&strategy=fallback").await;
+    assert!(status == 400 && html.contains("searxng is not a service for this"));
+    assert_eq!(post(web, "action=combo&kind=webSearch&name=find&models=searxng%0Atavily&strategy=round-robin").await.0, 303);
+    let combo = data("/api/combos").await.at("combos").nth(0).clone();
+    assert_eq!((combo.at("kind").text(), combo.at("models")), ("webSearch", &json!(["searxng", "tavily"])));
+    assert_eq!(data("/api/settings").await["comboStrategies"]["find"]["fallbackStrategy"], "round-robin");
+    let page = format!("/dashboard/media-providers/combo/{}", combo.at("id").text());
+    assert!(get(web).await.contains(&page) && !get("/dashboard/combos").await.contains(&format!(r#"data-id="{}""#, combo.at("id").text())));
+    let html = get(&page).await;
+    assert!(html.contains("POST /v1/search") && html.contains(r#"name="query""#) && html.contains("round-robin\" selected"));
+    // The test goes through the combo to its services, which this server cannot reach.
+    let test = format!("action=run-media&id=find&model=find&keyId={}&query=hello&search_type=web&max_results=5", key(&s, &cookie).await);
+    let (status, _, html) = post(&page, &test).await;
+    let said = html.split("role=\"status\">").nth(1).unwrap_or_default().split('<').next().unwrap_or_default().to_owned();
+    assert!(status == 400 && (said.contains("tavily") || said.contains("searxng")), "{status} {said}");
+    let delete = format!("action=delete-combo&id={}", combo.at("id").text());
+    assert_eq!(post(&page, &delete).await.0, 400, "asks first");
+    assert_eq!(post(&page, &format!("{delete}&confirmed=yes")).await.1.as_deref(), Some(web));
+    assert!(data("/api/combos").await.at("combos").items().is_empty());
+}
+
+#[tokio::test]
+async fn pickers_of_combos_offer_what_can_do_the_work() {
+    let s = start(None, &[("INITIAL_PASSWORD", "native-test"), ("PATH", ""), ("RORCHESTRATOR_OFFLINE", "1")]).await;
+    let http = client(None);
+    let cookie = session(&s).await;
+    let res = http.post(s.url("/dashboard/providers/openai")).header("cookie", &cookie).header("origin", s.url(""))
+        .header("content-type", "application/x-www-form-urlencoded").body("action=account&id=openai&name=Main&apiKey=synthetic").send().await.unwrap();
+    assert_eq!(res.status(), 303);
+    let made = http.post(s.url("/api/models/custom")).header("cookie", &cookie)
+        .body(r#"{"providerAlias":"openai","id":"blind-one","type":"llm"}"#).send().await.unwrap();
+    assert_eq!(made.status(), 200);
+    let made = http.post(s.url("/api/models/custom")).header("cookie", &cookie)
+        .body(r#"{"providerAlias":"openai","id":"seeing-one","type":"llm","caps":{"vision":true}}"#).send().await.unwrap();
+    assert_eq!(made.status(), 200);
+    let html = http.get(s.url("/dashboard/combos")).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+    let offered = |id: &str| html.split(&format!(r#"<datalist id="{id}">"#)).nth(1).unwrap().split("</datalist>").next().unwrap();
+    assert!(offered("models").contains("openai/blind-one") && offered("models").contains("openai/seeing-one"));
+    assert!(!offered("models-vision").contains("openai/blind-one") && offered("models-vision").contains("openai/seeing-one"));
+    assert!(!offered("models-audioInput").contains("openai/seeing-one"));
+    assert!(offered("models-router").contains("oc/jev-1.13-free") && !offered("models-router").contains("openai/"));
+    for id in ["models-vision", "models-audioInput"] {
+        assert!(html.contains(&format!(r#"data-models="{id}""#)), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn transcription_passes_speakers_and_times_on() {
+    let seen: Arc<std::sync::Mutex<String>> = Arc::default();
+    let heard = seen.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().fallback(move |body: axum::body::Bytes| async move {
+        *heard.lock().unwrap() = String::from_utf8_lossy(&body).into_owned();
+        r#"{"text":"hello","words":[{"text":"hello","speaker_id":"speaker_0"}]}"#
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let s = start(None, &[("INITIAL_PASSWORD", "native-test"), ("PATH", ""), ("RORCHESTRATOR_OFFLINE", "1")]).await;
+    let http = client(None);
+    let cookie = session(&s).await;
+    let account = json!({"provider": "elevenlabs", "name": "Main", "apiKey": "synthetic", "providerSpecificData": {"baseUrl": format!("http://{address}")}});
+    let made = http.post(s.url("/api/providers")).header("cookie", &cookie).body(account.to_string()).send().await.unwrap();
+    assert!(made.status().is_success(), "{}", made.text().await.unwrap());
+    let path = "/dashboard/media-providers/stt/elevenlabs";
+    let get = async |path: &str| http.get(s.url(path)).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+    let html = get(path).await;
+    for field in ["diarize", "num_speakers", "timestamps_granularity", "tag_audio_events"] {
+        assert!(html.contains(&format!(r#"name="{field}""#)), "{field}");
+    }
+    assert!(!get("/dashboard/media-providers/stt/openai").await.contains("diarize"), "only where the service takes it");
+    let part = |name: &str, value: &str| format!("--sample\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n");
+    let body = part("action", "run-media") + &part("model", "el/scribe_v1") + &part("response_format", "verbose_json")
+        + &part("diarize", "true") + &part("timestamps_granularity", "word") + &part("num_speakers", "")
+        + "--sample\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\nsound\r\n--sample--\r\n";
+    let body = part("keyId", &key(&s, &cookie).await) + &body;
+    let res = http.post(s.url(path)).header("cookie", &cookie).header("origin", s.url(""))
+        .header("content-type", "multipart/form-data; boundary=sample").body(body).send().await.unwrap();
+    let (status, html) = (res.status().as_u16(), res.text().await.unwrap());
+    let sent = seen.lock().unwrap().clone();
+    assert!(status == 200 && html.contains("speaker_0"), "{status} {sent}");
+    for field in ["diarize", "timestamps_granularity", "model_id"] {
+        assert!(sent.contains(&format!("name=\"{field}\"")), "{field}: {sent}");
+    }
+    assert!(!sent.contains("keyId") && !sent.contains("num_speakers"));
 }

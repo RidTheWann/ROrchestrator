@@ -220,6 +220,27 @@ impl Context {
         document(title, &self.localized(shell), self.theme(), self.language())
     }
 
+    /// The page that asked for the sign-in with `?next=`. Only pages of the dashboard can.
+    pub(super) fn next(&self) -> &str {
+        let ours = |path: &&str| path.strip_prefix("/dashboard/").is_some_and(|rest| rest.split('/').all(id));
+        self.query.get("next").map(String::as_str).filter(ours).unwrap_or("/dashboard")
+    }
+
+    /// The sign-in page, or the dashboard for a person who does not have to sign in. A few
+    /// things, such as MITM, need a session even with the login switched off: `?next=` asks
+    /// for the form then.
+    pub(super) fn gate(&self) -> Response {
+        let s = crate::settings().unwrap_or_default();
+        let error = self.query.get("error").map(String::as_str).unwrap_or_default();
+        let open = s.at("requireLogin") == &Value::Bool(false) && error.is_empty() && !self.query.contains_key("next");
+        // `guard.rs` sends a tunnel without access back here.
+        let shut = crate::guard::is_tunnel_host(&self.headers, &s) && !crate::guard::tunnel_access(&s);
+        if !shut && (open || auth::session(&self.headers).is_some()) {
+            return Redirect::to(self.next()).into_response();
+        }
+        self.login(error)
+    }
+
     pub(super) fn login(&self, message: &str) -> Response {
         let s = crate::settings().unwrap_or_default();
         let mode = s.at("authMode").non_empty().unwrap_or("password");

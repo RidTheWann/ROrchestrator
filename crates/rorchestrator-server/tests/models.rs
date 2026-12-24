@@ -142,6 +142,19 @@ async fn same_answers_as_js() {
         let got = String::from_utf8_lossy(&body);
         let want = case.at("answer").text();
         let same_body = got == want || without_live(&got).is_some_and(|g| Some(g) == without_live(want));
+        // 9Router lists its whole catalog while no account is connected. Here a model is only listed when it can answer.
+        let path = case.at("path").text();
+        let lists = case.at("method").eq_str("GET") && path.starts_with("/api/v1") && !path.starts_with("/api/v1beta") && !path.contains("/info");
+        if !same_body && lists && ["empty", "stored, no accounts"].contains(&scenario.as_str()) {
+            let answer = jsval::parse(&got).expect("json");
+            let usable = |m: &Value| ["combo", "oc"].contains(&m.at("owned_by").text());
+            assert!(answer.at("data").items().iter().all(usable), "[{scenario}] {path} {got}");
+            if path == "/api/v1/models" {
+                assert!(answer.at("data").items().iter().any(|m| m.at("owned_by").eq_str("oc")), "[{scenario}] the free models stay");
+            }
+            ok += 1;
+            continue;
+        }
         let same = status == case.at("status").as_u64().unwrap_or(0) as u16
             && same_body
             && json!(cors) == *case.at("cors")
@@ -247,9 +260,14 @@ fn repeated_key_header() {
 }
 
 /// Command Code tells its models to anyone. The recording was made without a network,
-/// so where there is one the list differs in these entries.
+/// so where there is one the list differs in these entries. The efforts of GPT are
+/// those that OpenAI lists, which are more than 9Router knew.
 fn without_live(body: &str) -> Option<Value> {
     let mut body = jsval::parse(body)?;
-    body.get_mut("data")?.as_array_mut()?.retain(|m| !m.at("id").text().starts_with("cmc/"));
+    let models = body.get_mut("data")?.as_array_mut()?;
+    models.retain(|m| !m.at("id").text().starts_with("cmc/"));
+    for m in models.iter_mut().filter(|m| matches!(m.at("owned_by").text(), "cx" | "cgt")) {
+        m.del("thinking_levels");
+    }
     Some(body)
 }

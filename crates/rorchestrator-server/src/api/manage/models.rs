@@ -58,7 +58,7 @@ pub async fn list() -> Response {
                     ("fullModel", Some(full.as_str().into())),
                     ("routedModel", Some(routed.as_str().into())),
                     ("alias", Some(alias_of(&full, m.at("id")))),
-                    ("thinking_levels", thinking(provider, id)),
+                    ("thinking_levels", thinking(provider_of_alias(provider), id)),
                     ("caps", Some(caps(provider, id))),
                 ]));
                 seen.extend([full, routed]);

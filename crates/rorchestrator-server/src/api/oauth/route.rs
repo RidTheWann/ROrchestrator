@@ -121,7 +121,7 @@ pub async fn post(Path((provider, action)): Path<(String, String)>, req: Request
     })
 }
 
-fn listening(provider: &str) -> Option<&'static str> {
+pub(super) fn listening(provider: &str) -> Option<&'static str> {
     LISTENING.into_iter().find(|p| *p == provider)
 }
 

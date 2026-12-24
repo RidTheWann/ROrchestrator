@@ -2,13 +2,7 @@
 use super::*;
 
 fn healthy(account: &Value, now: i64) -> bool {
-    match account.at("testStatus").text() {
-        "success" | "active" => true,
-        "unavailable" => !account.as_object().into_iter().flatten().any(|(key, until)| {
-            key.starts_with("modelLock_") && until.as_i64().or_else(|| jsval::date::parse(until.text())).is_some_and(|t| t > now)
-        }),
-        _ => false,
-    }
+    account::state(account, now).0 == "ok"
 }
 
 #[test]
@@ -86,6 +80,7 @@ pub(in crate::ui) async fn providers(c: &Context, kind: Option<&str>) -> Result<
     let stats = |key: &str, anonymous: bool| {
         let mut count = 0;
         let mut active = 0;
+        let mut bad = 0;
         let mut ready = false;
         for a in accounts
             .at("connections")
@@ -97,6 +92,7 @@ pub(in crate::ui) async fn providers(c: &Context, kind: Option<&str>) -> Result<
             if a.at("isActive") != &Value::Bool(false) {
                 active += 1;
                 ready |= healthy(a, now);
+                bad += usize::from(account::state(a, now).0 == "bad");
             }
         }
         let state = if anonymous || active > 0 {
@@ -112,6 +108,8 @@ pub(in crate::ui) async fn providers(c: &Context, kind: Option<&str>) -> Result<
             "No connections".to_string()
         } else if active == 0 {
             "Inactive".to_string()
+        } else if bad > 0 {
+            format!("{active} connected · {bad} with a problem")
         } else {
             format!("{active} connected")
         };

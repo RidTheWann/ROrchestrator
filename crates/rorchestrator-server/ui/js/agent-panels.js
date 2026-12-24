@@ -122,7 +122,7 @@ const AgentPanels = (() => {
       const row = (name, path, symbol, extra) => el("button", { type: "button", onclick: () => show(path) }, icon(symbol), el("span", skip, name), extra);
       async function show(path) {
         let data;
-        try { data = await api(`/api/agent/folders?path=${encodeURIComponent(path)}`); } catch (e) { return toast(e.message, false); }
+        try { data = await api(`/api/agent/folders?path=${encodeURIComponent(path)}`); } catch (e) { toast(e.message, false); return false; }
         here = data.path;
         where.value = here;
         use.disabled = !data.usable;
@@ -133,9 +133,15 @@ const AgentPanels = (() => {
           ...data.folders.map((f) => row(f.name, f.path, "folder_open", f.git ? el("small", skip, "git") : null)));
         if (!data.folders.length) list.append(el("p", {}, "No folders in here"));
         list.scrollTop = 0;
+        return data.usable;
       }
+      // A path that was typed counts, not the folder that was open before.
+      where.addEventListener("input", () => { use.disabled = !where.value.trim(); });
       where.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); show(where.value.trim()); } });
-      use.addEventListener("click", () => done(here));
+      use.addEventListener("click", async () => {
+        const typed = where.value.trim();
+        if (typed === here || await show(typed)) done(here);
+      });
       none.addEventListener("click", () => done(""));
       make.addEventListener("click", () => {
         const name = el("input", { type: "text", placeholder: "Name of the new folder", "aria-label": "Name of the new folder" });

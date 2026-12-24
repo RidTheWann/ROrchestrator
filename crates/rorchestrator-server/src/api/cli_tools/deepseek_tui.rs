@@ -54,6 +54,10 @@ pub fn status() -> Reply {
     })
 }
 
+pub fn text(url: &str, key: &str, model: &str) -> String {
+    format!("provider = \"openai\"\n\n[providers.openai]\nbase_url = \"{url}\"\napi_key = \"{key}\"\nmodel = \"{model}\"\n")
+}
+
 pub fn apply(body: &[u8]) -> Reply {
     attempt("Failed to update deepseek-tui settings", || {
         let body = parse_body(body)?;
@@ -64,12 +68,7 @@ pub fn apply(body: &[u8]) -> Reply {
         make_dir(&dir())?;
         let key = resolve_api_key(body.at("apiKey"))?;
         let path = join(dir(), "config.toml");
-        let text = format!(
-            "provider = \"openai\"\n\n[providers.openai]\nbase_url = \"{}\"\napi_key = \"{key}\"\nmodel = \"{}\"\n",
-            with_v1(url)?,
-            js_string(model)
-        );
-        write(&path, &text)?;
+        write(&path, &text(&with_v1(url)?, &key, &js_string(model)))?;
         ok(json!({ "success": true, "message": "DeepSeek TUI settings applied successfully!", "configPath": path_text(&path) }))
     })
 }

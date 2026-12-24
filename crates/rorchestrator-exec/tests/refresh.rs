@@ -18,7 +18,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
-const HOSTS: [&str; 20] = [
+const HOSTS: [&str; 21] = [
+    "codewhisperer.us-east-1.amazonaws.com",
     "api.anthropic.com", "oidc.eu-west-1.amazonaws.com", "prod.us-east-1.auth.desktop.kiro.dev",
     "copilot.tencent.com", "www.codebuddy.ai", "api.marscode.com",
     "oauth2.googleapis.com", "aiplatform.googleapis.com", "auth.openai.com", "chatgpt.com",
@@ -26,7 +27,7 @@ const HOSTS: [&str; 20] = [
     "auth.kimi.com", "opencode.ai", "iflow.cn", "account.minimax.cn", "account.minimax.io",
 ];
 
-/// Scripted answers and the requests that got them.
+/// Scripted answers (status, body, header lines) and the requests that got them.
 type Script = Arc<Mutex<(Vec<Value>, Vec<String>)>>;
 
 async fn hosts(listener: TcpListener, acceptor: TlsAcceptor, script: Script) {
@@ -57,7 +58,7 @@ async fn hosts(listener: TcpListener, acceptor: TlsAcceptor, script: Script) {
                     Value::String(s) => s.clone(),
                     other => stringify(other),
                 };
-                let head = "content-type: application/json\r\ncontent-length:";
+                let head = format!("{}content-type: application/json\r\ncontent-length:", reply.nth(2).text());
                 let out = format!("HTTP/1.1 {} X\r\n{head} {}\r\n\r\n{body}", reply.nth(0), body.len());
                 tls.write_all(out.as_bytes()).await.unwrap();
             }
@@ -210,6 +211,87 @@ async fn replay(case: &Value, script: &Script) -> Option<String> {
     (!diff.is_empty()).then(|| format!("{} | {}\n{diff}", case.at("op").text(), case.at("name").text()))
 }
 
+/// An account whose token has ended.
+fn expired(provider: &str, refresh: &str, data: &Value) -> Value {
+    create_provider_connection(&json!({"provider": provider, "authType": "oauth", "name": refresh, "accessToken": "old",
+        "refreshToken": refresh, "expiresAt": "2020-01-01T00:00:00.000Z", "providerSpecificData": data})).unwrap()
+}
+
+/// Google renews the account only with a proof of its key, and may first ask for
+/// a nonce or for the time of its own clock.
+async fn google_ai_plan(script: &Script) {
+    let play = |replies: Vec<Value>| *script.lock().unwrap() = (replies, Vec::new());
+    // The key of RFC 7515, appendix A.3.
+    let key = json!({"kty": "EC", "crv": "P-256", "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+        "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0", "d": "jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI"});
+    let account = expired("google-ai-plan", "plan-old", &json!({"dpopJwk": key, "sub": "1"}));
+    play(vec![
+        json!([400, {"error": "use_dpop_nonce"}, "dpop-nonce: first\r\n"]),
+        json!([400, {"error": "invalid_dpop_proof"}, "date: Tue, 01 Jan 2047 00:00:00 GMT\r\n"]),
+        json!([200, {"access_token": "new", "expires_in": 3599}, "dpop-nonce: second\r\n"]),
+    ]);
+    check_and_refresh_token("google-ai-plan", account.clone()).await;
+    let saved = row(account.at("id").text());
+    assert_eq!((saved.at("accessToken"), saved.at("refreshToken")), (&json!("new"), &json!("plan-old")));
+    assert_eq!(saved.at("providerSpecificData"), &json!({"dpopJwk": key, "sub": "1", "dpopNonce": "second"}));
+
+    let requests = script.lock().unwrap().1.clone();
+    let claims: Vec<Value> = requests.iter().map(|r| {
+        assert!(r.contains("grant_type=refresh_token&refresh_token=plan-old&client_id="), "{r}");
+        let proof = re!(r"dpop: ([\w-]+)\.([\w-]+)\.([\w-]+)", "i").exec(r).expect("a proof");
+        let part = |i: usize| jsval::parse_body(&BASE64_URL_SAFE_NO_PAD.decode(proof.s(i)).unwrap()).unwrap();
+        assert!(part(1).at("jwk").at("d").is_null() && part(1).at("jwk").at("x") == key.at("x"));
+        part(2)
+    }).collect();
+    let nonces: Vec<&Value> = claims.iter().map(|c| c.at("nonce")).collect();
+    assert_eq!(nonces, [&Value::Null, &json!("first"), &json!("first")]);
+    let at = |i: usize| claims[i].at("iat").as_i64().unwrap();
+    assert!(at(0) < 2_000_000_000 && (at(2) - 2_429_913_600).abs() < 60, "{claims:?}");
+    assert_ne!(claims[1].at("jti"), claims[2].at("jti"));
+
+    // Google has ended the sign-in.
+    play(vec![json!([400, {"error": "invalid_grant"}])]);
+    let account = expired("google-ai-plan", "plan-gone", &json!({"dpopJwk": key}));
+    let fresh = rorchestrator_exec::token_refresh::refresh_rejected("google-ai-plan", &account, &Value::Null).await;
+    assert_eq!(fresh, Some(json!({"error": "invalid_grant"})));
+    // An imported token has no key.
+    play(vec![json!([200, {"access_token": "new", "expires_in": 3599}])]);
+    let account = expired("google-ai-plan", "plan-imported", &Value::Null);
+    assert_eq!(check_and_refresh_token("google-ai-plan", account).await["accessToken"], "new");
+    assert!(!script.lock().unwrap().1[0].to_lowercase().contains("dpop:"));
+}
+
+/// A Kiro account that does not know its profile learns it when it is renewed,
+/// and is renewed all the same when nobody names one.
+async fn kiro_profiles(script: &Script) {
+    let tokens = json!([200, {"accessToken": "new", "refreshToken": "next", "expiresIn": 3600}]);
+    let named = json!([200, {"accessToken": "new", "refreshToken": "next", "expiresIn": 3600, "profileArn": "arn:told"}]);
+    let idc = json!({"authMethod": "idc", "clientId": "id", "clientSecret": "secret", "region": "eu-west-1"});
+    let known = json!([200, {"profiles": [{"arn": " "}, {"arn": "arn:found", "profileName": "Team"}]}]);
+    for (name, data, replies, profile, asked) in [
+        ("found", &idc, vec![tokens.clone(), known], json!("arn:found"), 2),
+        ("told", &json!({"authMethod": "google"}), vec![named], json!("arn:told"), 1),
+        ("refused", &idc, vec![tokens.clone(), json!([403, {"message": "no"}])], Value::Null, 2),
+        ("broken", &idc, vec![tokens, json!([200, "<html>"])], Value::Null, 2),
+    ] {
+        *script.lock().unwrap() = (replies, Vec::new());
+        let account = expired("kiro", &format!("kiro-{name}"), data);
+        let used = check_and_refresh_token("kiro", account.clone()).await;
+        for account in [used, row(account.at("id").text())] {
+            assert_eq!((account.at("accessToken"), account.at("refreshToken")), (&json!("new"), &json!("next")), "{name}");
+            assert_eq!(account.at("providerSpecificData").at("profileArn"), &profile, "{name}");
+            assert_eq!(account.at("providerSpecificData").at("clientId"), data.at("clientId"), "{name}");
+        }
+        let requests = script.lock().unwrap().1.clone();
+        assert_eq!(requests.len(), asked, "{name}");
+        if let Some(sent) = requests.get(1) {
+            let sent = normalize(sent);
+            assert!(sent.starts_with("POST /ListAvailableProfiles ") && sent.contains("host: codewhisperer.us-east-1.amazonaws.com"), "{sent}");
+            assert!(sent.contains("authorization: Bearer new") && sent.contains("user-agent: ROrchestrator"), "{sent}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn same_refresh_as_the_js() {
     let key = rcgen::generate_simple_self_signed(HOSTS.map(String::from)).unwrap();
@@ -254,7 +336,7 @@ async fn refresh_child() {
     let standard = json!({"access_token":"new","refresh_token":"next","expires_in":3600});
     let camel = json!({"accessToken":"new","refreshToken":"next","expiresIn":3600});
     let buddy = json!({"code":0,"data":camel});
-    let aws = json!({"authMethod":"idc","clientId":"id","clientSecret":"secret","region":"eu-west-1"});
+    let aws = json!({"authMethod":"idc","clientId":"id","clientSecret":"secret","region":"eu-west-1","profileArn":"arn:mine"});
     for (idx,(provider,host,extra,response)) in [
         ("opencode-zen","opencode.ai",json!({}),standard.clone()),
         ("claude","api.anthropic.com",json!({}),standard.clone()),
@@ -262,7 +344,7 @@ async fn refresh_child() {
         ("codebuddy-cn","copilot.tencent.com",json!({}),buddy.clone()),
         ("codebuddy-intl","www.codebuddy.ai",json!({}),buddy),
         ("kiro","oidc.eu-west-1.amazonaws.com",aws,camel.clone()),
-        ("kiro","prod.us-east-1.auth.desktop.kiro.dev",json!({"authMethod":"social"}),camel),
+        ("kiro","prod.us-east-1.auth.desktop.kiro.dev",json!({"authMethod":"social","profileArn":"arn:mine"}),camel),
         ("trae","api.marscode.com",json!({}),json!({"Result":{"AccessToken":"new","RefreshToken":"next","ExpiresAt":jsval::env::now_ms()/1000+3600}})),
     ].into_iter().enumerate() {
         *script.lock().unwrap() = (vec![json!([200,response])],Vec::new());
@@ -300,6 +382,8 @@ async fn refresh_child() {
             }
         }
     }
+    google_ai_plan(&script).await;
+    kiro_profiles(&script).await;
     rorchestrator_db::close();
     let total = cases.len();
     assert!(differ.is_empty(), "{} of {total} differ\n{}", differ.len(), differ.join("\n"));

@@ -123,7 +123,7 @@
 .metrics>div{padding:.9rem 1.1rem;border-radius:var(--round)}
 .metrics strong{margin-top:.25rem}
 .stack .ref .lg-surface{border-radius:var(--round)}
-.stack .ref .lg-btn.bg-action{background:var(--action)!important}
+.stack .ref .lg-btn.bg-action{background:var(--action)!important;color:var(--on-action)!important}
 .stack .ref h1{font-size:1rem;font-weight:600}
 
 /* Icons: drawn from ui/icons.svg, sized by the font size of their place. */
@@ -184,12 +184,25 @@ label>[data-model]+button.icon{position:absolute;right:.3rem;bottom:.3rem}
 .limit{display:grid;gap:.3rem}.limit+.limit{margin-top:.85rem}
 .limit>div,.limit small{display:flex;justify-content:space-between;gap:.75rem}
 .limit b{font-weight:600;font-variant-numeric:tabular-nums}
+.limit>div{justify-content:flex-start;gap:.15rem}
+.limit>div>span{min-width:0;overflow-wrap:anywhere}
+.limit b{margin-left:auto;padding-left:.5rem}
+.limit>div .icon{margin:-.3rem 0;opacity:0}
+.stack .quota-bar>[type=search]{min-width:12.5rem}
+.quota-card .warn{color:var(--bad)}
+.limit:is(:hover,:focus-within) .icon{opacity:1}
+@media(hover:none){.limit>div .icon{opacity:.7}}
+.quota-card[data-on=false]>:not(header){opacity:.6}
+.away{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin-top:.85rem}
+.stack .away button{padding:.12rem .55rem;font-size:.76rem;font-weight:400;color:var(--color-text-muted)}
 .limit progress{appearance:none;width:100%;height:6px;border:0;border-radius:9px;overflow:hidden;background:var(--color-surface-3)}
 .limit progress::-webkit-progress-bar{background:var(--color-surface-3)}
 .limit progress::-webkit-progress-value{background:#1f9d63;border-radius:9px}
 .limit progress.mid::-webkit-progress-value{background:#c98a14}.limit progress.low::-webkit-progress-value{background:#d0432f}
 .skeleton{height:2.1rem;border-radius:8px;background:var(--color-surface-2);margin-bottom:.5rem}
-#log pre{max-height:calc(100dvh - 13rem);font-size:12px}
+#log pre{max-height:max(14rem,calc(100dvh - 19.5rem));font-size:12px;overflow-anchor:none}
+#log span{display:block}
+#log [data-level=error]{color:var(--bad)}#log [data-level=warn]{color:#8a4600}.dark #log [data-level=warn]{color:#f1b06a}#log [data-level=debug]{color:var(--color-text-muted)}
 .stack .line>details.modal[open],.provider-detail>.line details.modal[open]{flex-basis:auto}
 .stack .modal-panel .subject{font-weight:600;color:var(--color-text-main);overflow-wrap:anywhere}
 .stack .endpoint button.icon{min-width:0}
@@ -220,7 +233,12 @@ label>[data-model]+button.icon{position:absolute;right:.3rem;bottom:.3rem}
 .stack .check input{flex:none;width:1rem;height:1rem;margin:.15rem 0 0}
 .empty .modal{display:inline-block}
 .check small{display:block;font-weight:400}
-.resets{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-top:.75rem}
+.resets{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;margin-top:.75rem}
+.resets>span{display:flex;gap:.4rem}
+.reset-list{overflow:auto;font-size:.84rem}
+.reset-list table{width:100%;border-collapse:collapse}
+.reset-list :is(th,td){padding:.5rem .8rem .5rem 0;border-top:1px solid var(--color-border-subtle);text-align:left}
+.reset-list th{border-top:0;font-weight:500;color:var(--color-text-muted)}
 .fold>summary::-webkit-details-marker{display:none}
 .fold[open]>summary>.material-symbols-outlined:last-child{rotate:180deg}
 .sso-choice input{position:absolute;opacity:0;pointer-events:none}

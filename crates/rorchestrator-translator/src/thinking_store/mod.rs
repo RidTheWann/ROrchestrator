@@ -11,7 +11,7 @@ pub use chat::{
     clean_chat_message, complete_imported_tool_history, isolate_thinking_blocks,
     prepare_signed_turns,
 };
-pub use claude::{claude_signature_match, prepare_claude_turns};
+pub use claude::{Restored, claude_signature_match, prepare_claude_turns, remove_rejected_thinking};
 pub use responses::{prepare_reasoning_input, reject_reasoning_input};
 
 use crate::default_signatures::*;
@@ -62,8 +62,12 @@ pub struct Scope {
     pub translated: bool,
     pub native: bool,
     pub gemini: bool,
+    /// The client sends its thinking back itself: only whom it belongs to is kept.
+    pub signatures_only: bool,
     /// Hash of the history sent, once a `prepare_*` function ran.
     pub prefix: Option<String>,
+    /// Turns that got stored thinking of Claude back.
+    pub restored: Vec<Restored>,
 }
 
 impl Scope {
@@ -160,7 +164,9 @@ pub fn reasoning_scope(a: ScopeArgs) -> Scope {
         replay: capture && allow_history,
         allow_history,
         native,
+        signatures_only: false,
         prefix: None,
+        restored: Vec::new(),
     }
 }
 

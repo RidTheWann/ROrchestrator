@@ -5,6 +5,8 @@ pub(crate) mod base;
 pub mod bedrock;
 pub mod chatgpt;
 pub mod chatgpt_web;
+mod claude;
+mod codebuddy;
 pub mod codex;
 pub mod commandcode;
 pub mod cursor;
@@ -21,7 +23,7 @@ pub mod google;
 pub mod grok_web;
 pub mod grok_web_tools;
 pub mod iflow;
-mod interactions;
+pub(crate) mod interactions;
 pub mod kimchi;
 pub mod kiro;
 mod lines;
@@ -46,11 +48,13 @@ pub mod web_tools;
 pub mod xiaomi_mimo;
 pub mod zed;
 
+use crate::claude_beta::is_official_anthropic_base;
 use crate::error::UpstreamError;
 use crate::gemini_long_decode;
 use crate::http::{ExecError, Response};
 use jsval::{Js, JsMut};
 use rorchestrator_providers::provider::{is_anthropic_compatible, is_openai_compatible};
+use rorchestrator_translator::formats::claude::drop_refused_params;
 use rorchestrator_translator::thinking_store::Scope;
 use serde_json::Value;
 
@@ -75,7 +79,7 @@ pub struct ExecRequest {
     /// The client wants one JSON answer from a provider that only streams
     /// (JS `clientRequestedStreaming === false`).
     pub buffers_json: bool,
-    /// The JS `reasoningScope`, for Codex.
+    /// The JS `reasoningScope` for Codex, `claudeBinding` for Claude.
     pub reasoning_scope: Option<Scope>,
     /// `settings.providerOverrides[provider]`
     pub overrides: Value,
@@ -124,11 +128,11 @@ pub fn may_run_here(provider: &str) -> bool {
 /// OpenCode Zen's free tier, for one, only answers the OpenCode client.
 pub fn runs_here(provider: &str, model: &str, credentials: &Value) -> bool {
     match provider {
-        "kiro" | "qoder" | "qoder-cn" => {
+        "kiro" | "qoder" | "qoder-cn" | "codebuddy-cn" | "codebuddy-intl" => {
             credentials.at("accessToken").non_empty().is_some()
                 || credentials.at("apiKey").non_empty().is_some()
         }
-        "antigravity" | "google-ai-plan" | "grok-cli" | "claude" | "codebuddy-cn" | "codebuddy-intl" | "cursor" => {
+        "antigravity" | "google-ai-plan" | "grok-cli" | "claude" | "cursor" => {
             credentials.at("accessToken").non_empty().is_some()
         }
         "opencode-zen" => opencode_zen::runs_here(model, credentials),
@@ -164,6 +168,7 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
         "bedrock" | "bedrock-xai" => return bedrock::execute(req).await,
         "chatgpt" => return chatgpt::execute(req).await,
         "chatgpt-web" => return Ok(chatgpt_web::execute(req).await),
+        "claude" => return claude::execute(req).await,
         "codex" => return codex::execute(req).await,
         "commandcode" => return commandcode::execute(req).await,
         "cursor" => return cursor::execute(req).await,
@@ -190,7 +195,7 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
     let mut sent = base::execute(&mut req).await?;
     if req.provider == "google-ai-plan" {
         if sent.response.ok() {
-            sent.response = interactions::convert(sent.response, req.model, req.stream).await?;
+            sent.response = interactions::convert(sent.response, req.model, req.stream).await;
         }
         return Ok(sent);
     }
@@ -296,7 +301,7 @@ fn build_headers(req: &ExecRequest, body: &Value, url: &str) -> Value {
     match req.provider.as_str() {
         "kiro" => kiro::headers(&req.credentials, url),
         "antigravity" | "claude" | "google-ai-plan" | "grok-cli" | "codebuddy-cn"
-        | "codebuddy-intl" => delegated::headers(req),
+        | "codebuddy-intl" => delegated::headers(req, body),
         "azure" => small::azure_headers(config, &req.credentials, req.stream),
         "codex" => codex::build_headers(
             &req.credentials,
@@ -345,6 +350,7 @@ fn transform_request(req: &mut ExecRequest) -> Value {
         "antigravity" => return antigravity::transform_request(req),
         "google-ai-plan" => return interactions::request(req),
         "grok-cli" => return delegated::grok(req),
+        "codebuddy-cn" | "codebuddy-intl" => return codebuddy::transform_request(req),
         "commandcode" => return commandcode::transform_request(req.body.clone()),
         "gemini-cli" => {
             return google::gemini_cli_request(&req.model, req.body.clone(), &req.credentials);
@@ -367,6 +373,14 @@ fn transform_request(req: &mut ExecRequest) -> Value {
         &req.credentials,
     );
     match provider {
+        "claude" => drop_refused_params(&mut body, provider),
+        p if is_anthropic_compatible(p) => {
+            let transport = req.credentials.at("runtimeTransport").at("baseUrl");
+            let base = jsval::or(transport, req.credentials.at("providerSpecificData").at("baseUrl"));
+            if is_official_anthropic_base(base.text()) {
+                drop_refused_params(&mut body, provider);
+            }
+        }
         "mistral" => small::mistral_metadata(&mut body),
         "kimchi" => kimchi::clean_request(&req.model, &mut body),
         "xiaomi-mimo" if xiaomi_mimo::is_account_route(&req.model, &req.credentials) => {
@@ -425,6 +439,11 @@ pub fn parse_error(provider: &str, status: u16, body: &str) -> UpstreamError {
         && let Some(error) = antigravity::parse_error(status, body)
     {
         return error;
+    }
+    if provider.starts_with("codebuddy-")
+        && let Some(limit) = codebuddy::parse_error(body)
+    {
+        return limit;
     }
     if provider == "commandcode" {
         return commandcode::parse_error(status, body);

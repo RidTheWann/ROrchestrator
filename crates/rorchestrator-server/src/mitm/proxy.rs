@@ -73,9 +73,10 @@ impl Drop for Running {
     }
 }
 
-/// Bodies pass as they are, and nothing is sent anywhere else.
+/// Bodies pass as they are, and nothing is sent anywhere else. The store of the
+/// system has our own authority, which must not vouch for the real hosts.
 fn client() -> reqwest::ClientBuilder {
-    let b = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none());
+    let b = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).tls_built_in_native_certs(false);
     b.no_gzip().no_brotli().no_deflate().no_zstd().connect_timeout(Duration::from_secs(15))
 }
 

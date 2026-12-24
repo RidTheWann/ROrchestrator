@@ -1,3 +1,82 @@
+# ROrchestrator 1.0.2 (unreleased)
+
+## Features
+- **Chats** can be deleted from the list at the side, with the button that appears on each one.
+- **Effort**: the page of a service offers the levels that its models really have, up to **max** and **ultra**, instead of stopping at high. GPT-6 on Codex has the levels that OpenAI lists. "Ultra" is sent as the highest effort, as Codex does it.
+- **Sign-in** goes on by itself when the service has answered. An address or a code can be pasted, for example when the dashboard is open on another computer.
+- **Accounts** show how they are doing: working, having a break, or what is wrong. **Sign in again** renews an account in place.
+- **Accounts**: add many keys at once, and test, switch, delete or give a proxy to several accounts together.
+- **Azure, Cloudflare, Ollama on another computer, Amazon Polly and Xiaomi** have the fields they need. A key is checked before it is saved, and there is a link to where you get one.
+- **Models** can be tested and their names copied on the page of the service.
+- **Custom providers** can be edited.
+- **Import** from Zed, MiMo Desktop, the MiniMax app and the Command Code CLI on this computer, sign in with a Xiaomi account, and connect GitLab with a token.
+- **Limits**: buttons turn off the accounts that are used up, after a question, and turn on those that have something left. Turned-off accounts are listed too and have a filter.
+- **Limits**: a row can be hidden and shown again, for all accounts of a provider. The choice is saved with the settings and is the same as in 9Router.
+- **Limits**: **Show all** lists every reset of a Codex or Claude account with its state and last day. An OpenDesign account has a field for its Control Key.
+- **Token Saver**: a link opens the page of Headroom itself while it runs on this computer.
+- **Tailscale** can be set up from **Address and keys**. The page shows the link for the sign-in and the one that allows Funnel, waits, and goes on by itself. If Tailscale is not on the computer, it asks and installs it.
+- **API keys** are copied and shown in their row. A key ends in 7, 30 or 90 days or on a day that you choose, also when you edit it. After making a key, the way back leads to your keys.
+- **Web search and fetch** have combos of their own, with a list of the services that fit and a test. They are no longer among the combos of chat models.
+- **Pictures, speech, transcription, embedding and video**: add models that the list lacks. An own speech model of Gemini is used now instead of the default one.
+- **Media pages** can import accounts of Codex and others, and lead to the page where an account is edited.
+- **Transcription** tests can tell speakers apart, give times and mark sounds, where the service can do it.
+- **Apps**: choose the address of ROrchestrator from this computer, the tunnel, Tailscale and addresses you used before.
+- **Apps**: every app has a text to copy for setting up another computer by hand.
+- **Apps**: Cursor, Roo Code, Continue, Amp, Qwen Code and OpenDesign have a guide with the address, a key and a model to copy.
+
+## Fixes
+- Dialogs are visible again when the system allows animations: **Choose folder**, the question before **Full access**, the model picker, **Extensions** and every other confirmation. They were open but transparent.
+- **Choose folder** uses a path that was typed, also without Enter, and leaves out folders that Windows hides.
+- The list of models only has what can answer. Without an account it held the whole catalog instead of the free models.
+- **Antigravity** sign-in sets up a Google project when Google only names a placeholder, instead of ending with "Invalid Google project".
+- **OpenAI** with an API key uses the Responses API for GPT-6, which is the only one that takes "max" and tools together with thinking. A **ChatGPT plan** gets the effort in the field that the service reads.
+- Signing in from another address than `localhost` no longer sends an address that the services refuse.
+- A device sign-in survives a lost connection, and says why a service declined it.
+- **Claude accounts** accept requests of Claude Code that use context management, and models with `[1m]` get their long context. Features that a program asks for by header reach Claude.
+- A **Claude account whose limit is used up** rests until the limit really resets, not only for a few minutes, and is used again within minutes when the limit was reset early. A busy model or a broken connection no longer puts the whole account on hold.
+- **Claude** requests with `top_k`, a low `top_p` or a forced tool together with thinking get an answer instead of error 400.
+- **Claude** keeps its train of thought between tool calls for programs that speak the format of OpenAI. If Claude no longer accepts a stored thought, the request is sent again without it.
+- **CodeBuddy** accounts with an API key can chat, requests carry the ids both sites ask for, and programs that want one answer instead of a stream get it. A used-up CodeBuddy limit is recognized with the time it ends.
+- **Antigravity and Gemini CLI** accounts that were connected without a Google project get it before their first request.
+- A **fusion or smart combo inside another combo** keeps its own strategy instead of just trying its models in order.
+- **Free providers** without an account can change between your proxy pools, in turn or at random.
+- **Google AI plan**: an error at the start of an answer moves the request to the next account. A used-up allowance, too many requests at once and a model that is not in the plan are told apart. Only an account that Google is still setting up is asked again, and conversations with tool calls of another model work.
+- **Google AI plan** accounts keep working after the first hour: they are renewed with the key of the sign-in.
+- **Gemini CLI** sign-ins get a project of their own when Google has not made one yet, instead of an empty one.
+- **Kiro** accounts of an organization (IAM Identity Center) find their profile at sign-in and when they are renewed.
+- **Kiro** accounts that signed in with Google or GitHub in 9Router are renewed too.
+- **Kiro** limits are asked for in two more ways when the first is refused.
+- **Qoder** and **Qoder CN** accounts show their name and email, and signing in again no longer adds the same account twice.
+- **CodeBuddy** accounts with an API key show their limits, and packs that refill are called Daily, Weekly or Monthly.
+- Signing in to Claude or Antigravity may take ten minutes instead of five.
+- Works behind an antivirus or a company proxy that looks into HTTPS: the certificates this computer trusts are trusted too.
+- **Limits**: one expired account no longer leads to the sign-in page. Its card says what is wrong.
+- **Limits** only lists accounts whose provider reports them. Codex rows are called 5h and Weekly, the models of Antigravity are one row per family, balances have their currency, and credits that end or never end say so. **Refresh**, on the page and on each account, asks the provider again.
+- **Test proxy URL**, saving a step of the translator and saving a price keep everything else that is typed on the page.
+- Testing an account or a proxy says **Works**, or **Failed** with the reason, instead of a success with program text.
+- A backup larger than 4 MB can be imported. A form that is too large says so instead of doing nothing.
+- The console log starts at the newest line, follows new ones, stays where you scrolled to, and has a colour per level.
+- Times on the usage pages are in your time zone, with "5m ago" for fresh ones.
+- **Test connection** of an OIDC sign-on uses the secret that is typed. It never appears in the answer.
+- Request details have the request ID and say why PXPIPE left a request alone.
+- Usage by API key shows the masked key beside the name, so that keys with the same name can be told apart.
+- The sign-in page leads on to the dashboard when nobody has to sign in. MITM, backups and shutting down ask for it when they need it.
+- Auto-ping fills in the time zone of your browser.
+- The main buttons in Settings and in dialogs show their label again.
+- **Tunnel** and **Tailscale** open only with login on, a password of your own and API keys required. The page says what is missing, and the server refuses as well. A new switch decides whether the dashboard opens at these addresses.
+- The address of the tunnel is the lasting one, ends in `/v1` and has a copy button. The same for Tailscale.
+- **Combos**: the pickers of the smart router and of the vision and audio adapter offer only models that can do this work.
+- **Apps**: the page of an app shows what is set in it now, and **Apply settings** changes only what you change. Before, Droid, Pi, OpenCode, Copilot and Claude Cowork kept a single model, Open Claw, OpenCode and Grok Build lost the models of their agents, and Claude Cowork its MCP servers. The key and the address in use stay selected.
+- **Apps**: Factory Droid, Grok Build, JCode and GitHub Copilot recognise the settings that 9Router wrote. Apply and Reset take them over.
+- **GitHub Copilot** gets the right address and its card shows whether it is connected. Before, every request ended with error 404.
+- **Apps**: a comment or a comma too many in the settings file of an app no longer makes it “Not installed”. A file that cannot be changed safely stays as it is, and the page names the file, the line and the problem.
+- Starting while the port is in use, or with a database that cannot be opened, says so in the terminal and what to do. On Windows this also works when the desktop program has the port.
+- The data of 9Router is used as long as the folder of ROrchestrator has no database. An empty folder no longer leads to an empty dashboard.
+- `HOSTNAME` only sets the address to listen on when it is an IP address or `localhost`. Many Linux systems put the name of the computer there.
+- `rorchestrator connect` accepts `host:20128` and a copied dashboard link, uses the model that the server has for each tool, and keeps a copy of every file as it was before (`.bak-rorchestrator`).
+- **MITM** names the program that uses port 443 and can end it after a question.
+- The menu in the terminal tells when there is a new version. **Hide to Tray** no longer needs `--host 127.0.0.1`: it asks first when other devices would lose the connection. When the desktop program is missing, it says where to get it.
+
 # ROrchestrator 1.0.1 (2026-12-24)
 
 ## Fixes

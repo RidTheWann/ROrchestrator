@@ -40,6 +40,8 @@ RO.on("form.sso", (form) => {
       const body = saml
         ? { samlEntryPoint: value("samlEntryPoint"), samlIssuer: value("samlIssuer"), samlCert: value("samlCert") }
         : { issuerUrl: value("oidcIssuerUrl"), clientId: value("oidcClientId"), scopes: value("oidcScopes") || "openid profile email" };
+      // What is typed; without it the server takes the saved one.
+      if (!saml && value("oidcClientSecret")) body.clientSecret = value("oidcClientSecret");
       const answer = await api(`/api/auth/${saml ? "saml" : "oidc"}/test`, { method: "POST", body });
       if (!answer.ok) throw new Error(answer.error || t("Connection test failed"));
       say(answer.message || `${t("Connection OK.")} ${answer.issuerUrl || ""}`, true);

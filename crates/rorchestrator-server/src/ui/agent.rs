@@ -109,7 +109,8 @@ fn history(who: &Who, current: &str) -> String {
         let marker = if id == current { r#" aria-current="page""# } else { "" };
         let busy = if chat.at("busy").truthy() { r#"<i class="busy" title="Working"></i>"# } else { "" };
         let title = chat.at("title").non_empty().unwrap_or("Untitled");
-        write!(html, r#"<a href="{PATH}?thread={}" title="{1}"{marker}><span>{1}</span><small>{2}</small>{busy}</a>"#, esc(id), esc(title), esc(folder)).unwrap();
+        // The button needs scripts; without them the open chat has one in its header.
+        write!(html, r#"<div class="agent-row"><a href="{PATH}?thread={0}" title="{1}"{marker}><span>{1}</span><small>{2}</small>{busy}</a><button type="button" class="agent-icon" data-remove="{0}" aria-label="Delete chat" title="Delete chat">{3}</button></div>"#, esc(id), esc(title), esc(folder), icon("delete")).unwrap();
     }
     if html.is_empty() { "<p>Your conversations will appear here.</p>".into() } else { html }
 }
@@ -134,7 +135,7 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
         <div class="agent-brand"><strong>Chats</strong>
         <a class="agent-icon" id="theme-toggle" href="?theme={next}{theme}" aria-label="Switch to {next} mode" title="Switch to {next} mode">{theme_icon}</a><button type="button" class="agent-icon" popovertarget="look" aria-haspopup="dialog" aria-label="Appearance" title="Appearance">{palette}</button></div>
         <a class="agent-new" href="{PATH}">{add}New chat</a>
-        <input class="agent-search" type="search" aria-label="Search chats" placeholder="Search chats" data-filter=".agent-recent a">
+        <input class="agent-search" type="search" aria-label="Search chats" placeholder="Search chats" data-filter=".agent-row">
         <nav class="agent-recent" aria-label="Recent chats">{chats}</nav>
         </aside>
         <main class="agent-main"><header><a class="agent-icon" id="agent-toggle" href="#agent-side" aria-label="Toggle sidebar" title="Toggle sidebar (Ctrl+B)">{menu}</a><h1>{title}</h1><div class="agent-tools"></div>"##,

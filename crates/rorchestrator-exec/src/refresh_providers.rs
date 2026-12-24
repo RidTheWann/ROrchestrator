@@ -2,7 +2,10 @@
 //! each OAuth provider served here.
 
 pub mod cursor;
+pub(crate) mod google_ai_plan;
 pub(crate) mod subscription;
+
+pub use subscription::{kiro_profile, kiro_profiles};
 
 use crate::attribution::kimi_headers;
 use crate::http::{ExecError, Redirect, Request, Response, fetch};

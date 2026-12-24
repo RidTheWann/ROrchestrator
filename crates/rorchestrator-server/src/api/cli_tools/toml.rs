@@ -28,7 +28,7 @@
 //! OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 use super::Result;
-use super::config::{ARRAY, DATE, NUMBER, entries, type_error};
+use super::config::{ARRAY, DATE, NUMBER, entries, type_error, unreadable};
 use super::files::read_if_any;
 use jsval::{Js, Map, Value, date, json, num, re, text};
 use std::cell::Cell;
@@ -152,7 +152,8 @@ fn current<'a>(root: &'a mut Node, path: &[String]) -> Option<&'a mut Node> {
 /// The TOML in a file; `None` when it cannot be read or is no TOML.
 pub fn load(path: &Path) -> Result<Option<Document>> {
     let Some(text) = read_if_any(path)? else { return Ok(None) };
-    parse(&text)?.map(Some).ok_or_else(|| type_error("Invalid TOML. File left unchanged."))
+    let parsed = parse(&text).map_err(|e| unreadable(path, &e.message))?;
+    parsed.map(Some).ok_or_else(|| unreadable(path, "is not valid TOML"))
 }
 
 /// `parseTOML(text)`; `None` where the JS throws.
@@ -160,7 +161,7 @@ pub fn parse(source: &str) -> Result<Option<Document>> {
     let p = Parser { s: source, b: source.as_bytes(), too_deep: Cell::new(false) };
     match document(source, &p) {
         // Taken for no TOML, the file would be written over.
-        None if p.too_deep.get() => Err(type_error("nested too deeply")),
+        None if p.too_deep.get() => Err(type_error("is nested too deeply")),
         found => Ok(found),
     }
 }
@@ -572,7 +573,9 @@ pub fn stringify(doc: &Document) -> Result<String> {
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    Ok(format!("{}{text}{}", doc.start, doc.end))
+    // The text has its own end of line: without this the file would grow with every save.
+    let end = doc.end.strip_prefix("\r\n").or_else(|| doc.end.strip_prefix('\n')).unwrap_or(&doc.end);
+    Ok(format!("{}{text}{end}", doc.start))
 }
 
 fn bare_or_quoted(key: &str) -> String {
