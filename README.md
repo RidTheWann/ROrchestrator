@@ -176,9 +176,12 @@ The update endpoint does not install upstream npm packages.
 ROrchestrator stands on the work of these projects. They belong to their authors, who are not connected with ROrchestrator.
 
 - [9Router](https://github.com/decolua/9router) by decolua and contributors: the project this one was forked from
-- [RTK](https://github.com/rtk-ai/rtk), [Headroom](https://github.com/headroomlabs-ai/headroom),
-  [Caveman](https://github.com/JuliusBrussee/caveman) by Julius Brussee, [Ponytail](https://github.com/DietrichGebert/ponytail)
-  by Dietrich Gebert and [PXPIPE](https://github.com/teamchong/pxpipe): the ideas and the methods of Token Saver
+- The ideas and the methods of Token Saver:
+  - [RTK](https://github.com/rtk-ai/rtk) by RTK AI Labs
+  - [Headroom](https://github.com/headroomlabs-ai/headroom) by Headroom Labs and contributors
+  - [Caveman](https://github.com/JuliusBrussee/caveman) by Julius Brussee
+  - [Ponytail](https://github.com/DietrichGebert/ponytail) by Dietrich Gebert
+  - [PXPIPE](https://github.com/teamchong/pxpipe) by teamchong and contributors
 - [REA](https://github.com/morluto/rea) (MIT): the guidance behind **REA allow**
 - [Lucide](https://lucide.dev) (ISC): the icons
 - The leaderboards [LMArena](https://arena.ai), [Artificial Analysis](https://artificialanalysis.ai),
