@@ -172,7 +172,8 @@ pub async fn run(ctx: &Arc<Ctx>, mut body: Value, provider: &str, model: &str, m
 
     let asked_stream = body.at("stream") == &Value::Bool(true)
         || matches!(source, formats::ANTIGRAVITY | formats::GEMINI | formats::GEMINI_CLI);
-    let forces_stream = provider == "kiro" || provider_config(provider).at("forceStream") == &Value::Bool(true);
+    let forces_stream = matches!(provider, "kiro" | "opencode-zen")
+        || provider_config(provider).at("forceStream") == &Value::Bool(true);
     let tool = client::detect_tool(&ctx.headers, &body);
     let kind = model_type(&alias, model);
     let makes_images = kind == Some("imageGen") || re!("image|imagen|image-generation", "i").test(model);

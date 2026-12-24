@@ -48,7 +48,7 @@ async fn upstream(State(seen): State<Seen>, headers: HeaderMap, uri: Uri, body: 
     let path = headers.get("x-relay-path").map_or(uri.path(), |v| v.to_str().unwrap()).to_string();
     let asked = Asked { path: path.clone(), headers, body: jsval::parse_body(&body).unwrap_or_default() };
     if path.starts_with("/api/oauth/usage") {
-        let used = if asked.token() == "back" { 10 } else { 100 };
+        let used = if asked.token() == "sk-ant-oat01-back" { 10 } else { 100 };
         return axum::Json(json!({"five_hour": {"utilization": used}, "seven_day": {"utilization": 20}, "seven_day_sonnet": {"utilization": 100}})).into_response();
     }
     if !path.contains("/messages") && !path.contains("/completions") && !path.ends_with("/systemone") {
@@ -76,7 +76,7 @@ fn claude(asked: &Asked) -> Response {
     };
     let unified = |name: &str| http::HeaderName::try_from(format!("anthropic-ratelimit-unified-{name}")).unwrap();
     match (asked.token(), asked.model()) {
-        ("one", "claude-haiku-4-5") => {
+        ("sk-ant-oat01-one", "claude-haiku-4-5") => {
             let mut out = refuse(StatusCode::TOO_MANY_REQUESTS, "This request would exceed your account's rate limit.");
             let reset = (now_ms() / 1000 + 7200).to_string();
             for (name, value) in [("status", "rejected"), ("5h-status", "rejected"), ("7d-status", "allowed"), ("5h-reset", &reset)] {
@@ -166,7 +166,7 @@ async fn accounts_and_nested_combos() {
         account(json!({"provider": provider, "name": token, "authType": if key == "apiKey" { "apikey" } else { "oauth" }, "isActive": true,
             key: token, "providerSpecificData": {"proxyPoolId": pool, "baseUrl": format!("{base}/zen/v1/systemone")}}))
     };
-    let claude: Vec<String> = ["one", "two"].iter().map(|t| add("claude", "accessToken", t)).collect();
+    let claude: Vec<String> = ["sk-ant-oat01-one", "sk-ant-oat01-two"].iter().map(|t| add("claude", "accessToken", t)).collect();
     let buddy = add("codebuddy-cn", "apiKey", "sk-cn");
     add("codebuddy-intl", "apiKey", "sk-intl");
     add("opencode-zen", "apiKey", "sk-zen");
@@ -211,11 +211,11 @@ async fn claude_headers(t: &Test) {
     assert_eq!(status, 200, "{answer}");
     let asked = t.took().remove(0);
     let flags: Vec<&str> = asked.header("anthropic-beta").split(',').collect();
-    for flag in ["oauth-2025-04-20", "context-1m-2025-08-07", "context-management-2025-06-27", "new-feature-2027-01-01"] {
+    for flag in ["claude-code-20250219", "oauth-2025-04-20", "context-1m-2025-08-07", "context-management-2025-06-27", "new-feature-2027-01-01"] {
         assert!(flags.contains(&flag), "{flag}: {flags:?}");
     }
-    assert!(!flags.iter().any(|f| f.starts_with("claude-code")), "{flags:?}");
-    assert_eq!((asked.model(), asked.header("user-agent")), ("claude-sonnet-4-5", "ROrchestrator"));
+    assert_eq!(asked.model(), "claude-sonnet-4-5");
+    assert!(asked.header("user-agent").starts_with("claude-cli/"), "{}", asked.header("user-agent"));
     // A forced tool does not go with thinking, and top_k with no current model.
     for gone in ["thinking", "top_k"] {
         assert!(!asked.body.has(gone), "{gone}: {}", asked.body);
@@ -258,7 +258,7 @@ async fn claude_limits(t: &Test, claude: &[String], add: &dyn Fn(&str, &str, &st
     // The shared allowance: the next account, and a lock until it really returns.
     let (status, answer) = t.chat("claude/claude-haiku-4-5").await;
     let asked: Vec<String> = t.took().iter().map(|a| a.token().to_string()).collect();
-    assert_eq!((status, asked), (200, vec!["one".into(), "two".into()]), "{answer}");
+    assert_eq!((status, asked), (200, vec!["sk-ant-oat01-one".into(), "sk-ant-oat01-two".into()]), "{answer}");
     assert_eq!(locked_for(&claude[0], "claude-haiku-4-5"), Some(120));
 
     // The limit of one model says nothing about the account.
@@ -271,7 +271,7 @@ async fn claude_limits(t: &Test, claude: &[String], add: &dyn Fn(&str, &str, &st
     for id in claude {
         update_provider_connection(id, &json!({"isActive": false})).unwrap();
     }
-    let back = add("claude", "accessToken", "back");
+    let back = add("claude", "accessToken", "sk-ant-oat01-back");
     let until = date::iso(now_ms() + 5 * 3_600_000);
     update_provider_connection(&back, &json!({"modelLock_claude-haiku-4-5": until, "errorCode": 429, "testStatus": "unavailable"})).unwrap();
     let (status, answer) = t.chat("claude/claude-haiku-4-5").await;

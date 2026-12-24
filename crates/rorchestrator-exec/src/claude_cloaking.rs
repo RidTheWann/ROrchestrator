@@ -626,8 +626,18 @@ pub fn apply_claude_request_headers(
         headers.set("Accept", "application/json");
         headers.set("Accept-Encoding", "gzip, deflate, br, zstd");
     }
+    let context_marker = credentials.at("_contextMarker").text();
+    let beta_model = if !context_marker.is_empty() && !model.contains('[') {
+        if context_marker.starts_with('[') {
+            format!("{model}{context_marker}")
+        } else {
+            format!("{model}[{context_marker}]")
+        }
+    } else {
+        model.to_string()
+    };
     let beta = select_claude_beta(
-        model,
+        &beta_model,
         body,
         ClaudeBetaOptions {
             oauth,
@@ -1447,5 +1457,21 @@ mod tests {
         );
         assert!(beta.contains(ANTHROPIC_BETA_OAUTH));
         assert!(beta.contains(ANTHROPIC_BETA_EFFORT));
+    }
+
+    #[test]
+    fn apply_claude_request_headers_honors_context_marker() {
+        for marker in ["1m", "[1m]"] {
+            let mut headers = json!({});
+            let creds = json!({
+                "accessToken": "sk-ant-oat01-test",
+                "_contextMarker": marker,
+                "rawHeaders": {},
+            });
+            apply_claude_request_headers(&mut headers, "claude", "claude-sonnet-4-5", &json!({}), &creds);
+            let beta = headers.at("Anthropic-Beta").text();
+            assert!(beta.contains(ANTHROPIC_BETA_OAUTH), "{marker}: {beta}");
+            assert!(beta.contains(ANTHROPIC_BETA_CONTEXT_1M), "{marker}: {beta}");
+        }
     }
 }

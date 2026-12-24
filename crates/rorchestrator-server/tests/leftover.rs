@@ -110,6 +110,16 @@ async fn provider(State(seen): State<Seen>, headers: HeaderMap, uri: Uri, body: 
         return ([("content-type", "text/event-stream")], sse).into_response();
     }
     if path.split('?').next().unwrap().ends_with("/messages") {
+        if stream {
+            let ev = |t: &str, v: Value| format!("event: {t}\ndata: {v}\n\n");
+            let sse = ev("message_start", json!({"type": "message_start", "message": {"id": "m", "type": "message", "role": "assistant", "model": model, "content": [], "stop_reason": null, "usage": {"input_tokens": 1, "output_tokens": 0}}}))
+                + &ev("content_block_start", json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}))
+                + &ev("content_block_delta", json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hi from zen"}}))
+                + &ev("content_block_stop", json!({"type": "content_block_stop", "index": 0}))
+                + &ev("message_delta", json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}))
+                + &ev("message_stop", json!({"type": "message_stop"}));
+            return ([("content-type", "text/event-stream")], sse).into_response();
+        }
         return axum::Json(json!({"id": "m", "type": "message", "role": "assistant", "model": model, "stop_reason": "end_turn",
             "content": [{"type": "text", "text": "hi from zen"}], "usage": {"input_tokens": 1, "output_tokens": 1}}))
         .into_response();
@@ -223,6 +233,8 @@ fn seed(upstream: u16) -> (String, String) {
             "projectId":"my-project","accessToken":format!("demo-{provider}"),
             "providerSpecificData":{"proxyPoolId":pool,"projectId":"my-project"}}));
     }
+    // An API-key-only Cursor account is unsupported (Cursor requires OAuth accessToken).
+    add(json!({"provider": "cursor", "authType": "apikey", "name": "cursor-key", "apiKey": "sk-cursor", "isActive": true}));
     // Test the Console separately with the API key disabled.
     add(json!({"provider": "opencode-zen", "authType": "oauth", "name": "console", "accessToken": "console-token", "priority": 1,
         "refreshToken": "console-refresh", "isActive": false, "providerSpecificData": {"proxyPoolId": pool, "baseUrl": format!("{base}/zen/v1/systemone")}}));
@@ -231,16 +243,16 @@ fn seed(upstream: u16) -> (String, String) {
 
     let mut strategies = json!({});
     for (name, members, strategy) in [
-        ("next", vec!["opencode-zen/glm-5-free", "n/ok"], json!({})),
-        ("node-first", vec!["n/bad-1", "opencode-zen/glm-5-free"], json!({})),
-        ("none", vec!["opencode-zen/glm-5-free", "opencode-zen/glm-5-free"], json!({})),
+        ("next", vec!["cursor/default", "n/ok"], json!({})),
+        ("node-first", vec!["n/bad-1", "cursor/default"], json!({})),
+        ("none", vec!["cursor/default", "cursor/default"], json!({})),
         ("outer", vec!["none", "n/ok"], json!({})),
-        ("app-fails", vec!["opencode-zen/x-down", "n/ok"], json!({})),
-        ("turns", vec!["opencode-zen/glm-5-free", "n/ok"], json!({"fallbackStrategy": "round-robin"})),
-        ("smart", vec!["opencode-zen/glm-5-free", "n/ok"], json!({"fallbackStrategy": "smart"})),
-        ("panel", vec!["opencode-zen/glm-5-free", "n/a", "n/b"], json!({"fallbackStrategy": "fusion", "judgeModel": "opencode-zen/glm-5-free"})),
-        ("panel-of-two", vec!["opencode-zen/glm-5-free", "n/a"], json!({"fallbackStrategy": "fusion"})),
-        ("zen-free", vec!["opencode-zen/glm-5-free", "n/ok"], json!({})),
+        ("app-fails", vec!["cursor/x-down", "n/ok"], json!({})),
+        ("turns", vec!["cursor/default", "n/ok"], json!({"fallbackStrategy": "round-robin"})),
+        ("smart", vec!["cursor/default", "n/ok"], json!({"fallbackStrategy": "smart"})),
+        ("panel", vec!["cursor/default", "n/a", "n/b"], json!({"fallbackStrategy": "fusion", "judgeModel": "cursor/default"})),
+        ("panel-of-two", vec!["cursor/default", "n/a"], json!({"fallbackStrategy": "fusion"})),
+        ("zen-free", vec!["cursor/default", "n/ok"], json!({})),
     ] {
         rorchestrator_db::combos::create_combo(&json!({"name": name, "models": members})).unwrap();
         strategies[name] = strategy;
@@ -250,7 +262,7 @@ fn seed(upstream: u16) -> (String, String) {
         "requireApiKey": false,
         "comboStrategies": strategies,
         "capacityAdapter": {
-            "vision": {"enabled": true, "roundRobin": false, "models": ["opencode-zen/glm-5-free"]}
+            "vision": {"enabled": true, "roundRobin": false, "models": ["cursor/default"]}
         }
     })).unwrap();
     (qoder, on_node)
@@ -277,7 +289,7 @@ async fn combos_skip_unsupported_accounts_and_never_forward() {
         rorchestrator_db::connections::update_provider_connection(account.at("id").text(), &json!({"isActive":enabled})).unwrap();
     }
     zen(&gateway,&upstream,"console-token").await;
-    let (status,_) = gateway.chat("opencode-zen/glm-5-free").await;
+    let (status,_) = gateway.chat("cursor/default").await;
     assert_eq!(status,501);
     assert!(took(&upstream).is_empty());
     assert!(took(&app).is_empty());
@@ -286,8 +298,8 @@ async fn combos_skip_unsupported_accounts_and_never_forward() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-const ZEN_UNAVAILABLE: &str =
-    "This opencode-zen account or model does not support this connection type. Check the provider and authentication settings.";
+const CURSOR_UNAVAILABLE: &str =
+    "This cursor account or model does not support this connection type. Check the provider and authentication settings.";
 
 async fn without(g: &Gateway, upstream: &Seen, cursor: &str, node: &str) {
     let message = |text: &str| jsval::parse(text).unwrap().at("error").at("message").text().to_string();
@@ -339,17 +351,17 @@ async fn without(g: &Gateway, upstream: &Seen, cursor: &str, node: &str) {
     assert_eq!(sent["messages"], json!([{"role": "system", "content": "be brief"}, {"role": "user", "content": "hello"}]));
 
     // A chat, from every kind of client.
-    for model in ["opencode-zen/glm-5-free", "ocz/glm-5-free", "opencode-zen/glm-5-free[1m]"] {
+    for model in ["cursor/default", "cu/default", "cursor/default[1m]"] {
         for path in ["/v1/chat/completions", "/v1/messages", "/v1/responses"] {
             let (status, text) = g.post(path, &chat(model)).await;
-            assert_eq!((status, message(&text).as_str()), (501, ZEN_UNAVAILABLE), "{path} {model}");
+            assert_eq!((status, message(&text).as_str()), (501, CURSOR_UNAVAILABLE), "{path} {model}");
         }
     }
-    let (_, text) = g.post("/v1/api/chat", &chat("opencode-zen/glm-5-free")).await;
+    let (_, text) = g.post("/v1/api/chat", &chat("cursor/default")).await;
     assert!(!text.contains("here"), "{text}");
     let gemini = json!({"contents": [{"role": "user", "parts": [{"text": "hello"}]}]});
-    let (status, text) = g.post("/v1beta/models/opencode-zen/glm-5-free:generateContent", &gemini).await;
-    assert!(status == 501 && text.contains(ZEN_UNAVAILABLE), "{status} {text}");
+    let (status, text) = g.post("/v1beta/models/cursor/default:generateContent", &gemini).await;
+    assert!(status == 501 && text.contains(CURSOR_UNAVAILABLE), "{status} {text}");
     assert!(took(upstream).is_empty());
 
     // Combos go on without it.
@@ -377,26 +389,30 @@ async fn without(g: &Gateway, upstream: &Seen, cursor: &str, node: &str) {
     let (status, text) = g.chat("node-first").await;
     assert!(status == 400 && text.contains("node refused"), "{status} {text}");
     let (status, text) = g.chat("none").await;
-    assert_eq!((status, message(&text).as_str()), (501, ZEN_UNAVAILABLE));
-    // Nor by the free models that are tried for an image.
+    assert_eq!((status, message(&text).as_str()), (501, CURSOR_UNAVAILABLE));
+    // Nor by the unsupported models that are tried for an image.
     let mut image = chat("n/down");
     image["messages"][0]["content"] = json!([{"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]);
     let (status, text) = g.post("/v1/chat/completions", &image).await;
     assert!(status == 503 && text.contains("node is down"), "{status} {text}");
     took(upstream);
 
-    // Zen: the account with a key serves paid models as a plain client.
+    // Zen: paid models and free-tier models run natively per 9Router's opencode-zen.js.
     zen(g, upstream, "sk-zen").await;
     let (status, text) = g.chat("opencode-zen/glm-5-free").await;
-    assert_eq!((status, message(&text).as_str()), (501, ZEN_UNAVAILABLE));
-    assert!(took(upstream).is_empty());
+    assert!(status == 200 && text.contains("glm-5-free here"), "{status} {text}");
+    let asked = took(upstream);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].header("authorization"), "Bearer public");
+    assert!(asked[0].header("x-opencode-request").starts_with("msg_"), "{}", asked[0].header("x-opencode-request"));
 
     // Other endpoints.
     let question = |model: &str| json!({"model": model, "state": "s", "questions": {"q": {"type": "boolean"}}});
     let (status, text) = g.post("/v1/systemone", &question("opencode/jev-1.13-free")).await;
     assert!(status == 501 && message(&text).starts_with("This opencode account or model does not support"), "{status} {text}");
     let (status, text) = g.post("/v1/systemone", &question("ocz/jev-1.13-free")).await;
-    assert_eq!((status, message(&text).as_str()), (501, ZEN_UNAVAILABLE));
+    assert!(status == 200 && text.contains("yes"), "{status} {text}");
+    took(upstream);
     let (status, text) = g.post("/v1/systemone", &question("ocz/jev-1.13")).await;
     let asked = took(upstream);
     assert!(status == 200 && text.contains("yes") && asked.len() == 1, "{status} {text}");
@@ -437,11 +453,11 @@ async fn zen(g: &Gateway, upstream: &Seen, expected: &str) {
         assert_eq!((asked.header("x-relay-target"), asked.header("x-relay-path")), ("https://opencode.ai", path), "{model}");
         let key = if model.starts_with("claude") { asked.header("x-api-key") } else { asked.header("authorization") };
         assert_eq!(key.trim_start_matches("Bearer "), expected, "{model}");
-        // Nothing that poses as the OpenCode client, and no tools of its own.
-        let names: Vec<&str> = asked.headers.keys().map(|k| k.as_str()).filter(|k| k.contains("opencode")).collect();
-        assert!(names.is_empty() && !asked.header("user-agent").contains("opencode"), "{model}: {:?}", asked.headers);
-        assert!(!asked.json().at("tools").truthy(), "{model}: {}", asked.json());
-        // The Responses endpoint is always asked for a stream, as in OpenCode Go.
-        assert_eq!(asked.json().at("stream").truthy(), path.ends_with("/responses"), "{model}");
+        // Matches 9Router's opencode-zen.js: session/client headers, fingerprint tools, stream: true.
+        assert!(asked.header("x-opencode-session").starts_with("ses_"), "{model}: {:?}", asked.headers);
+        assert!(!asked.header("x-opencode-client").is_empty(), "{model}: {:?}", asked.headers);
+        assert!(asked.header("user-agent").contains("opencode/"), "{model}: {:?}", asked.headers);
+        assert!(asked.json().at("tools").is_array(), "{model}: {}", asked.json());
+        assert_eq!(asked.json().at("stream").truthy(), true, "{model}: {}", asked.json());
     }
 }

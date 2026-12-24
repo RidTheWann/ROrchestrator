@@ -618,6 +618,122 @@ fn responses_json_to_client(r: Value, model: &str, source: &str, names: &ToolNam
     }
 }
 
+/// Collect an Anthropic Messages SSE stream into a single Messages JSON object.
+fn claude_sse_to_json(raw: &str, fallback_model: &str) -> Result<Value, (u16, String)> {
+    let mut id = Value::Null;
+    let mut model = if fallback_model.is_empty() { Value::from("claude") } else { Value::from(fallback_model) };
+    let mut stop_reason = Value::from("end_turn");
+    let mut usage = json!({});
+    let mut blocks: BTreeMap<usize, Value> = BTreeMap::new();
+    let mut partial_json: BTreeMap<usize, String> = BTreeMap::new();
+    let mut saw_event = false;
+
+    for line in raw.split('\n') {
+        let Some(data) = jsval::trim(line).strip_prefix("data:").map(jsval::trim) else { continue };
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Some(c) = parse(data) else { continue };
+        if c.at("type").eq_str("error") || c.at("error").truthy() {
+            let err = c.at("error");
+            let status = err.at("status").as_u64().or_else(|| err.at("code").as_u64()).unwrap_or(502) as u16;
+            let status = if (400..=599).contains(&status) { status } else { 502 };
+            let msg = err.at("message").non_empty()
+                .or_else(|| err.as_str())
+                .unwrap_or("Upstream streaming error")
+                .to_string();
+            return Err((status, msg));
+        }
+        saw_event = true;
+        let idx = c.at("index").as_u64().unwrap_or(0) as usize;
+        match c.at("type").text() {
+            "message_start" => {
+                let m = c.at("message");
+                if m.at("id").truthy() {
+                    id = m.at("id").clone();
+                }
+                if m.at("model").truthy() {
+                    model = m.at("model").clone();
+                }
+                if let Some(obj) = m.at("usage").as_object() {
+                    for (k, v) in obj {
+                        if v.truthy() || !usage.has(k) {
+                            usage.set(k, v.clone());
+                        }
+                    }
+                }
+            }
+            "content_block_start" => {
+                if c.at("content_block").is_object() {
+                    blocks.insert(idx, c.at("content_block").clone());
+                }
+            }
+            "content_block_delta" => {
+                let d = c.at("delta");
+                match d.at("type").text() {
+                    "text_delta" => {
+                        let block = blocks.entry(idx).or_insert_with(|| json!({"type": "text", "text": ""}));
+                        let mut s = js_string(block.at("text"));
+                        s.push_str(d.at("text").text());
+                        block.set("text", s);
+                    }
+                    "thinking_delta" => {
+                        let block = blocks.entry(idx).or_insert_with(|| json!({"type": "thinking", "thinking": ""}));
+                        let mut s = js_string(block.at("thinking"));
+                        s.push_str(d.at("thinking").text());
+                        block.set("thinking", s);
+                    }
+                    "signature_delta" => {
+                        let block = blocks.entry(idx).or_insert_with(|| json!({"type": "thinking", "thinking": ""}));
+                        let mut s = js_string(block.at("signature"));
+                        s.push_str(d.at("signature").text());
+                        block.set("signature", s);
+                    }
+                    "input_json_delta" => {
+                        partial_json.entry(idx).or_default().push_str(d.at("partial_json").text());
+                    }
+                    _ => {}
+                }
+            }
+            "message_delta" => {
+                let sr = c.at("delta").at("stop_reason");
+                if sr.truthy() {
+                    stop_reason = sr.clone();
+                }
+                if let Some(obj) = c.at("usage").as_object() {
+                    for (k, v) in obj {
+                        if v.truthy() || !usage.has(k) {
+                            usage.set(k, v.clone());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !saw_event {
+        return Err((502, "Invalid SSE response for non-streaming request".into()));
+    }
+    let mut content = Vec::with_capacity(blocks.len());
+    for (idx, mut block) in blocks {
+        if let Some(raw_json) = partial_json.remove(&idx) {
+            let parsed_input = parse(&raw_json).unwrap_or_else(|| json!({}));
+            block.set("input", parsed_input);
+        }
+        content.push(block);
+    }
+    Ok(json!({
+        "id": or_else(id, || format!("msg_{}", jsval::env::now_ms()).into()),
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": content,
+        "stop_reason": stop_reason,
+        "usage": usage,
+    }))
+}
+
 /// `handleForcedSSEToJson`: upstream only streams, the client wants JSON.
 /// `bytes` is the whole upstream body. The caller decides when this applies
 /// (content type SSE, or missing for a Responses provider) and enforces
@@ -633,6 +749,10 @@ pub fn forced_sse_to_json(
     if target == OPENAI_RESPONSES || provider_config(provider).at("format").eq_str(OPENAI_RESPONSES) {
         let r = responses_sse_to_json(&String::from_utf8_lossy(bytes));
         return Ok(responses_json_to_client(r, model, source, names));
+    }
+    if target == CLAUDE {
+        let parsed = claude_sse_to_json(&String::from_utf8_lossy(bytes), model)?;
+        return Ok(non_streaming(parsed, provider, CLAUDE, source, names));
     }
     let mut parsed = chat_sse_to_json(bytes, model)?;
     let usage = if parsed.at("usage").truthy() { parsed.at("usage").clone() } else { json!({}) };
