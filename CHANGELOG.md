@@ -78,6 +78,7 @@
 - **MITM** names the program that uses port 443 and can end it after a question.
 - `/v1/models/info` names the address that works for web fetch, `/v1/web/fetch`.
 - The documents and the skills for other agents match the program again: menu names, services, example models, and what a sign-in, Docker and transcription need.
+- Releases no longer wait for macOS and have no files for it for now. [This page](https://github.com/RidTheWann/ROrchestrator/blob/main/desktop/README.md) tells how to build it yourself.
 - The menu in the terminal tells when there is a new version. **Hide to Tray** no longer needs `--host 127.0.0.1`: it asks first when other devices would lose the connection. When the desktop program is missing, it says where to get it.
 
 # ROrchestrator 1.0.1 (2026-12-24)

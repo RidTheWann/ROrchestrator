@@ -176,7 +176,7 @@ history. The optional `--save` stores the dashboard password in plain text.
 
 ## Desktop and updates
 
-Download the desktop program for Windows, macOS or Linux from
+Download the desktop program for Windows or Linux from
 [ROrchestrator releases](https://github.com/RidTheWann/ROrchestrator/releases). Updates refer to the same page.
 See [desktop/README.md](desktop/README.md) to build the installers yourself.
 The update endpoint does not install upstream npm packages.

@@ -22,8 +22,9 @@ cargo tauri build -- --locked
 ```
 
 Installers are written under `desktop/target/release/bundle/`.
-The [workflow](../.github/workflows/desktop.yml) targets Linux, Windows and macOS.
-macOS builds use ad-hoc signing. Distribution still requires a developer certificate
+The [workflow](../.github/workflows/desktop.yml) builds for Linux and Windows. macOS is only built when the workflow
+is started by hand, so releases have no files for it; build it yourself with the commands above.
+Those builds use ad-hoc signing. Distribution still requires a developer certificate
 and notarization. Windows installers do not have a publisher signature.
 
 Provider links open in the system browser. The built-in dashboard routes returning
