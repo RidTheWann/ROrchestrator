@@ -9,7 +9,7 @@ use super::log;
 use super::quota_recovery;
 use super::resolve::provider_id;
 use jsval::{Js, JsMut, Value, date, env::now_ms, json, slice16};
-use rorchestrator_db::{Result, connection_proxy, connections, settings};
+use rorchestrator_db::{Result, connection_proxy, connections, proxy_pools, settings};
 use rorchestrator_providers::errors::MAX_RATE_LIMIT_COOLDOWN_MS;
 use rorchestrator_providers::shared::azure_deployment_pool;
 use std::cmp::Ordering;
@@ -36,12 +36,13 @@ pub async fn select_for(
     provider: &str, excluded: &HashSet<String>, model: &str, preferred: Option<&str>, auth_type: Option<&str>,
 ) -> Result<Selection> {
     let selection = select_now(provider, excluded, model, preferred, auth_type)?;
-    if provider_id(provider) != "codex" {
+    let id = provider_id(provider);
+    if !matches!(id, "codex" | "claude") {
         return Ok(selection);
     }
     // A limit may have been reset outside rorchestrator: ask about the locked accounts.
-    let model_name = model.to_string();
-    let recovery = tokio::spawn(async move { quota_recovery::recover_codex(&model_name).await });
+    let (id, model_name) = (id.to_string(), model.to_string());
+    let recovery = tokio::spawn(async move { quota_recovery::recover(&id, &model_name).await });
     if matches!(selection, Selection::Locked { .. }) && recovery.await.unwrap_or(false) {
         return select_now(provider, excluded, model, preferred, auth_type);
     }
@@ -61,7 +62,14 @@ fn select_now(
         }
         let settings = settings::get_settings().unwrap_or_default();
         let override_cfg = settings.at("providerStrategies").at(id);
-        let pool_id = override_cfg.at("proxyPoolId").non_empty().unwrap_or("");
+        let mut pool_id = override_cfg.at("proxyPoolId").text().to_string();
+        let rotation = override_cfg.at("rotateStrategy").non_empty().filter(|s| *s != "none");
+        if let Some(rotation) = rotation {
+            let pools = proxy_pools::get_proxy_pools(Some(true), None)?;
+            let usable = pools.iter().filter(|p| p.at("proxyUrl").truthy());
+            let ids: Vec<String> = usable.map(|p| p.at("id").text().to_string()).collect();
+            pool_id = connection_proxy::pick_proxy_pool_id(&ids, rotation, id).unwrap_or_default();
+        }
         let virtual_conn = json!({
             "id": "noauth",
             "connectionName": "Public",
@@ -231,7 +239,10 @@ pub fn mark_unavailable(id: &str, status: u16, error: &str, provider: &str, mode
     let (cooldown, level) = if let Some(t) = monthly {
         (t - now_ms(), 0)
     } else if let Some(t) = resets_at.filter(|t| *t > now_ms()) {
-        ((t - now_ms()).min(MAX_RATE_LIMIT_COOLDOWN_MS), 0)
+        // These two say exactly when the allowance returns; others only guess.
+        let exact = matches!(provider_id(provider), "antigravity" | "claude");
+        let left = t - now_ms();
+        (if exact { left } else { left.min(MAX_RATE_LIMIT_COOLDOWN_MS) }, 0)
     } else {
         let v = check_error(status, error, backoff, Some(provider_id(provider)));
         if !v.should_fallback {

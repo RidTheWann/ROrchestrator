@@ -366,6 +366,10 @@ fn apply_format(
             });
         }
     }
+    // Only Codex knows "ultra"; elsewhere it means the most there is.
+    if to_level(&mode) == "ultra" && !has("ultra") {
+        mode = Mode::Level("max".into());
+    }
     let level = to_level(&mode);
     let budget = || to_budget(&mode, caps.at("thinkingRange"));
     let with_display = |mut thinking: Value| {

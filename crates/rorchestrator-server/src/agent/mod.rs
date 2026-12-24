@@ -460,6 +460,18 @@ async fn enhance_draft(Extension(who): Extension<Who>, bytes: Bytes) -> Response
     answered(run().await)
 }
 
+/// Windows hides folders by an attribute. Many are old names like `My Documents`, which nobody may open.
+#[cfg(windows)]
+fn is_hidden(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    entry.metadata().is_ok_and(|m| m.file_attributes() & 2 != 0)
+}
+
+#[cfg(not(windows))]
+fn is_hidden(_: &std::fs::DirEntry) -> bool {
+    false
+}
+
 /// The folders in `path`, to pick a working folder. Without a path: where to begin.
 async fn folders(Extension(who): Extension<Who>, Query(q): Query<HashMap<String, String>>) -> Response {
     if !who.local {
@@ -471,7 +483,7 @@ async fn folders(Extension(who): Extension<Who>, Query(q): Query<HashMap<String,
         return json_error(StatusCode::NOT_FOUND, "There is no such folder");
     }
     let mut found: Vec<(String, bool)> = std::fs::read_dir(&path).into_iter().flatten().flatten()
-        .filter(|e| e.path().is_dir()).map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().join(".git").exists()))
+        .filter(|e| e.path().is_dir() && !is_hidden(e)).map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().join(".git").exists()))
         .filter(|(n, _)| !n.starts_with('.') && !n.starts_with('$')).take(1000).collect();
     found.sort_by_key(|(n, _)| n.to_lowercase());
     let mut places: Vec<(String, PathBuf)> = ["Desktop", "Documents", "Projects", "Developer", "source", "repos", "dev"].iter()

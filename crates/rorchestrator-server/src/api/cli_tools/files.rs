@@ -1,7 +1,7 @@
 //! The files of other programs: reading and writing them, and finding their
 //! binaries. Errors carry the text Node gives them, as some routes return it.
 
-use super::config::type_error;
+use super::config::{is_blank, type_error, unreadable};
 use super::{Result, Thrown};
 use jsval::re;
 use std::fs::{self, OpenOptions};
@@ -59,7 +59,7 @@ fn at(call: &str, path: &Path) -> String {
 /// `fs.readFile(path, "utf-8")`
 pub fn read(path: &Path) -> Result<String> {
     match fs::read(path) {
-        Ok(bytes) => String::from_utf8(bytes).map_err(|_| type_error("Configuration is not valid UTF-8. File left unchanged.")),
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| unreadable(path, "is not saved as UTF-8 text")),
         Err(e) if e.kind() == ErrorKind::IsADirectory => Err(thrown(&e, "read")),
         Err(e) => Err(thrown(&e, &at("open", path))),
     }
@@ -99,16 +99,22 @@ pub fn write(path: &Path, text: &str) -> Result<()> {
     // Never let a caller's fallback to an empty document overwrite a
     // configuration that the corresponding parser did not understand.
     if let Some(previous) = read_if_any(path)? {
-        let safe = match path.extension().and_then(|s| s.to_str()) {
-            Some("json" | "jsonc") => super::config::parse(&previous)
-                .is_ok_and(|v| v.is_object() || v.is_array()),
-            Some("yaml" | "yml") => serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&previous)
-                .is_ok_and(|v| v.is_mapping() || previous.trim().is_empty()),
-            Some("toml") => super::toml::parse(&previous).is_ok(),
-            _ => true,
+        let why = match path.extension().and_then(|s| s.to_str()) {
+            _ if is_blank(&previous) => None,
+            Some("json" | "jsonc") => match super::config::parse(&previous) {
+                Ok(v) if v.is_object() || v.is_array() => None,
+                Ok(_) => Some("does not hold settings".to_string()),
+                Err(e) => Some(e.message),
+            },
+            Some("yaml" | "yml") => {
+                let known = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&previous).is_ok_and(|v| v.is_mapping());
+                (!known).then(|| "is not valid YAML".into())
+            }
+            Some("toml") => super::toml::parse(&previous).err().map(|e| e.message),
+            _ => None,
         };
-        if !safe {
-            return Err(type_error("Cannot safely edit this configuration. File left unchanged."));
+        if let Some(why) = why {
+            return Err(unreadable(path, &why));
         }
     }
     // Fails for a read-only file as in the JS, though it could be replaced.

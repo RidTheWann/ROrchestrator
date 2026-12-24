@@ -274,7 +274,9 @@ async fn upstream_oauth_providers_have_reachable_dashboard_signins() {
         let (status, bytes) = s.send(LOCAL, true, &Method::GET, &path, b"").await;
         assert_eq!(status, 200, "{key}");
         let html = String::from_utf8(bytes).unwrap();
-        assert!(html.contains(r#"name="action" value="oauth""#), "missing sign-in for {key}");
+        // GitLab first asks for the application of the user.
+        let action = if key == "gitlab" { "oauth-gitlab" } else { "oauth" };
+        assert!(html.contains(&format!(r#"name="action" value="{action}""#)), "missing sign-in for {key}");
         assert!(html.contains(&format!(r#"name="id" value="{key}""#)));
     }
     let (_, bytes) = s.send(LOCAL, true, &Method::GET, "/dashboard/providers/cursor", b"").await;

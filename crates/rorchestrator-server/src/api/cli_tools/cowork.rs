@@ -1,7 +1,7 @@
 //! `api/cli-tools/cowork-settings`: Claude Desktop (Cowork). Its gateway
 //! profile is in `Claude-3p/configLibrary`, its own settings are in `Claude`.
 
-use super::config::{self, entries, get, is_empty, load_lenient, set, spread};
+use super::config::{self, entries, get, is_empty, load, load_lenient, set, spread, tuned};
 use super::files::{exists, home, join, make_dir, read, write};
 use super::{Reply, Result, attempt, bad, ok, parse_body, path_text};
 use crate::machine_id::cli_token;
@@ -131,7 +131,7 @@ fn own_dir() -> PathBuf {
 }
 
 fn read_own_config() -> Result<Value> {
-    Ok(or_else(load_lenient(&join(own_dir(), "claude_desktop_config.json"))?, || json!({})))
+    Ok(load(&join(own_dir(), "claude_desktop_config.json"))?.filter(Js::truthy).unwrap_or_else(|| json!({})))
 }
 
 fn write_own_config(config: Value) -> Result<()> {
@@ -175,10 +175,10 @@ fn applied_id(meta: &Value) -> Option<String> {
 /// `ensureMeta()`: the active profile, made if there is none.
 fn ensure_applied_id() -> Result<String> {
     let path = join(write_config_dir(), "_meta.json");
-    if let Some(id) = applied_id(&load_lenient(&path)?) {
+    if let Some(id) = applied_id(&load(&path)?.unwrap_or_default()) {
         return Ok(id);
     }
-    let found = load_lenient(&join(config_dir(), "_meta.json"))?;
+    let found = load(&join(config_dir(), "_meta.json"))?.unwrap_or_default();
     let (id, meta) = match applied_id(&found) {
         Some(id) => (id, found),
         None => {
@@ -297,6 +297,18 @@ fn add_token(entry: &mut Value) {
     }
 }
 
+/// Entries that the sender did not change stay as they are in the file, with what the user
+/// wrote by hand: which tools ask first, and headers.
+fn untouched(servers: &mut [Value], sent: &Value, old: &Value, shown: fn(&Value) -> Value) {
+    for server in servers {
+        let same = |m: &&Value| m.at("name") == server.at("name") && m.at("url") == server.at("url");
+        let (Some(old), Some(sent)) = (old.items().iter().find(same), sent.items().iter().find(same)) else { continue };
+        if shown(old) == *sent {
+            *server = old.clone();
+        }
+    }
+}
+
 /// `{ key: m.key }` of several keys, without those that are not there.
 fn pick<const N: usize>(m: &Value, keys: [&'static str; N]) -> Value {
     obj(keys.map(|key| (key, m.get(key).cloned())))
@@ -317,6 +329,13 @@ fn plugin_of(m: &Value) -> Value {
     plugin.set("oauth", m.at("oauth").truthy());
     plugin.set("toolNames", known.map_or_else(|| json!(tools), |p| p.at("toolNames").clone()));
     plugin
+}
+
+/// A server the user added, as the page shows it.
+fn custom_of(m: &Value) -> Value {
+    let mut entry = pick(m, ["name", "url", "transport"]);
+    entry.set("custom", true);
+    entry
 }
 
 pub fn status() -> Reply {
@@ -343,9 +362,7 @@ pub fn status() -> Reply {
                 plugins.push(plugin_of(m));
             }
             if m.at("custom").truthy() || (is_bridge(m) && !is_local(m)) {
-                let mut entry = pick(m, ["name", "url", "transport"]);
-                entry.set("custom", true);
-                custom.push(entry);
+                custom.push(custom_of(m));
             }
         }
         ok(json!({
@@ -380,17 +397,22 @@ pub fn apply(body: &[u8]) -> Reply {
         if models.is_empty() {
             return bad("At least one model is required");
         }
+        let path = join(write_config_dir(), &format!("{}.json", ensure_applied_id()?));
+        let current = load(&path)?.unwrap_or_default();
+        let known = current.at("managedMcpServers");
         // An empty list is a choice; no list means the usual ones.
         let plugins = if body.at("plugins").is_array() { body.at("plugins") } else { &*DEFAULT_PLUGINS };
         let mut servers = managed_servers(plugins);
+        untouched(&mut servers, plugins, known, plugin_of);
+        let mut custom = custom_servers(body.at("customPlugins"));
+        untouched(&mut custom, body.at("customPlugins"), known, custom_of);
         let mut ours = bridge_servers(body.at("localPlugins"));
-        ours.extend(custom_servers(body.at("customPlugins")));
+        ours.extend(custom);
         ours.iter_mut().for_each(add_token);
         servers.extend(ours);
 
         let changed = set_deployment_mode()?;
-        let path = join(write_config_dir(), &format!("{}.json", ensure_applied_id()?));
-        let mut config = json!({
+        let config = json!({
             "coworkEgressAllowedHosts": ["*"],
             "disabledBuiltinTools": [],
             "isLocalDevMcpEnabled": true,
@@ -406,6 +428,9 @@ pub fn apply(body: &[u8]) -> Reply {
             "inferenceGatewayApiKey": key,
             "inferenceModels": models,
         });
+        // Only the address, the key, the models and the servers are ours to change.
+        let gateway = ["inferenceProvider", "inferenceGatewayBaseUrl", "inferenceGatewayApiKey", "inferenceModels", "managedMcpServers"];
+        let mut config = tuned(config, &current, &gateway);
         if !servers.is_empty() {
             config.set("managedMcpServers", servers.clone());
         }

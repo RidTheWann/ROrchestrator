@@ -1,5 +1,53 @@
-use jsval::{Js, json};
+use jsval::{Js, Value, json};
+use rorchestrator_exec::claude_beta::account_beta;
 use rorchestrator_exec::{ExecRequest, preview, runs_here};
+
+#[test]
+fn codebuddy_takes_a_key_and_wants_ids() {
+    for provider in ["codebuddy-cn", "codebuddy-intl"] {
+        let key = json!({"apiKey": "own-key"});
+        assert!(runs_here(provider, "demo", &key) && !runs_here(provider, "demo", &json!({})));
+        let ask = json!({"model": "demo", "stream": false, "messages": [{"role": "user", "content": "hi"}]});
+        let sent = || {
+            let (_, h, b) = preview(ExecRequest {
+                provider: provider.into(), model: "demo".into(), credentials: key.clone(), body: ask.clone(), ..Default::default()
+            })
+            .unwrap();
+            (h, b)
+        };
+        let (h, b) = sent();
+        assert_eq!((h.at("Authorization").text(), h.at("User-Agent").text()), ("Bearer own-key", "ROrchestrator"));
+        for name in ["X-Request-ID", "X-Conversation-ID", "X-Conversation-Request-ID", "X-Conversation-Message-ID"] {
+            assert_eq!(h.at(name).text().len(), 36, "{name}");
+        }
+        assert_eq!(h.at("X-Request-ID"), h.at("X-Conversation-Request-ID"));
+        assert_ne!(h.at("X-Request-ID"), sent().0.at("X-Request-ID"));
+        // Nothing that poses as CodeBuddy's own program.
+        assert!(!h.to_string().contains("CodeBuddy") && h.at("X-IDE-Type").is_null(), "{h}");
+        assert_eq!(b["stream"], true);
+        assert_eq!(b["messages"].last().at("content").is_array(), provider == "codebuddy-intl");
+    }
+}
+
+#[test]
+fn a_claude_account_asks_for_what_the_body_uses() {
+    let flags = |model: &str, asked: &str, body: Value| -> Vec<String> {
+        account_beta(model, &body, asked).split(',').map(str::to_string).collect()
+    };
+    assert_eq!(flags("claude-opus-5-5", "", json!({"messages": []})), ["oauth-2025-04-20"]);
+    let body = json!({"context_management": {"edits": []}, "output_config": {"effort": "high"},
+        "thinking": {"type": "adaptive"}, "tools": [{"name": "f"}]});
+    assert_eq!(
+        flags("claude-sonnet-4-5[1m]", "", body),
+        ["oauth-2025-04-20", "context-1m-2025-08-07", "interleaved-thinking-2025-05-14", "context-management-2025-06-27", "effort-2025-11-24"]
+    );
+    // What the client asks for goes along, once.
+    let asked = "claude-code-20250219, oauth-2025-04-20,new-feature-2027-01-01";
+    assert_eq!(
+        flags("claude-opus-5-5", asked, json!({})),
+        ["oauth-2025-04-20", "claude-code-20250219", "new-feature-2027-01-01"]
+    );
+}
 
 #[test]
 fn bearer_accounts_do_not_fall_back_to_key_billing() {
@@ -21,11 +69,9 @@ fn bearer_accounts_do_not_fall_back_to_key_billing() {
     ] {
         let credentials = json!({"accessToken":"test-oauth","apiKey":"billing-key"});
         assert!(runs_here(provider, "demo", &credentials));
-        assert!(!runs_here(
-            provider,
-            "demo",
-            &json!({"apiKey":"billing-key"})
-        ));
+        // CodeBuddy also has accounts with a key of their own.
+        let key = json!({"apiKey":"billing-key"});
+        assert_eq!(runs_here(provider, "demo", &key), provider.starts_with("codebuddy-"));
         let (target, h, b) = preview(ExecRequest {
             provider: provider.into(),
             model: "demo".into(),

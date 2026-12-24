@@ -1,4 +1,6 @@
+use super::super::word;
 use super::*;
+use rorchestrator_exec::refresh_providers::{kiro_profile, kiro_profiles};
 
 fn buddy_headers(key: &str) -> Value {
     json!({"Accept":JSON,"Content-Type":JSON,"X-Requested-With":"XMLHttpRequest",
@@ -120,7 +122,14 @@ pub(crate) async fn poll(key: &str, code: &str, verifier: &Value) -> Result<Outc
             if status != 200 {
                 return Err("AWS declined sign-in or the code expired".into());
             }
-            info.set("profileArn", d.at("profileArn").clone());
+            let mut profile = d.at("profileArn").clone();
+            // Kiro refuses the accounts of an organization without it.
+            if !profile.truthy()
+                && let Ok(answer) = checked(kiro_profiles(d.at("accessToken").text())).await
+            {
+                profile = kiro_profile(&answer).into();
+            }
+            info.set("profileArn", profile);
             let mut t = d;
             if let Some(email) = jwt_email(t.at("accessToken")) {
                 t.set("email", email)
@@ -144,10 +153,30 @@ pub(crate) async fn poll(key: &str, code: &str, verifier: &Value) -> Result<Outc
             if status != 200 {
                 return Err("Qoder declined login".into());
             }
-            let mut t = json!({"accessToken":required(&d,"token")?,"refreshToken":d.at("refresh_token"),"expiresIn":d.at("expires_in").as_u64().unwrap_or(2592000)});
-            if let Some(id) = d.at("user_id").non_empty() {
-                info.set("userId", id);
-                t.set("displayName", id)
+            let access = required(&d, "token")?;
+            let mut t = json!({"accessToken":access,"refreshToken":d.at("refresh_token"),"expiresIn":d.at("expires_in").as_u64().unwrap_or(2592000)});
+            // The sign-in counts without the profile as well.
+            let user = checked(Request::get(
+                required(c, "userInfoUrl")?,
+                json!({"Accept":JSON,"Authorization":format!("Bearer {access}"),"User-Agent":"ROrchestrator"}),
+            ))
+            .await
+            .unwrap_or_default();
+            if let Some(name) = word(user.at("name")).or_else(|| word(user.at("username"))) {
+                t.set("displayName", name)
+            }
+            if let Some(organization) = word(user.at("organization_id")) {
+                info.set("organizationId", organization)
+            }
+            let id = d.at("user_id").non_empty();
+            if let Some(id) = id {
+                info.set("userId", id)
+            }
+            // An account is known by its email: without one, the next sign-in would add it again.
+            if let Some(email) = word(user.at("email")) {
+                t.set("email", email)
+            } else if let Some(id) = id {
+                t.set("email", format!("qoder-user-{id}"))
             }
             t
         }

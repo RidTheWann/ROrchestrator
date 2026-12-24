@@ -2,10 +2,10 @@
 //! `~/.claude.json`.
 
 use super::config::{self, get, is_empty, load_lenient, set, spread};
-use super::files::{home, installed, join, make_dir, read_if_any, string, write};
+use super::files::{exists, home, installed, join, make_dir, string, write};
 use super::{Reply, Result, attempt, bad, ok, parse_body, path_text};
 use jsval::{Js, JsMut, Value, js_string, json, len16, obj, re, trim};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const COMPACT_HEADER: &str = "x-rorchestrator-compact-model";
 const LEGACY_COMPACT_HEADER: &str = "x-9router-compact-model";
@@ -116,7 +116,7 @@ fn set_compact_model(settings: &mut Value, model: &str) -> Result<()> {
 /// Claude Code reads its MCP servers from `~/.claude.json`.
 fn write_exa_mcp(enabled: bool) -> Result<()> {
     let path = claude_json_path();
-    let mut data = parse_or_empty(read_if_any(&path)?)?;
+    let mut data = load_or_empty(&path)?;
     let servers = get(&data, "mcpServers")?;
     if enabled {
         let mut servers = spread(servers);
@@ -132,11 +132,8 @@ fn write_exa_mcp(enabled: bool) -> Result<()> {
     write(&path, &config::stringify(data))
 }
 
-fn parse_or_empty(text: Option<String>) -> Result<Value> {
-    match text {
-        None => Ok(json!({})),
-        Some(text) => config::parse(&text),
-    }
+fn load_or_empty(path: &Path) -> Result<Value> {
+    Ok(config::load(path)?.unwrap_or_else(|| json!({})))
 }
 
 pub fn status() -> Reply {
@@ -171,7 +168,7 @@ pub fn apply(body: &[u8]) -> Reply {
         }
         let path = settings_path();
         make_dir(&join(home(), ".claude"))?;
-        let current = parse_or_empty(read_if_any(&path)?)?;
+        let current = load_or_empty(&path)?;
 
         if env.at("ANTHROPIC_BASE_URL").truthy() {
             let url = super::with_v1(env.at("ANTHROPIC_BASE_URL"))?;
@@ -206,10 +203,10 @@ pub fn apply(body: &[u8]) -> Reply {
 pub fn reset() -> Reply {
     attempt("Failed to reset claude settings", || {
         let path = settings_path();
-        let Some(text) = read_if_any(&path)? else {
+        if !exists(&path) {
             return ok(json!({ "success": true, "message": "No settings file to reset" }));
-        };
-        let mut settings = parse_or_empty(Some(text))?;
+        }
+        let mut settings = load_or_empty(&path)?;
         if get(&settings, "env")?.truthy() {
             set_compact_model(&mut settings, "")?;
             let env = settings.slot("env");

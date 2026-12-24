@@ -142,6 +142,13 @@ pub fn profiles() -> Reply {
     })
 }
 
+/// The key of the profile. It must not leave this computer's files.
+pub fn key(profile: &str) -> String {
+    let env = resolve(profile).and_then(|home| read(&home.env()).ok()).unwrap_or_default();
+    let line = re!(r#"^OPENAI_API_KEY=[ \t]*["']?([^"'\r\n]+)"#, "m").exec(&env);
+    line.map(|c| trim(c.s(1)).to_string()).unwrap_or_default()
+}
+
 pub fn status(query: &Option<String>) -> Reply {
     attempt("Failed to check hermes settings", || {
         if !installed("hermes", &[&join(root(), "config.yaml")]) {

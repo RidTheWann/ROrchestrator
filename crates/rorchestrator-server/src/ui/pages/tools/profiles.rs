@@ -136,7 +136,7 @@ fn back(profile: &str) -> Response {
     Redirect::to(&format!("/dashboard/cli-tools/hermes?profile={profile}")).into_response()
 }
 
-pub(super) async fn apply_hermes(c: &Context, fields: &Form, mut body: Value) -> Result<Response> {
+pub(super) async fn apply_hermes(c: &Context, fields: &Form, mut body: Value, info: &Value) -> Result<Response> {
     let profile = checked_profile(c, fields)?;
     let f = |k: &str| fields.get(k).map_or("", |s| s.trim());
     if f("model").is_empty() {
@@ -149,7 +149,11 @@ pub(super) async fn apply_hermes(c: &Context, fields: &Form, mut body: Value) ->
     } else {
         let mut selections = json!([{"role":"default","model":f("model")}]);
         for &(role, _) in ROLES {
-            if !f(role).is_empty() {
+            let settings = info.at("settings");
+            let now = if role == "delegation" { settings.at(role) } else { settings.at("auxiliary").at(role) };
+            // A role that runs on another provider stays there until somebody changes it.
+            let foreign = now.at("model").eq_str(f(role)) && !now.at("provider").eq_str("custom");
+            if !f(role).is_empty() && !foreign {
                 selections.push(json!({"role":role,"model":f(role)}));
             }
         }

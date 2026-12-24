@@ -38,7 +38,7 @@ fn cells(v: &Value, costs: bool, name: String) -> String {
         "<tr><td>{name}</td><td>{}</td><td>{:.0}</td><td>{}</td>",
         esc(v.at("provider").text()),
         num(v, "requests"),
-        esc(v.at("lastUsed").text())
+        moment(v.at("lastUsed").text())
     );
     for k in if costs { COSTS } else { TOKENS } {
         let n = num(v, k);
@@ -144,23 +144,27 @@ pub(super) fn table(query: &Form, stats: &Value, group: &str, base: &str) -> Str
         if ascending { order } else { order.reverse() }
     };
     let mut rows = groups
-        .into_values()
-        .map(|mut items| {
+        .into_iter()
+        .map(|((_, masked), mut items)| {
             items.sort_by(compare);
             let summary = if items.len() == 1 {
                 items[0].clone()
             } else {
                 aggregate(&items)
             };
-            (summary, items)
+            (summary, items, masked)
         })
         .collect::<Vec<_>>();
     rows.sort_by(|a, b| compare(&a.0, &b.0));
     if rows.is_empty() {
         html += r#"<tr><td colspan="8">No usage recorded yet.</td></tr>"#;
     }
-    for (summary, items) in rows {
+    for (summary, items, masked) in rows {
         let mut name = esc(summary.at("name").text());
+        // Keys may have the same name.
+        if !masked.is_empty() && !summary.at("name").eq_str(masked) {
+            name += &format!(" <code>{}</code>", esc(masked));
+        }
         if items.len() == 1 {
             if group != "byModel"
                 && let Some(model) = summary.at("rawModel").non_empty()
@@ -184,6 +188,11 @@ pub(super) fn table(query: &Form, stats: &Value, group: &str, base: &str) -> Str
 
 #[test]
 fn grouped_usage_accounts_for_cache_without_exposing_keys() {
+    let same = json!({"byApiKey":{"secret-one":{"keyName":"Demo","apiKeyMasked":"sk-a***1111"},"secret-two":{"keyName":"Demo","apiKeyMasked":"sk-a***2222"},
+      "secret-three":{"keyName":"sk-b***3333","apiKeyMasked":"sk-b***3333"}}});
+    let rendered = table(&Form::new(), &same, "byApiKey", "?period=7d").replace(DATA, "");
+    assert!(rendered.contains("Demo <code>sk-a***1111</code>") && rendered.contains("Demo <code>sk-a***2222</code>"), "{rendered}");
+    assert_eq!(rendered.matches("sk-b***3333").count(), 1, "a key without a name shows itself once");
     let v = json!({"byApiKey":{"secret-one":{"rawModel":"m<1","keyName":"Demo","requests":2,"cost":10,"promptTokens":90,"cachedTokens":20,"completionTokens":10},
       "secret-two":{"rawModel":"m2","keyName":"Demo","requests":1,"cost":1,"promptTokens":50}}});
     let rendered = table(&Form::new(), &v, "byApiKey", "?period=7d");

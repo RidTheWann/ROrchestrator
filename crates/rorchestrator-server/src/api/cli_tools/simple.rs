@@ -1,10 +1,10 @@
 //! `api/cli-tools/{crush,smelt,forge,codewhale}-settings`: tools with one file
 //! and one provider block.
 
-use super::config::{self, delete, get, is_empty, object, set, spread, values};
+use super::config::{self, delete, get, is_empty, object, set, spread, tuned, values};
 use super::files::{home, installed, join, make_dir, read, remove, write, xdg_config};
 use super::{Reply, apply_telling, attempt_telling, ok, or_example_model, path_text, resolve_api_key, toml, with_v1};
-use jsval::{Js, JsMut, json};
+use jsval::{Js, JsMut, Value, json};
 use std::path::PathBuf;
 
 // ---- Crush: $XDG_CONFIG_HOME/crush/crush.json ----
@@ -19,7 +19,7 @@ pub fn crush_status() -> Reply {
         if !installed("crush", &[&path]) {
             return ok(json!({ "installed": false, "config": null, "message": "Crush CLI is not installed" }));
         }
-        let config = config::load(&path)?.unwrap_or_default();
+        let config = config::load_lenient(&path)?;
         let providers = config.at("providers");
         let mut ours = super::profile(providers).at("base_url").truthy();
         if !ours && providers.truthy() {
@@ -34,6 +34,21 @@ pub fn crush_status() -> Reply {
     })
 }
 
+/// The model comes first in the list; what the user added after the first one stays.
+pub fn crush_provider(url: &str, key: &str, model: &Value, old: &Value) -> Value {
+    let known = old.at("models").items();
+    let same = known.iter().find(|m| m.at("id") == model).cloned();
+    let first = same.unwrap_or_else(|| json!({ "id": model, "name": model, "context_window": 128000 }));
+    let others = known.iter().skip(1).filter(|m| m.at("id") != model).cloned();
+    let fresh = json!({
+        "type": "openai-compat",
+        "base_url": url,
+        "api_key": key,
+        "models": std::iter::once(first).chain(others).collect::<Value>(),
+    });
+    tuned(fresh, old, &["type", "base_url", "api_key", "models"])
+}
+
 pub fn crush_apply(body: &[u8]) -> Reply {
     apply_telling(body, |body| {
         let path = join(crush_dir(), "crush.json");
@@ -42,12 +57,8 @@ pub fn crush_apply(body: &[u8]) -> Reply {
         object(&mut existing, "providers")?;
         let url = with_v1(body.at("baseUrl"))?;
         let model = or_example_model(body.at("model"));
-        let provider = json!({
-            "type": "openai-compat",
-            "base_url": url,
-            "api_key": resolve_api_key(body.at("apiKey"))?,
-            "models": [{ "id": model, "name": model, "context_window": 128000 }],
-        });
+        let key = resolve_api_key(body.at("apiKey"))?;
+        let provider = crush_provider(&url, &key, &model, super::profile(existing.at("providers")));
         set(existing.slot("providers"), "rorchestrator", provider)?;
         write(&path, &config::stringify(existing))?;
         ok(json!({ "success": true, "message": "Crush settings applied successfully!", "configPath": path_text(&path) }))
@@ -84,7 +95,7 @@ pub fn smelt_status() -> Reply {
         if !installed("smelt", &[&path]) {
             return ok(json!({ "installed": false, "config": null, "message": "Smelt CLI is not installed" }));
         }
-        let config = config::load(&path)?.unwrap_or_default();
+        let config = config::load_lenient(&path)?;
         let ours = matches!(config.at("_managedBy").text(), "rorchestrator" | "9router") || config.at("baseUrl").text().contains("20128");
         ok(json!({ "installed": true, "config": config, "hasROrchestrator": ours, "configPath": path_text(&path) }))
     })
@@ -164,6 +175,19 @@ pub fn toml_status(tool: &TomlTool) -> Reply {
     })
 }
 
+pub fn toml_block(tool: &TomlTool, url: &str, key: &str, model: &Value) -> Value {
+    let mut block = json!({});
+    for member in tool.order {
+        block.set(member, if member == "api_key" { key } else { url });
+    }
+    block.set("model", model.clone());
+    block
+}
+
+pub fn toml_text(tool: &TomlTool, doc: &toml::Document) -> super::Result<String> {
+    Ok(format!("# {} config — managed by ROrchestrator\n\n{}", tool.title, toml::stringify(doc)?))
+}
+
 pub fn toml_apply(tool: &TomlTool, body: &[u8]) -> Reply {
     apply_telling(body, |body| {
         let path = join(toml_dir(tool), "config.toml");
@@ -171,14 +195,10 @@ pub fn toml_apply(tool: &TomlTool, body: &[u8]) -> Reply {
         let mut existing = toml::load(&path)?.unwrap_or_default();
         let url = with_v1(body.at("baseUrl"))?;
         let key = resolve_api_key(body.at("apiKey"))?;
-        let mut block = json!({});
-        for member in tool.order {
-            block.set(member, if member == "api_key" { key.as_str() } else { url.as_str() });
-        }
-        block.set("model", or_example_model(body.at("model")));
+        let block = toml_block(tool, &url, &key, &or_example_model(body.at("model")));
+        let block = tuned(block, existing.value.at("openai"), &["api_key", "base_url", "model"]);
         existing.value.set("openai", block);
-        let text = format!("# {} config — managed by ROrchestrator\n\n{}", tool.title, toml::stringify(&existing)?);
-        write(&path, &text)?;
+        write(&path, &toml_text(tool, &existing)?)?;
         let message = format!("{} settings applied successfully!", tool.name);
         ok(json!({ "success": true, "message": message, "configPath": path_text(&path) }))
     })

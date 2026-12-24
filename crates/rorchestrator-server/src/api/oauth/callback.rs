@@ -117,11 +117,8 @@ pub async fn register(provider: &'static str, state: &Value, given: &Value) -> b
             s.set("redirectUri", given.at("redirectUri").clone());
             if matches!(provider, "chatgpt" | "google-ai-plan") {
                 s.set("nonce", given.at("nonce").clone());
-                s.set(
-                    "reconnectConnectionId",
-                    or_null(given.at("reconnectConnectionId")),
-                );
             }
+            s.set("reconnectConnectionId", or_null(given.at("reconnectConnectionId")));
         }
     }
     if matches!(provider, "google-ai-plan" | "windsurf" | "trae") {
@@ -443,7 +440,7 @@ async fn code_callback(provider: &'static str, url: &Url, app_port: f64) -> Resp
     let outcome = async {
         let code = code_of(url)?;
         let tokens = redeem(provider, &code, &state, &s, &Value::Null).await?;
-        create(&connection_data(provider, "oauth", &tokens)?, &tokens)
+        save(provider, &connection_data(provider, "oauth", &tokens)?, &tokens, s.at("reconnectConnectionId"))
     }
     .await;
     settle(provider, &state, &outcome);

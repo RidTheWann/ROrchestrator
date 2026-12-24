@@ -55,10 +55,17 @@ const PATTERNS: &[(&str, &str, Levels)] = &[
     ("antigravity", "*claude*opus-5.5*", LMHM),
     ("", "*claude*4.6*", LEVEL_MAX),
     ("", "*claude*4-6*", LEVEL_MAX),
-    ("codex", "*gpt-6*", FULL),
+    // As in OpenAI's own Codex catalog of 2026-12-11.
+    ("codex", "*gpt-6*luna*", FULL),
+    ("codex", "*gpt-6*", FULL_ULTRA),
     ("codex", "*gpt-5.6-sol*", FULL_ULTRA),
     ("codex", "*gpt-5.6-terra*", FULL_ULTRA),
     ("codex", "*gpt-5.6-luna*", FULL),
+    // The Responses API takes "max" from GPT-5.6 on; only some models can switch thinking off.
+    ("chatgpt", "*gpt-6.1-terra*", BUDGET_X),
+    ("chatgpt", "*gpt-6*luna*", BUDGET_X),
+    ("chatgpt", "*gpt-6*", LMHXM),
+    ("chatgpt", "*gpt-5.6*", BUDGET_X),
     ("", "*codex*", LMHX),
     ("opencode", "*mimo*v2.6*", FULL),
     ("", "*mimo*v2.6*", N_LMHX),

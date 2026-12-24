@@ -14,6 +14,7 @@
 .toast .material-symbols-outlined{font-size:18px;color:#07966b}.toast.bad>.material-symbols-outlined{color:#d4412a}.toast button .material-symbols-outlined{color:var(--color-text-muted)}
 .picker{margin:auto;width:min(34rem,calc(100vw - 2rem));max-height:80dvh;border-radius:22px;padding:1.1rem 1.25rem;background:var(--color-bg);color:var(--color-text-main);border:1px solid #8883}
 .picker::backdrop{background:#0007}
+.picker>p{white-space:pre-line}
 .picker>input{width:100%;border-radius:14px;padding:.6rem .85rem}
 .picker-list{overflow:auto;max-height:55dvh;margin-top:.8rem}
 .picker-list h4{font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-muted);margin:.7rem 0 .3rem}

@@ -1,4 +1,5 @@
 //! Dashboard pages corresponding to src/app/(dashboard)/dashboard.
+pub(super) mod account;
 pub(super) mod chat;
 pub(super) mod combos;
 pub(super) mod connections;
@@ -149,6 +150,16 @@ fn empty(symbol: &str, title: &str, hint: &str, action: &str) -> String {
         lit(title),
         lit(hint)
     )
+}
+/// A moment in UTC. Scripts write it in the time of the reader (`when` in `ui/js/00-core.js`).
+/// Totals of a day only have its date.
+fn moment(iso: &str) -> String {
+    let text = match jsval::date::parse(iso) {
+        Some(ms) if iso.len() > 10 => jsval::date::iso(ms).get(..16).unwrap_or(iso).replace('T', " ") + " UTC",
+        _ if iso.is_empty() => return "—".into(),
+        _ => iso.to_owned(),
+    };
+    format!(r#"<time datetime="{}" data-when>{}</time>"#, esc(iso), esc(&text))
 }
 fn pretty(data: &Value) -> String {
     format!("<pre>{}</pre>", esc(&jsval::stringify_pretty(data, 2)))

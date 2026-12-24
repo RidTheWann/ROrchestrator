@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod antigravity_quota;
 pub mod bypass;
 pub mod capacity;
+pub mod claude_limit;
 pub mod client;
 pub mod combo;
 pub mod core;

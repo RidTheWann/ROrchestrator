@@ -43,7 +43,11 @@ pub struct UpstreamError {
 /// `parseUpstreamError(response, executor)`
 pub async fn parse_upstream_error(resp: Response, provider: &str) -> UpstreamError {
     let status = resp.status;
+    let retry_after = resp.header("retry-after").map(str::to_string);
     let body = resp.text().await.unwrap_or_default();
+    if provider == "google-ai-plan" {
+        return executors::interactions::parse_error(status, retry_after.as_deref(), &body);
+    }
     executors::parse_error(provider, status, &body)
 }
 

@@ -5,11 +5,19 @@ use super::{
     Scope, claude_signed, digest, history_seed, is_claude_thinking, issued_to, issuer_changes,
     issuer_matches, item_index, signature,
 };
-use jsval::{Js, JsMut, Value, js_string, json, stringify};
+use jsval::{Js, JsMut, Value, js_string, json, re, stringify};
 use rorchestrator_db::thinking::{Change, read_thinking, write_thinking};
 use rorchestrator_providers::runtime::thinking_limits::{FRAME_CHARS, ITEMS};
 
 const TURN: &str = "claude-turn";
+
+/// An assistant turn with the thinking that was put back into it.
+#[derive(Debug, Clone)]
+pub struct Restored {
+    message: usize,
+    id: Value,
+    blocks: Vec<Value>,
+}
 
 /// `claudeSignatureMatch(signature, binding)`: `None` when the issuer is unknown.
 pub fn claude_signature_match(sig: &str, scope: Option<&Scope>) -> Option<bool> {
@@ -108,7 +116,7 @@ fn store(content: &Value, scope: &mut Scope) {
             None => return,
         }
     };
-    let blocks = collect_blocks(parts, text_only);
+    let blocks = if scope.signatures_only { None } else { collect_blocks(parts, text_only) };
     scope.prefix = advance(scope.prefix.as_deref(), &"assistant".into(), content);
     if let Some(id) = turn_id(scope, scope.prefix.as_deref(), parts) {
         if let Some(blocks) = blocks {
@@ -134,26 +142,57 @@ pub fn prepare_claude_turns(body: &mut Value, scope: &mut Scope) {
         && !body.at("thinking").at("type").eq_str("disabled")
         && (!text_only || !body.at("tools").items().is_empty());
     let mut prefix = Some(history_seed(scope, body));
-    for msg in body.get_mut("messages").and_then(Value::as_array_mut).into_iter().flatten() {
+    scope.restored.clear();
+    for (message, msg) in body.get_mut("messages").and_then(Value::as_array_mut).into_iter().flatten().enumerate() {
         prefix = advance(prefix.as_deref(), msg.at("role"), msg.at("content"));
         if active
             && prefix.is_some()
             && msg.at("role").eq_str("assistant")
-            && let Some(content) = restored(msg.at("content"), prefix.as_deref(), scope)
+            && let Some((content, id, blocks)) = restored(msg.at("content"), prefix.as_deref(), scope)
         {
             msg.set("content", content);
+            scope.restored.push(Restored { message, id, blocks });
         }
     }
     scope.prefix = prefix;
 }
 
-/// The content with its stored blocks, or `None` to leave the turn alone.
-fn restored(content: &Value, prefix: Option<&str>, scope: &Scope) -> Option<Vec<Value>> {
+/// `buildThinkingRecoveryBody(response, body, binding)`: when Anthropic refuses
+/// thinking that was put back, takes it out again and forgets it. Returns
+/// whether `body` is worth another try.
+pub fn remove_rejected_thinking(error: &str, body: &mut Value, scope: &Scope) -> bool {
+    let refused = re!(r#"invalid\s+[`'"]?signature[`'"]?\s+in\s+[`'"]?thinking[`'"]?\s+block"#, "i").test(error)
+        || re!(r#"thinking[`'"]?\s+blocks\s+in\s+the\s+latest\s+assistant\s+message\s+cannot\s+be\s+modified"#, "i").test(error);
+    if !refused {
+        return false;
+    }
+    let only = re!(r"messages\.(\d+)\.content").exec(error).and_then(|m| m.s(1).parse::<usize>().ok());
+    let mut changes = Vec::new();
+    for turn in scope.restored.iter().filter(|t| only.is_none_or(|i| i == t.message)) {
+        let msg = body.get_mut("messages").and_then(|m| m.get_mut(turn.message));
+        let Some(content) = msg.and_then(|m| m.get_mut("content")).and_then(Value::as_array_mut) else { continue };
+        let before = content.len();
+        content.retain(|b| {
+            let sig = claude_signed(b);
+            !sig.truthy() || !turn.blocks.iter().any(|ours| claude_signed(ours) == sig)
+        });
+        if content.len() < before {
+            changes.push(Change { kind: TURN, id: turn.id.clone(), value: None });
+        }
+    }
+    write_thinking(&changes);
+    !changes.is_empty()
+}
+
+/// The content with its stored blocks, their id in the store and the blocks,
+/// or `None` to leave the turn alone.
+fn restored(content: &Value, prefix: Option<&str>, scope: &Scope) -> Option<(Vec<Value>, Value, Vec<Value>)> {
     let parts = match content {
         Value::String(_) => vec![json!({"type": "text", "text": content})],
         c => c.items().to_vec(),
     };
-    let saved = read_thinking(TURN, &turn_id(scope, prefix, &parts)?)?;
+    let id = turn_id(scope, prefix, &parts)?;
+    let saved = read_thinking(TURN, &id)?;
     let saved: Vec<(usize, &Value)> = saved
         .at("blocks")
         .items()
@@ -179,7 +218,8 @@ fn restored(content: &Value, prefix: Option<&str>, scope: &Scope) -> Option<Vec<
     }
     let same = supplied.len() == saved.len()
         && saved.iter().all(|(i, b)| parts.get(*i).is_some_and(|p| claude_signed(p) == claude_signed(b)));
-    (!same).then_some(out)
+    let blocks = saved.iter().map(|(_, b)| (*b).clone()).collect();
+    (!same).then_some((out, id, blocks))
 }
 
 /// The content blocks of one streamed message.

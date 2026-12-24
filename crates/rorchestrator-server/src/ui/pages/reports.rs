@@ -302,9 +302,7 @@ pub(super) async fn pxpipe(c: &Context) -> Result<String> {
         r#"<div class="usage-scroll"><table><thead><tr><th>Time</th><th>Model</th><th>Original</th><th>Compressed</th><th>Saved</th><th>%</th><th>Duration</th><th>Status</th></tr></thead><tbody>"#,
     );
     for e in data.at("recent").items().iter().take(50) {
-        let time = chrono::DateTime::from_timestamp_millis(num(e, "ts") as i64)
-            .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_default();
+        let time = moment(&jsval::date::iso(num(e, "ts") as i64));
         write!(
             recent,
             "<tr><td>{time}</td><td>{}/{}</td>",

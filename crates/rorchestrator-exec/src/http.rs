@@ -263,13 +263,16 @@ pub async fn fetch_with(mut req: Request, proxy: &Value, fresh: bool) -> Result<
     }
 
     let host = url.host_str().unwrap_or("");
-    if MITM_BYPASS_HOSTS.iter().any(|h| host.contains(h))
-        && let Some(ip) = resolve_real_ip(host).await
-    {
-        match send(&url, &req, None, fresh, Some(ip)).await {
-            Ok(r) => return Ok(r),
-            Err(e) => tracing::warn!("[ProxyFetch] MITM bypass failed: {}", e.message),
+    if MITM_BYPASS_HOSTS.iter().any(|h| host.contains(h)) {
+        if let Some(ip) = resolve_real_ip(host).await {
+            match send(&url, &req, None, fresh, Some(ip)).await {
+                Ok(r) => return Ok(r),
+                Err(e) => tracing::warn!("[ProxyFetch] MITM bypass failed: {}", e.message),
+            }
         }
+        // Now it may end at our own MITM service, whose certificate this system
+        // trusts. What has this mark never comes back from there as a new request.
+        req.headers.insert("x-request-source".into(), "local".into());
     }
     send_replaying(&url, &req, None, fresh).await
 }
@@ -559,7 +562,8 @@ fn client(
     Ok(c)
 }
 
-/// `NODE_EXTRA_CA_CERTS`
+/// `NODE_EXTRA_CA_CERTS`. The store of the system is trusted as well: an
+/// antivirus or a company proxy that looks into HTTPS has its authority there.
 pub static EXTRA_CA: LazyLock<Vec<reqwest::Certificate>> = LazyLock::new(|| {
     let Ok(path) = std::env::var("NODE_EXTRA_CA_CERTS") else { return Vec::new() };
     std::fs::read(&path)

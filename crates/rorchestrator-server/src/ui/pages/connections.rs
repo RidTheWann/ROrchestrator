@@ -6,7 +6,13 @@ pub(in crate::ui) async fn connections(c: &Context, provider: Option<&str>) -> R
     let mut s = String::new();
     if let Some(key) = provider {
         let entry = ai_provider(key);
-        if crate::api::oauth::has_login(key) {
+        if key == "gitlab" {
+            let address = input("baseUrl", "Address of GitLab", "url", "https://gitlab.com");
+            let token = address.clone() + &password("token", "Personal access token");
+            s += &expandable("+ Add Connection", &form("import-token", key, &token, "Save"));
+            let app = address + &text("clientId", "Application ID") + &password("clientSecret", "Secret");
+            s += &expandable("Sign in with your own GitLab application", &form("oauth-gitlab", key, &app, "Sign in"));
+        } else if crate::api::oauth::has_login(key) {
             s += &form(
                 "oauth",
                 key,
@@ -34,7 +40,7 @@ pub(in crate::ui) async fn connections(c: &Context, provider: Option<&str>) -> R
         if rorchestrator_exec::web_login::providers().contains(&key) {
             s += &web_login(key);
         }
-        s += &imports(key);
+        s += &imports(key, c.local);
         if crate::api::oauth::supports_token(key) {
             let mut fields = text("name", "Name") + &password("accessToken", "Access token");
             if key == "antigravity" {
@@ -48,15 +54,7 @@ pub(in crate::ui) async fn connections(c: &Context, provider: Option<&str>) -> R
                 &form("token-account", key, &fields, "Import"),
             );
         }
-        if !matches!(key, "trae" | "windsurf")
-            && entry.is_none_or(|e| {
-                !e.at("category").eq_str("oauth")
-                    || e.at("authModes")
-                        .items()
-                        .iter()
-                        .any(|mode| mode.eq_str("apikey"))
-            })
-        {
+        if !matches!(key, "trae" | "windsurf") && account::takes_key(key) {
             s += &expandable(
                 "+ Add Connection",
                 &form(
@@ -67,17 +65,36 @@ pub(in crate::ui) async fn connections(c: &Context, provider: Option<&str>) -> R
                             provider::aws_fields(&Value::Null, false)
                         } else {
                             let cookie = entry.is_some_and(|e| e.at("category").eq_str("webCookie"));
-                            password("apiKey", if cookie { "Cookie" } else { "API Key" })
+                            password("apiKey", if cookie { "Cookie" } else if key == "ollama-local" { "API Key (optional)" } else { "API Key" })
                                 + &entry.and_then(|e| e.at("authHint").non_empty()).map_or(String::new(), |hint| format!("<p>{}</p>", lit(hint)))
-                        }),
+                                + &account::own_fields(key, &Value::Null)
+                        }
+                        + &account::key_help(key)
+                        + &format!(r#"<label><input type="checkbox" name="unchecked"> {}</label>"#, lit("Save without checking the key"))),
                     "Save",
                 ),
             );
+            let plain = account::own_fields(key, &Value::Null).is_empty() || key == "cloudflare-ai";
+            if plain && !matches!(key, "bedrock" | "bedrock-xai") && !entry.is_some_and(|e| e.at("category").eq_str("webCookie")) {
+                let hint = if key == "cloudflare-ai" { "One per line, as name|key|account ID" } else { "One per line, as name|key or only the key" };
+                s += &expandable("Add several keys", &form("add-keys", key, &area("keys", &lit(hint), ""), "Add"));
+            }
         }
     }
     if let Some(key) =
         provider.filter(|id| ai_provider(id).is_none() && !crate::api::oauth::has_login(id))
     {
+        if let Ok(Some(node)) = rorchestrator_db::nodes::get_provider_node_by_id(key) {
+            let fields = input("name", "Name", "text", node.at("name").text())
+                + &input("prefix", "Prefix", "text", node.at("prefix").text())
+                + &input("baseUrl", "Base URL", "url", node.at("baseUrl").text())
+                + &if node.at("type").eq_str("openai-compatible") {
+                    choice("apiType", "OpenAI API", &[("chat", "Chat Completions"), ("responses", "Responses")], node.at("apiType").text())
+                } else {
+                    String::new()
+                };
+            s += &expandable("Edit custom provider", &form("edit-node", key, &fields, "Save"));
+        }
         s += &confirm("delete-node", key, "Delete custom provider", "");
     }
     let detail = provider.is_some() && c.path.starts_with("/dashboard/providers/");
@@ -87,12 +104,18 @@ pub(in crate::ui) async fn connections(c: &Context, provider: Option<&str>) -> R
         Value::Null
     };
     let settings = if detail { c.get("/api/settings").await? } else { Value::Null };
+    if let Some(key) = provider.filter(|key| detail && ai_provider(key).is_some_and(|p| p.at("category").eq_str("free") && p.at("noAuth").truthy())) {
+        s += &account::without_account(key, &settings, &pools);
+    }
     let mut count = 0;
-    for conn in c.get("/api/providers").await?.at("connections").items() {
+    let all = c.get("/api/providers").await?;
+    let own: Vec<&Value> = all.at("connections").items().iter().filter(|a| provider.is_none_or(|p| a.at("provider").eq_str(p))).collect();
+    if detail {
+        s += &account::several(&own, &pools);
+    }
+    let now = jsval::env::now_ms();
+    for conn in own {
         let key = conn.at("provider").text();
-        if provider.is_some_and(|p| p != key) {
-            continue;
-        }
         count += 1;
         let target = conn.at("id").text();
         let label = conn
@@ -101,14 +124,15 @@ pub(in crate::ui) async fn connections(c: &Context, provider: Option<&str>) -> R
             .or_else(|| conn.at("email").non_empty())
             .unwrap_or(key);
         let active = conn.at("isActive").truthy();
+        let (state, words) = account::state(conn, now);
         let _ = write!(
             s,
-            r#"<div class="line account" data-on="{active}"><div><strong>{1}</strong><small>{0}</small></div>{2}{3}{4}{5}</div>"#,
+            r#"<div class="line account" data-on="{active}" data-state="{state}"><div><strong data-i18n-skip>{1}</strong><small><span data-i18n-skip>{0}</span> · <span class="state" title="{words}">{words}</span></small></div>{2}{3}{4}{5}</div>"#,
             esc(&provider::name(key)),
             esc(label),
             form("test-account", target, "", "Test")
                 + &if detail {
-                    provider::editor(conn, &pools) + &auto_ping(conn, &settings, false)
+                    provider::editor(conn, &pools) + &reconnect(conn) + &auto_ping(conn, &settings, false)
                 } else {
                     String::new()
                 },
@@ -137,6 +161,27 @@ pub(in crate::ui) async fn connections(c: &Context, provider: Option<&str>) -> R
         },
         &s,
     ))
+}
+
+/// Signs in to the same account again. Its name, order and settings stay.
+fn reconnect(conn: &Value) -> String {
+    let (key, id, data) = (conn.at("provider").text(), conn.at("id").text(), conn.at("providerSpecificData"));
+    if !conn.at("authType").eq_str("oauth") || !crate::api::oauth::has_login(key) || matches!(key, "gitlab" | "xiaomi-mimo") {
+        return String::new();
+    }
+    let own = hidden("reconnect", id);
+    let method = data.at("authMethod").text();
+    match (key, method) {
+        ("kiro", "idc") if data.at("startUrl").non_empty().is_some() => {
+            let fields = own + &hidden("startUrl", data.at("startUrl").text()) + &hidden("region", data.at("region").text());
+            form("kiro-idc", key, &fields, "Sign in again")
+        }
+        ("kiro", "google" | "github" | "social") => {
+            let with = if method == "social" { data.at("provider").text() } else { method };
+            form("kiro-social", if with.eq_ignore_ascii_case("github") { "github" } else { "google" }, &own, "Sign in again")
+        }
+        _ => form("oauth", key, &own, "Sign in again"),
+    }
 }
 
 fn ping_settings(provider: &str) -> Option<&'static str> {
@@ -171,7 +216,7 @@ pub(super) fn auto_ping(conn: &Value, settings: &Value, on_card: bool) -> String
             .concat(),
         r#"</select></label><div class="grid grid-cols-1 gap-3 sm:grid-cols-2" data-schedule>"#.into(),
         field("anchor", "First ping", "time", &or("anchor", "09:30"), "", ""),
-        field("timezone", "Time zone", "text", &or("timezone", ""), "Such as Asia/Jakarta. Empty: the zone of this computer.", ""),
+        field("timezone", "Time zone", "text", &or("timezone", ""), "Such as Asia/Jakarta. Empty: the zone of this computer.", "data-timezone"),
         field("windowHours", "Window (hours)", "number", &or("windowHours", "5"), "", r#"min="0.5" max="24" step="0.5""#),
         field("slotsPerDay", "Pings per day", "number", &or("slotsPerDay", "3"), "At most as many as fit into 24 hours.", r#"min="1" max="48""#),
         "</div>".into(),
@@ -240,8 +285,19 @@ fn web_login(key: &str) -> String {
 }
 
 /// Accounts that come from a program on this computer or from values copied out of it.
-fn imports(key: &str) -> String {
+fn imports(key: &str, local: bool) -> String {
     match key {
+        "zed" if local => form("import-local", key, "", "Import from Zed on this computer"),
+        "commandcode" if local => form("import-local", key, "", "Import from the Command Code CLI on this computer"),
+        "minimax-code" | "minimax-code-global" if local => form("import-local", key, "", "Use the sign-in of the MiniMax app on this computer"),
+        "xiaomi-mimo" if local => {
+            let regions = [("cn", "China"), ("sgp", "Singapore"), ("ams", "Europe"), ("ru", "Russia"), ("in", "India")];
+            form("import-local", key, "", "Import from MiMo Desktop on this computer")
+                + &expandable(
+                    "Sign in with a Xiaomi account",
+                    &form("mimo-account", key, &(choice("region", "Region", &regions, "cn") + &format!("<p>{}</p>", lit("For the models that run on the weekly quota of your account."))), "Continue"),
+                )
+        }
         "cursor" => {
             form("import-local", key, "", "Import from Cursor on this computer")
                 + &expandable(
@@ -274,6 +330,39 @@ fn imports(key: &str) -> String {
 pub(super) async fn import(c: &Context, action: &str, fields: &Form) -> Result<Option<Response>> {
     let f = |key: &str| fields.get(key).map(|v| v.trim()).unwrap_or_default();
     let (path, body) = match (action, f("id")) {
+        ("import-local", provider @ ("zed" | "xiaomi-mimo" | "commandcode")) => {
+            let found = c.get(&format!("/api/oauth/{provider}/auto-import")).await?;
+            if !found.at("found").truthy() {
+                return Err(found.at("error").non_empty().unwrap_or("No signed-in account was found on this computer.").into());
+            }
+            match provider {
+                "zed" => ("/api/oauth/zed/import".to_owned(), found),
+                "xiaomi-mimo" => ("/api/oauth/xiaomi-mimo/api-key".to_owned(), found),
+                _ => {
+                    let name = [found.at("userName"), found.at("keyName")].into_iter().find_map(Js::non_empty).unwrap_or("Command Code CLI");
+                    ("/api/providers".to_owned(), json!({"provider": provider, "name": name, "apiKey": found.at("apiKey"), "testStatus": "unknown"}))
+                }
+            }
+        }
+        ("import-local", provider @ ("minimax-code" | "minimax-code-global")) => (format!("/api/oauth/{provider}/lease-connect"), json!({})),
+        ("import-token", "gitlab") => ("/api/oauth/gitlab/pat".to_owned(), json!({"token": f("token"), "baseUrl": f("baseUrl")})),
+        ("add-keys", provider) if account::takes_key(provider) => {
+            let (message, ok) = account::add_many(c, provider, f("keys")).await?;
+            return Ok(Some(c.notice(&message, ok)));
+        }
+        ("several-accounts", _) => return account::change_several(c, fields).await.map(Some),
+        ("free-proxy", provider) if ai_provider(provider).is_some_and(|p| p.at("noAuth").truthy()) => {
+            let rotate = f("rotate");
+            if !matches!(rotate, "none" | "round-robin" | "random") {
+                return Err("Unknown choice".into());
+            }
+            account::save_strategy(c, provider, |own| {
+                own.set("proxyPoolId", f("pool"));
+                own.set("rotateStrategy", rotate);
+            })
+            .await?;
+            return Ok(Some(Redirect::to(&c.path).into_response()));
+        }
         ("import-local", provider @ ("cursor" | "kiro")) => {
             let found = c.get(&format!("/api/oauth/{provider}/auto-import")).await?;
             if !found.at("found").truthy() {

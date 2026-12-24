@@ -130,13 +130,13 @@ until you set one in the dashboard.
 ```
 
 Open `http://127.0.0.1:20128/dashboard`. Keep the loopback address for local use. Without
-`HOSTNAME`, the server listens on all interfaces. Without a saved password or `INITIAL_PASSWORD`,
+`HOSTNAME`, or when it is a name and not an IP address or `localhost`, the server listens on all interfaces. Without a saved password or `INITIAL_PASSWORD`,
 local login uses the public default `123456`. If you used a password from an earlier example,
 change it in the dashboard.
 
 The command-line server reads an optional `.env` in the directory where you start it. Exported
 variables and inline assignments take precedence. Keep this file private and start the server
-only from a trusted directory. Set `DATA_DIR` to choose the data directory. On Unix it defaults to `~/.rorchestrator`. If that directory is absent and `~/.9router` already exists, ROrchestrator continues to use it. The same rule applies under `%APPDATA%` on Windows. Relative paths start in that same launch directory. Use an absolute path
+only from a trusted directory. Set `DATA_DIR` to choose the data directory. On Unix it defaults to `~/.rorchestrator`. As long as that directory has no database but `~/.9router` has one, ROrchestrator continues to use `~/.9router`. The same rule applies under `%APPDATA%` on Windows. Relative paths start in that same launch directory. Use an absolute path
 if you start from different directories. The server generates and saves a session secret there
 unless you set `JWT_SECRET`.
 
@@ -160,7 +160,7 @@ target/release/rorchestrator connect --reset --tools codex
 target/release/rorchestrator xai video --help
 ```
 
-`connect` edits local tool settings. Back them up first and replace `YOUR_MODEL` with
+`connect` edits local tool settings and keeps a copy of each file as it was before the first time, with the ending `.bak-rorchestrator`. Replace `YOUR_MODEL` with
 a configured model or combo. The password prompt avoids putting a password in shell
 history. The optional `--save` stores the dashboard password in plain text.
 

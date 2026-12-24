@@ -8,9 +8,11 @@ use rorchestrator_providers::capabilities::capabilities_for;
 use std::path::PathBuf;
 
 const MAIN: &str = "rorchestrator";
-const SUBAGENTS: [&str; 3] = ["general-purpose", "explore", "plan"];
+pub const SUBAGENTS: [&str; 3] = ["general-purpose", "explore", "plan"];
 const SUBAGENT_SECTION: &str = "subagents.models";
 const UNSET: &str = "__rorchestrator_unset__";
+/// The name that 9Router used in all of these places. What it wrote becomes ours.
+const LEGACY: &str = "9router";
 
 /// `JSON.stringify(String(value))`
 fn quoted(value: &str) -> String {
@@ -165,6 +167,53 @@ fn restore_subagent(toml: &str, kind: &str) -> String {
     set_field(&next, SUBAGENT_SECTION, kind, previous)
 }
 
+/// What was remembered in a comment by 9Router, unless ours knows it already. `slot` is the
+/// name of its own model, which is gone and must not come back.
+fn take_over_marker(toml: &str, name: &str, slot: &str) -> String {
+    let marker = |by: &str| Re::new(&format!(r#"^# {by}-prev-{name} = "([^"]*)"[ \t]*\r?\n?"#), "m");
+    let (theirs, ours) = (marker(LEGACY), marker(MAIN));
+    let before = theirs.exec(toml).map(|c| c.s(1).replace("__9router_unset__", UNSET));
+    let mut next = theirs.sub(toml, "");
+    match ours.exec(&next).map(|c| c.s(1) == slot) {
+        Some(false) => return next,
+        Some(true) => next = ours.sub(&next, ""),
+        None => {}
+    }
+    match before {
+        Some(value) => insert_marker(&next, &format!("# {MAIN}-prev-{name} = {}\n", quoted(&value))),
+        None => next,
+    }
+}
+
+/// The same settings with our name where 9Router wrote its own.
+fn take_over(toml: &str) -> String {
+    let mut next = toml.to_string();
+    if !next.contains(LEGACY) {
+        return next;
+    }
+    let own_slots = SUBAGENTS.iter().map(|kind| (format!("{LEGACY}-{kind}"), slot_of(kind)));
+    for (old, new) in std::iter::once((LEGACY.to_string(), MAIN.to_string())).chain(own_slots) {
+        let known = section_re(&format!("model.{new}")).test(&next);
+        next = if known {
+            remove_model(&next, &old)
+        } else {
+            Re::new(&format!(r"^\[model\.{old}\]"), "m").sub(&next, &format!("[model.{new}]"))
+        };
+    }
+    if field(&next, "models", "default").as_deref() == Some(LEGACY) {
+        next = set_field(&next, "models", "default", MAIN);
+    }
+    next = take_over_marker(&next, "default", LEGACY);
+    for kind in SUBAGENTS {
+        let old = format!("{LEGACY}-{kind}");
+        if field(&next, SUBAGENT_SECTION, kind).as_ref() == Some(&old) {
+            next = set_field(&next, SUBAGENT_SECTION, kind, &slot_of(kind));
+        }
+        next = take_over_marker(&next, &format!("subagent-{kind}"), &old);
+    }
+    next
+}
+
 /// `parseGrokBuildConfig(toml)`
 fn parse(toml: &str) -> Value {
     let mut models = json!({});
@@ -199,6 +248,15 @@ fn apply_config(toml: &str, main: &Model, subagents: Option<&[Option<(String, f6
         };
     }
     next
+}
+
+/// The whole file for another computer. `subagents` are in the order of [`SUBAGENTS`].
+pub fn text(url: &str, key: &str, model: &str, subagents: &[String]) -> String {
+    let main = Model { id: model, url, key, window: context_window(None, model) };
+    let own = |m: &String| (!m.is_empty()).then(|| (m.clone(), context_window(None, m)));
+    let subagents: Vec<_> = subagents.iter().map(own).collect();
+    let toml = apply_config("", &main, Some(&subagents));
+    trim(&re!(r"^# rorchestrator-prev-.*\n", "gm").sub(&toml, "")).to_string()
 }
 
 /// `resetGrokBuildConfig(toml)`
@@ -248,7 +306,7 @@ pub fn status() -> Reply {
         if !installed("grok", &[&join(dir(), "bin/grok"), &path]) {
             return ok(json!({ "installed": false, "settings": null, "message": "Grok Build is not installed" }));
         }
-        let settings = parse(&read_if_any(&path)?.unwrap_or_default());
+        let settings = parse(&take_over(&read_if_any(&path)?.unwrap_or_default()));
         ok(json!({
             "installed": true,
             "settings": settings,
@@ -272,7 +330,7 @@ pub fn apply(body: &[u8]) -> Reply {
         let key = resolve_api_key(body.at("apiKey"))?;
         let main = Model { id: model, url: &url, key: &key, window: context_window(body.get("contextWindow"), model) };
         let subagents = body.get("subagentModels").map(subagent_models).transpose()?;
-        write(&path, &apply_config(&toml, &main, subagents.as_deref()))?;
+        write(&path, &apply_config(&take_over(&toml), &main, subagents.as_deref()))?;
         ok(json!({
             "success": true,
             "message": "Grok Build settings applied successfully!",
@@ -288,7 +346,35 @@ pub fn reset() -> Reply {
         let Some(toml) = read_if_any(&path)? else {
             return ok(json!({ "success": true, "message": "No config file to reset" }));
         };
-        write(&path, &reset_config(&toml))?;
+        write(&path, &reset_config(&take_over(&toml)))?;
         ok(json!({ "success": true, "message": "rorchestrator model slots removed from Grok Build" }))
     })
+}
+
+#[test]
+fn settings_of_9router_become_ours() {
+    let main = Model { id: "cc/a", url: "http://localhost/v1", key: "k", window: 1000.0 };
+    let subagents = [None, Some(("cc/b".to_string(), 2000.0)), None];
+    let own = "[models]\ndefault = \"grok-4\"\n\n[ui]\ntheme = \"dark\"\n";
+    let ours = apply_config(own, &main, Some(&subagents));
+    let theirs = ours.replace("rorchestrator", "9router").replace("ROrchestrator", "9Router");
+    assert!(theirs.contains("[model.9router-explore]") && theirs.contains("# 9router-prev-default = \"grok-4\""));
+
+    let seen = parse(&take_over(&theirs));
+    assert_eq!((seen.at("model").at("model").text(), seen.at("default").text()), ("cc/a", MAIN));
+    assert_eq!(seen.at("subagentModels").at("explore").at("model").text(), "cc/b");
+    let lines = |toml: &str| {
+        let mut lines: Vec<String> = toml.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
+        lines.sort();
+        lines
+    };
+    assert_eq!(lines(&apply_config(&take_over(&theirs), &main, Some(&subagents))), lines(&ours));
+    // Removing everything brings back what was there before 9Router, also after both wrote to it.
+    let reset = |toml: &str| reset_config(&take_over(toml));
+    assert_eq!(lines(&reset(&theirs)), lines(&reset(&ours)));
+    assert!(reset(&theirs).contains("default = \"grok-4\"") && !reset(&theirs).contains("9router"));
+    let both = apply_config(&theirs, &main, Some(&subagents));
+    assert!(both.contains("[model.9router]") && both.contains("[model.rorchestrator]"));
+    // An empty section may stay behind.
+    assert_eq!(lines(&reset(&both).replace("[subagents.models]\n", "")), lines(&reset(&ours)));
 }

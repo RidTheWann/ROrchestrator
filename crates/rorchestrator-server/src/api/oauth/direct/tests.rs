@@ -23,6 +23,9 @@ fn answer(req: &Request) -> (u16, Value) {
     } else if path.ends_with("/auth/token") {
         assert_eq!(u.query(), Some("state=from-provider"));
         json!({"code":0,"data":{"accessToken":"issued","refreshToken":"new"}})
+    } else if u.host_str().unwrap().contains("qoder") && path == "/api/v1/userinfo" {
+        assert_eq!(req.headers["Authorization"], "Bearer issued");
+        json!({"username":" Ann ","email":"ann@example.org","organization_id":"org-1"})
     } else if u.host_str().unwrap().contains("qoder") {
         assert!(u.query().unwrap().contains("verifier="));
         json!({"token":"issued","user_id":"profile-1"})
@@ -72,6 +75,11 @@ async fn devices_preserve_registration_and_reject_replays() {
                     "hidden-client-secret"
                 )
             }
+            if key.starts_with("qoder") {
+                assert_eq!((&row["email"], &row["displayName"]), (&json!("ann@example.org"), &json!("Ann")));
+                assert_eq!(row["providerSpecificData"]["organizationId"], "org-1");
+                assert_eq!(row["providerSpecificData"]["userId"], "profile-1");
+            }
             assert!(poll(key, code, &json!(verifier)).await.is_err());
         }
         assert!(
@@ -81,6 +89,41 @@ async fn devices_preserve_registration_and_reject_replays() {
         );
     })
     .await
+}
+
+/// The account of a device sign-in with these answers.
+async fn signed_in(key: &str, answer: fn(&Request) -> (u16, Value)) -> Value {
+    let verifier = flow::random_token(32);
+    let device = MOCK.scope(answer, begin(key, &flow::sha256_base64url(&verifier), &Value::Null)).await.unwrap();
+    let verifier = json!(verifier);
+    let done = MOCK.scope(answer, poll(key, device.at("device_code").text(), &verifier)).await;
+    let Ok(Outcome::Tokens(t)) = done else { panic!("{key}") };
+    super::super::connection_data(key, "oauth", &t).unwrap()
+}
+
+#[tokio::test]
+async fn a_sign_in_counts_without_the_profile() {
+    fn refused(req: &Request) -> (u16, Value) {
+        match req.url.ends_with("/userinfo") || req.url.ends_with("/ListAvailableProfiles") {
+            true => (403, json!({"error": "no"})),
+            false => without_arn(req),
+        }
+    }
+    fn without_arn(req: &Request) -> (u16, Value) {
+        if req.url == "https://codewhisperer.us-east-1.amazonaws.com/ListAvailableProfiles" {
+            assert_eq!(req.headers["Authorization"], "Bearer issued");
+            return (200, json!({"profiles": [{"arn": "arn:found"}]}));
+        }
+        let (status, mut data) = answer(req);
+        data.del("profileArn");
+        (status, data)
+    }
+    let account = signed_in("qoder-cn", refused).await;
+    assert_eq!(account["email"], "qoder-user-profile-1");
+    let arn = |account: Value| account["providerSpecificData"]["profileArn"].clone();
+    assert_eq!(arn(signed_in("kiro", refused).await), Value::Null);
+    assert_eq!(arn(signed_in("kiro", without_arn).await), "arn:found");
+    assert_eq!(arn(signed_in("kiro", answer).await), "arn:test");
 }
 
 #[tokio::test]
@@ -96,6 +139,9 @@ async fn browser_signins_are_bound_to_the_initiating_attempt() {
                 .await
                 .unwrap();
             assert!(page.contains(state.text()) && !page.contains(verifier.text()));
+            // As long as the dashboard waits.
+            let until = PENDING.lock().unwrap()[&format!("{key}:{}", state.text())].0;
+            assert!(until > Instant::now() + Duration::from_secs(590));
             let mut g = Grant {
                 code: "authorization-code",
                 state: &state,
@@ -122,6 +168,33 @@ async fn provider_errors_are_sanitized() {
             .await
             .unwrap_err();
         assert!(!e.message.contains("secret-token"));
+    })
+    .await;
+}
+
+/// A name that only stands for "no project" is not the end of a sign-in: the account gets one.
+#[tokio::test]
+async fn a_placeholder_project_is_set_up_like_a_missing_one() {
+    fn respond(req: &Request) -> (u16, Value) {
+        if req.url.ends_with(":loadCodeAssist") {
+            (200, json!({"cloudaicompanionProject":"default-cli-project","currentTier":{"id":"free-tier"}}))
+        } else if req.url.ends_with(":onboardUser") {
+            let body = req.body.as_deref().and_then(jsval::parse_body).unwrap_or_default();
+            assert_eq!(body["tierId"], "free-tier");
+            (200, json!({"done":true,"response":{"cloudaicompanionProject":{"id":"real-project-1"}}}))
+        } else {
+            answer(req)
+        }
+    }
+    MOCK.scope(respond, async {
+        let verifier = json!(flow::random_token(32));
+        let state = json!(flow::random_token(32));
+        let uri = json!("http://localhost:1234/callback");
+        let challenge = flow::sha256_base64url(verifier.text());
+        authorize("antigravity", uri.text(), state.text(), &challenge, &Value::Null).await.unwrap();
+        let grant = Grant { code: "authorization-code", state: &state, redirect: &uri, verifier: &verifier, meta: &Value::Null };
+        let tokens = exchange("antigravity", &grant).await.map_err(|e| e.message).unwrap();
+        assert_eq!(tokens.account.set["projectId"], "real-project-1");
     })
     .await;
 }

@@ -48,6 +48,15 @@ pub fn status() -> Reply {
     })
 }
 
+pub fn provider(url: &str, key: &str) -> Value {
+    json!({
+        "name": "ROrchestrator",
+        "base_url": url,
+        "wire_api": "responses",
+        "http_headers": { "Authorization": format!("Bearer {key}") },
+    })
+}
+
 pub fn apply(body: &[u8]) -> Reply {
     attempt("Failed to update codex settings", || {
         let body = parse_body(body)?;
@@ -61,12 +70,7 @@ pub fn apply(body: &[u8]) -> Reply {
         let parsed = &mut doc.value;
         parsed.set("model", model.clone());
         parsed.set("model_provider", "rorchestrator");
-        let provider = json!({
-            "name": "ROrchestrator",
-            "base_url": with_v1(body.at("baseUrl"))?,
-            "wire_api": "responses",
-            "http_headers": { "Authorization": format!("Bearer {}", js_string(key)) },
-        });
+        let provider = provider(&with_v1(body.at("baseUrl"))?, &js_string(key));
         set_nested(parsed, "model_providers", "rorchestrator", provider)?;
         // A custom role in current versions; the model is a plain value now.
         delete_nested(parsed, "agents", "subagent");
@@ -80,10 +84,9 @@ pub fn apply(body: &[u8]) -> Reply {
 pub fn reset() -> Reply {
     attempt("Failed to reset codex settings", || {
         let path = config_path();
-        let Some(text) = read_if_any(&path)? else {
+        let Some(mut doc) = toml::load(&path)? else {
             return ok(json!({ "success": true, "message": "No config file to reset" }));
         };
-        let mut doc = toml::parse(&text)?.ok_or_else(|| type_error("invalid TOML"))?;
         let parsed = &mut doc.value;
         let profile = super::profile_key(parsed.at("model_providers"));
         if parsed.at("model_provider").eq_str(profile) {

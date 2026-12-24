@@ -24,8 +24,10 @@ use axum::routing::{MethodRouter, any, get, post};
 use axum::{Extension, Router};
 use futures_util::StreamExt;
 use http::{StatusCode, header};
-use jsval::{Value, json};
+use jsval::{Js, Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
+
+const DEFAULT_PASSWORD: &str = "123456";
 
 pub fn routes() -> Router {
     let local = |route: MethodRouter| route.route_layer(from_fn(this_machine_only));
@@ -47,11 +49,11 @@ pub fn routes() -> Router {
     {
         router = router
             .route("/api/tunnel/status", get(tunnel::status))
-            .route("/api/tunnel/enable", local(post(tunnel::enable)))
+            .route("/api/tunnel/enable", local(post(tunnel::enable).route_layer(from_fn(only_when_safe))))
             .route("/api/tunnel/disable", local(post(tunnel::disable)))
             .route("/api/tunnel/tailscale-check", local(get(tailscale::check)))
             .route("/api/tunnel/tailscale-install", local(post(tailscale::install)))
-            .route("/api/tunnel/tailscale-enable", local(post(tunnel::tailscale_enable)))
+            .route("/api/tunnel/tailscale-enable", local(post(tunnel::tailscale_enable).route_layer(from_fn(only_when_safe))))
             .route("/api/tunnel/tailscale-disable", local(post(tunnel::tailscale_disable)));
     }
     router
@@ -67,6 +69,42 @@ pub(crate) async fn this_machine_only(Extension(client): Extension<Client>, req:
         || (client.is_local(headers) && first(headers, header::HOST).is_some_and(|h| is_loopback_name(&h)));
     if !allowed {
         return json_error(StatusCode::FORBIDDEN, "Local only: CLI token required");
+    }
+    next.run(req).await
+}
+
+const OWN_PASSWORD: &str = "Choose a password of your own. The default one is known to everybody.";
+
+/// What a person still has to do before this computer may be reached from the internet, and
+/// where. The dashboard shows it, [`only_when_safe`] enforces it.
+pub(crate) fn before_opening(settings: &Value) -> Vec<(&'static str, &'static str)> {
+    let initial = || crate::auth::env("INITIAL_PASSWORD").is_none_or(|p| p == DEFAULT_PASSWORD);
+    let mut left = Vec::new();
+    if settings.at("requireLogin") == &Value::Bool(false) {
+        left.push(("Turn on “Require login”. Without it, strangers could open your dashboard.", "/dashboard/profile"));
+    }
+    if !settings.at("password").truthy() && initial() {
+        left.push((OWN_PASSWORD, "/dashboard/profile"));
+    }
+    if !settings.at("requireApiKey").truthy() {
+        left.push(("Turn on “Require API key”, so that only your own apps can use your accounts.", "#switch-requireApiKey"));
+    }
+    left
+}
+
+/// For the routes that open this computer to the internet.
+async fn only_when_safe(req: Request, next: Next) -> Response {
+    let Some(settings) = crate::settings() else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Cannot read settings");
+    };
+    if let Some((message, _)) = before_opening(&settings).first() {
+        return json_error(StatusCode::FORBIDDEN, message);
+    }
+    // The default password may also have been typed in as the new one.
+    let hash = settings.at("password").text().to_owned();
+    let is_default = move || !hash.is_empty() && bcrypt::verify(DEFAULT_PASSWORD, &hash).unwrap_or(false);
+    if tokio::task::spawn_blocking(is_default).await.unwrap_or(true) {
+        return json_error(StatusCode::FORBIDDEN, OWN_PASSWORD);
     }
     next.run(req).await
 }
@@ -130,4 +168,14 @@ async fn update() -> Response {
 /// The JS allows it in development only.
 async fn refuse_shutdown() -> Response {
     json(StatusCode::FORBIDDEN, &json!({"success": false, "message": "Not allowed in production"}))
+}
+
+#[test]
+fn nothing_opens_to_the_internet_before_it_is_safe() {
+    let left = |settings: Value| before_opening(&settings).len();
+    assert_eq!(left(json!({"requireLogin": true, "password": "$2b$hash", "requireApiKey": true})), 0);
+    assert_eq!(left(json!({"requireLogin": false, "password": "$2b$hash", "requireApiKey": true})), 1);
+    assert_eq!(left(json!({"requireLogin": true, "password": "$2b$hash", "requireApiKey": false})), 1);
+    // Settings that cannot be read are not safe either.
+    assert!(left(Value::Null) >= 1);
 }

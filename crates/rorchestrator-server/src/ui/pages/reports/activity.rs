@@ -68,7 +68,7 @@ pub(super) async fn topology(c: &Context, stats: &Value) -> Result<String> {
     }
     for r in stats.at("recentRequests").items() {
         write!(html,r#"<div class="usage-item"><strong>{}</strong> {}<small>{} · ↑{} ↓{} · {}</small></div>"#,
-            esc(r.at("model").text()),esc(r.at("provider").text()),esc(r.at("timestamp").text()),
+            esc(r.at("model").text()),esc(r.at("provider").text()),moment(r.at("timestamp").text()),
             num(r,"promptTokens"),num(r,"completionTokens"),esc(r.at("status").text())).unwrap();
     }
     Ok(html + "</div></div>")
@@ -133,6 +133,40 @@ pub(super) fn rankings(
     html + "</div>"
 }
 
+/// What PXPIPE did with a request, or why it left it alone.
+fn pxpipe(event: &Value) -> String {
+    if event.at("applied").truthy() {
+        return format!(
+            r#"<p><b>PXPIPE:</b> <span>Turned text into images</span></p><p>{:.0} → {:.0} <span>tokens (estimated)</span>, {:.0}%</p>"#,
+            num(event, "tokensBeforeEst"),
+            num(event, "tokensAfterEst"),
+            num(event, "savedPct")
+        );
+    }
+    let reason = event.at("reason").text();
+    let plain = match reason {
+        "below_threshold" | "below_min_chars" => "The request is shorter than the minimum in the PXPIPE settings.",
+        "unsupported_format" => "Only requests in the format of Claude can be changed.",
+        "unsupported_model" => "PXPIPE does not support this model.",
+        "not_profitable" => "Images would not have saved anything.",
+        "timeout" => "It took too long, so the request was sent as it was.",
+        "transform_error" => "The images could not be made, so the request was sent as it was.",
+        _ => "There was nothing in it that could become an image.",
+    };
+    let detail = event.at("detail").non_empty().filter(|d| *d != reason).map_or(String::new(), |d| format!(" · {}", esc(d)));
+    format!("<p><b>PXPIPE:</b> <span>Skipped</span></p><p>{}</p><p><code>{}{detail}</code></p>", lit(plain), esc(reason))
+}
+
+/// What does not fit into the row.
+fn more(d: &Value) -> String {
+    let request = d.at("id").text();
+    let mut body = format!(r#"<p><b>Request ID</b></p><div class="line"><code>{}</code>{}</div>"#, esc(request), copy(request, "Copy"));
+    if d.at("pxpipe").truthy() {
+        body += &pxpipe(d.at("pxpipe"));
+    }
+    modal(&lit("Details"), "action", "Request Details", &body)
+}
+
 fn detail_row(d: &Value) -> String {
     let t = d.at("tokens");
     let count = |a: &str, b: &str| if num(t, a) > 0. { num(t, a) } else { num(t, b) };
@@ -142,13 +176,14 @@ fn detail_row(d: &Value) -> String {
     let created = num(t, "cache_creation_input_tokens");
     let latency = d.at("latency");
     format!(
-        "<tr><td>{}</td><td>{}</td><td>{}</td><td>{input}</td><td>{cached}</td><td>{created}</td><td>{output}</td><td>TTFT {} ms<br>Total {} ms</td><td>{}</td></tr>",
-        esc(d.at("timestamp").text()),
+        "<tr><td>{}</td><td>{}</td><td>{}</td><td>{input}</td><td>{cached}</td><td>{created}</td><td>{output}</td><td>TTFT {} ms<br>Total {} ms</td><td>{}</td><td>{}</td></tr>",
+        moment(d.at("timestamp").text()),
         esc(d.at("provider").text()),
         esc(d.at("model").text()),
         num(latency, "ttft"),
         num(latency, "total"),
-        esc(d.at("status").text())
+        esc(d.at("status").text()),
+        more(d)
     )
 }
 
@@ -200,9 +235,9 @@ pub(super) async fn details(c: &Context) -> Result<String> {
     let data = c
         .get(&format!("/api/usage/request-details?{args}&page={page}"))
         .await?;
-    table += r#"<div class="usage-scroll"><table><thead><tr><th>Timestamp</th><th>Provider</th><th>Model</th><th>Input</th><th>Cached</th><th>Cache write</th><th>Output</th><th>Latency</th><th>Status</th></tr></thead><tbody>"#;
+    table += r#"<div class="usage-scroll"><table><thead><tr><th>Timestamp</th><th>Provider</th><th>Model</th><th>Input</th><th>Cached</th><th>Cache write</th><th>Output</th><th>Latency</th><th>Status</th><th></th></tr></thead><tbody>"#;
     if data.at("details").items().is_empty() {
-        table += r#"<tr><td colspan="9">No requests yet.</td></tr>"#;
+        table += r#"<tr><td colspan="10">No requests yet.</td></tr>"#;
     }
     for d in data.at("details").items() {
         table += &detail_row(d);
@@ -234,5 +269,22 @@ mod tests {
                 && row.contains("<td>9</td><td>9</td><td>0</td><td>3</td>")
         );
         assert!(!row.contains("private") && !row.contains("<unsafe>"));
+    }
+
+    #[test]
+    fn details_name_the_request_and_say_why_pxpipe_skipped_it() {
+        let row = |pxpipe: Value| {
+            let time = "2026-12-24T10:11:12.345Z";
+            detail_row(&json!({"id": "17-ab<c", "timestamp": time, "pxpipe": pxpipe})).replace(DATA, "")
+        };
+        let html = row(json!({"applied": false, "reason": "unsupported_model", "detail": "claude-<x>"}));
+        assert!(html.contains("<code>17-ab&lt;c</code>") && html.contains(r#"data-copy="17-ab&lt;c""#), "{html}");
+        assert!(html.contains("PXPIPE does not support this model.") && html.contains("unsupported_model · claude-&lt;x&gt;"), "{html}");
+        assert!(html.contains(r#"<time datetime="2026-12-24T10:11:12.345Z" data-when>2026-12-24 10:11 UTC</time>"#), "{html}");
+        let html = row(json!({"applied": true, "tokensBeforeEst": 900, "tokensAfterEst": 300, "savedPct": 66.7}));
+        assert!(html.contains("900 → 300") && !html.contains("Skipped"), "{html}");
+        assert!(!row(Value::Null).contains("PXPIPE"));
+        assert_eq!(moment("2026-12-24").replace(DATA, ""), r#"<time datetime="2026-12-24" data-when>2026-12-24</time>"#);
+        assert_eq!(moment(""), "—");
     }
 }

@@ -212,7 +212,12 @@ fn recorded_cases() {
             "CodexExecutor.transformRequest" => {
                 let mut req = request(c);
                 req.credentials = c.arg(3).clone();
-                c.ret(codex::transform_request(&mut req))
+                let got = codex::transform_request(&mut req);
+                let effort = |v: &Value| v.at("reasoning").at("effort").text().to_string();
+                if effort(&got) == "max" && c.result.as_ref().is_some_and(|r| effort(r) == "ultra") {
+                    return c.known("\"ultra\" goes out as the highest effort, as Codex itself does it");
+                }
+                c.ret(got)
             }
             "CodexExecutor.buildHeaders" => {
                 // The session id is on the instance, which was not recorded.

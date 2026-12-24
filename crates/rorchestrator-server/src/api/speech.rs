@@ -408,7 +408,8 @@ async fn gemini(job: &Job<'_>, api_key: &str) -> Spoken {
         Some((id, "")) => (id, "Kore"),
         Some((id, rest)) if rest.starts_with('/') => (id, &rest[1..]),
         _ if job.model.is_empty() => (default, "Kore"),
-        _ => (default, job.model),
+        // A model that the user added, with its voice. A lone name is a voice.
+        _ => job.model.split_once('/').unwrap_or((default, job.model)),
     };
     // Without an instruction the model may answer the text instead of saying it.
     let text = if re!(r":\s").test(job.text) {
@@ -425,7 +426,7 @@ async fn gemini(job: &Job<'_>, api_key: &str) -> Spoken {
             "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
         },
     });
-    let url = format!("{}/{model}:generateContent?key={api_key}", config.at("baseUrl").text());
+    let url = format!("{}/{}:generateContent?key={api_key}", config.at("baseUrl").text(), encode_uri_component(model));
     let res = send(&url, json!({}), &body).await?;
     if !res.ok() {
         return Err(named_error(res, "Gemini").await);

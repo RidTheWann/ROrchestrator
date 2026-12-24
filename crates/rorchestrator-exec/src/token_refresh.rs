@@ -91,6 +91,10 @@ async fn refresh_by_provider(provider: &str, credentials: &Value) -> Option<Valu
             let (id, secret) = (config.at("clientId").text(), config.at("clientSecret").text());
             providers::google_refresh(id, secret, refresh).await
         }
+        // An imported token without a key takes the plain way.
+        "google-ai-plan" if providers::cursor::is_device_key(credentials.at("providerSpecificData").at("dpopJwk")) => {
+            providers::google_ai_plan::refresh(refresh, credentials.at("providerSpecificData")).await
+        }
         "vertex" | "vertex-partner" => refresh_vertex_token(&service_account(credentials)?).await,
         "codex" => providers::codex(refresh).await,
         "xai" => providers::xai(refresh).await,

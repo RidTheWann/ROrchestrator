@@ -1,10 +1,10 @@
 //! `api/cli-tools/cline-settings`: `~/.cline/data/globalState.json` and
 //! `secrets.json`.
 
-use super::config::{self, load_lenient, set};
+use super::config::{self, load, load_lenient, set};
 use super::files::{home, installed, join, make_dir, string, write};
 use super::{Reply, attempt, bad, ok, parse_body, path_text};
-use jsval::{Js, JsMut, json, obj, or_else};
+use jsval::{Js, JsMut, json, obj};
 use std::path::PathBuf;
 
 fn dir() -> PathBuf {
@@ -29,11 +29,16 @@ pub fn status() -> Reply {
         }
         ok(json!({
             "installed": true,
-            "settings": obj([field("actModeApiProvider"), field("planModeApiProvider"), field("openAiBaseUrl"), field("openAiModelId")]),
+            "settings": obj([field("actModeApiProvider"), field("planModeApiProvider"), field("openAiBaseUrl"), field("openAiModelId"), field("planModeOpenAiModelId")]),
             "hasROrchestrator": ours,
             "globalStatePath": path_text(&path),
         }))
     })
+}
+
+/// The key in use. It must not leave this computer's files.
+pub fn key() -> String {
+    load_lenient(&join(dir(), "secrets.json")).unwrap_or_default().at("openAiApiKey").text().into()
 }
 
 pub fn apply(body: &[u8]) -> Reply {
@@ -48,16 +53,16 @@ pub fn apply(body: &[u8]) -> Reply {
         let url = string(url, "baseUrl.endsWith")?;
         let url = url.strip_suffix("/v1").unwrap_or(url);
         let path = join(dir(), "globalState.json");
-        let mut state = or_else(load_lenient(&path)?, || json!({}));
+        let mut state = load(&path)?.filter(Js::truthy).unwrap_or_else(|| json!({}));
         set(&mut state, "actModeApiProvider", "openai")?;
         set(&mut state, "planModeApiProvider", "openai")?;
         set(&mut state, "openAiBaseUrl", url)?;
         set(&mut state, "openAiModelId", model.clone())?;
-        set(&mut state, "planModeOpenAiModelId", model.clone())?;
+        set(&mut state, "planModeOpenAiModelId", jsval::or(body.at("planModel"), model).clone())?;
         write(&path, &config::stringify(state))?;
 
         let secrets_path = join(dir(), "secrets.json");
-        let mut secrets = or_else(load_lenient(&secrets_path)?, || json!({}));
+        let mut secrets = load(&secrets_path)?.filter(Js::truthy).unwrap_or_else(|| json!({}));
         set(&mut secrets, "openAiApiKey", key.clone())?;
         write(&secrets_path, &config::stringify(secrets))?;
         ok(json!({ "success": true, "message": "Cline settings applied successfully!", "globalStatePath": path_text(&path) }))
@@ -67,10 +72,9 @@ pub fn apply(body: &[u8]) -> Reply {
 pub fn reset() -> Reply {
     attempt("Failed to reset cline settings", || {
         let path = join(dir(), "globalState.json");
-        let mut state = load_lenient(&path)?;
-        if !state.truthy() {
+        let Some(mut state) = load(&path)?.filter(Js::truthy) else {
             return ok(json!({ "success": true, "message": "No settings file to reset" }));
-        }
+        };
         if state.at("actModeApiProvider").eq_str("openai") {
             for key in ["openAiBaseUrl", "openAiModelId", "planModeOpenAiModelId"] {
                 state.del(key);
@@ -81,7 +85,7 @@ pub fn reset() -> Reply {
         write(&path, &config::stringify(state))?;
 
         let secrets_path = join(dir(), "secrets.json");
-        let mut secrets = or_else(load_lenient(&secrets_path)?, || json!({}));
+        let mut secrets = load(&secrets_path)?.filter(Js::truthy).unwrap_or_else(|| json!({}));
         secrets.del("openAiApiKey");
         write(&secrets_path, &config::stringify(secrets))?;
         ok(json!({ "success": true, "message": "ROrchestrator settings removed from Cline" }))

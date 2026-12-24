@@ -537,12 +537,47 @@ fn limit_thinking_and_tool_choice(body: &mut Value, caps: &Value) {
             body.slot("output_config").set("effort", "high");
         }
     }
-    let choice = body.at("tool_choice");
-    if caps.at("forcedToolChoice") == &Value::Bool(false)
-        && matches!(choice.at("type").text(), "any" | "tool")
-    {
-        let parallel = choice.get("disable_parallel_tool_use").cloned();
-        body.set("tool_choice", obj([("type", Some("auto".into())), ("disable_parallel_tool_use", parallel)]));
+    if caps.at("forcedToolChoice") == &Value::Bool(false) && forces_tool(body) {
+        let_model_choose(body);
+    }
+}
+
+fn forces_tool(body: &Value) -> bool {
+    matches!(body.at("tool_choice").at("type").text(), "any" | "tool")
+}
+
+fn let_model_choose(body: &mut Value) {
+    let parallel = body.at("tool_choice").get("disable_parallel_tool_use").cloned();
+    body.set("tool_choice", obj([("type", Some("auto".into())), ("disable_parallel_tool_use", parallel)]));
+}
+
+/// `sanitizeClaudeRequestParams(body, provider)`: takes out what Anthropic
+/// answers with a 400. Must run last, on the body that is sent.
+pub fn drop_refused_params(body: &mut Value, provider: &str) {
+    if !body.is_object() {
+        return;
+    }
+    let thinks = |body: &Value| matches!(body.at("thinking").at("type").text(), "enabled" | "adaptive");
+    let caps = capabilities_for(Some(provider), body.at("model").text());
+    let never_forced = caps.at("forcedToolChoice") == &Value::Bool(false);
+    if forces_tool(body) && (never_forced || thinks(body)) {
+        if never_forced || caps.at("thinkingCanDisable") == &Value::Bool(false) {
+            let_model_choose(body);
+        } else {
+            // The client wants the tool, so this turn goes without thinking.
+            body.del("thinking");
+            if body.at("output_config").has("effort") {
+                body.slot("output_config").del("effort");
+                if body.at("output_config").as_object().is_some_and(|o| o.is_empty()) {
+                    body.del("output_config");
+                }
+            }
+        }
+    }
+    body.del("top_k");
+    let low = body.at("top_p").as_f64().is_none_or(|p| p < 0.95);
+    if (low && thinks(body)) || body.has("temperature") {
+        body.del("top_p");
     }
 }
 

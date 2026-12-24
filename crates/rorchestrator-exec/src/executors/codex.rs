@@ -540,9 +540,10 @@ fn normalize_effort(model: &str, value: &Value) -> Option<Value> {
     let level = match level {
         "persistent" if supports(level) => "disabled",
         "persistent" => return None,
+        // Codex itself sends its highest level for "ultra", which names a way to work, not an effort.
+        "ultra" if supports("max") => "max",
         _ if supports(level) => level,
         "none" | "minimal" if is_lite_model(model) => "low",
-        "ultra" if supports("max") => "max",
         "max" | "ultra" => "xhigh",
         _ => level,
     };

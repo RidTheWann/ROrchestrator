@@ -5,7 +5,7 @@ use super::{JSON, dedup, with_timeout};
 use crate::http::{Redirect, Request};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use jsval::{Js, env, json, stringify};
+use jsval::{Js, JsMut, env, json, stringify};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use serde_json::Value;
@@ -42,8 +42,8 @@ pub fn needs_refresh(credentials: &Value) -> bool {
         && expiry_ms(credentials).is_some_and(|ms| ms - env::now_ms() <= LEAD_MS)
 }
 
-/// `signDpopProof` for a POST to the token endpoint.
-fn proof(key: &Value) -> Option<String> {
+/// `signDpopProof` for a POST to `url`, whose clock is `ahead` seconds before ours.
+pub(super) fn proof(key: &Value, url: &str, nonce: Option<&str>, ahead: i64) -> Option<String> {
     let bytes = |k: &str| URL_SAFE_NO_PAD.decode(key.at(k).text().trim_end_matches('=')).ok();
     let public = [vec![4], bytes("x")?, bytes("y")?].concat();
     let rng = SystemRandom::new();
@@ -51,7 +51,8 @@ fn proof(key: &Value) -> Option<String> {
     let part = |v: &Value| URL_SAFE_NO_PAD.encode(stringify(v));
     let head = json!({"typ": "dpop+jwt", "alg": "ES256", "jwk": {"kty": "EC", "crv": "P-256", "x": key.at("x"), "y": key.at("y")}});
     let id = URL_SAFE_NO_PAD.encode(env::random_bytes(24));
-    let claims = json!({"jti": id, "htm": "POST", "htu": TOKEN_URL, "iat": env::now_secs()});
+    let mut claims = json!({"jti": id, "htm": "POST", "htu": url, "iat": env::now_secs() + ahead});
+    claims.set_opt("nonce", nonce.map(Value::from));
     let input = format!("{}.{}", part(&head), part(&claims));
     let signature = pair.ok()?.sign(&rng, input.as_bytes()).ok()?;
     Some(format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature)))
@@ -65,7 +66,7 @@ pub async fn refresh(old: &str, data: &Value) -> Option<Value> {
     }
     let (old, key) = (old.to_string(), key.clone());
     dedup("cursor", &old.clone(), async move {
-        let Some(proof) = proof(&key) else {
+        let Some(proof) = proof(&key, TOKEN_URL, None, 0) else {
             tracing::warn!("cannot refresh Cursor session: unusable device key");
             return None;
         };
@@ -112,7 +113,7 @@ mod tests {
 
     #[test]
     fn proofs_verify_and_hold_no_private_part() {
-        let jwt = proof(&key()).unwrap();
+        let jwt = proof(&key(), TOKEN_URL, None, 0).unwrap();
         let parts: Vec<&str> = jwt.split('.').collect();
         let decode = |s: &str| URL_SAFE_NO_PAD.decode(s).unwrap();
         let head = jsval::parse_body(&decode(parts[0])).unwrap();

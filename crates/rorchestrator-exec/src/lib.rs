@@ -9,6 +9,7 @@ pub mod deepseek_pow;
 pub mod error;
 pub mod executors;
 pub mod gemini_long_decode;
+pub mod google_project;
 pub mod http;
 pub mod mimo_account;
 pub mod minimax_lease;
