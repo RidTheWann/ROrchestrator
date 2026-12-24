@@ -29,7 +29,7 @@ const PORTED = "e6214d74";
 const OWN = JSON.parse(fs.readFileSync(path.join(EXEC, "assets/9router/own.json"), "utf8"));
 const own = (id) => OWN[id] || (id.endsWith("-web") ? OWN["*-web"] : "");
 /** Code that poses as another program or gets past checks. It is not brought up to date by itself. */
-const BY_HAND = /^open-sse\/(executors|services|utils|lib)\/.*(claude(Cloaking|TlsClient|CliVersion)|executors\/antigravity|antigravity429Guard|executors\/opencode(-zen)?\.js|opencode(TlsClient|Fingerprint)|mimo-free|(chatgpt|deepseek|gemini|grok|muse|perplexity|uc)-web|chatgptWebTools|grokTlsClient|veoaifree|deepseek-pow|webIdentity|browserPool|browserExecutableCheck|obscura|virtualDisplay)/;
+const BY_HAND = /^open-sse\/(executors\/(antigravity|opencode|opencode-zen)\.js|(executors|services|utils|lib)\/.*(claude(Cloaking|TlsClient|CliVersion)|antigravity429Guard|opencode(TlsClient|Fingerprint)|mimo-free|(chatgpt|deepseek|gemini|grok|muse|perplexity|uc)-web|chatgptWebTools|grokTlsClient|veoaifree|deepseek-pow|webIdentity|browserPool|browserExecutableCheck|obscura|virtualDisplay))/;
 
 const option = (name) => { const i = process.argv.indexOf(name); return i < 0 ? "" : process.argv[i + 1]; };
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "9router-sync-"));
