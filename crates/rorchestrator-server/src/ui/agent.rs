@@ -122,33 +122,27 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
     };
     let thread = if current.is_empty() { jsval::env::uuid() } else { current.to_owned() };
     let sent = |key: &str| retry.and_then(|(f, _)| f.get(key)).map(String::as_str);
-    let mut places = String::new();
-    for (href, label, symbol) in [
-        ("/dashboard/endpoint", "Dashboard", "grid_view"),
-        ("/dashboard/providers", "Providers", "dns"),
-        ("/dashboard/combos", "Combos", "layers"),
-        ("/dashboard/usage", "Usage", "bar_chart"),
-        ("/dashboard/profile", "Settings", "settings"),
-    ] {
-        write!(places, r#"<a href="{href}">{}{label}</a>"#, icon(symbol)).unwrap();
-    }
+    let look = look::Look::load();
     let (mode_icon, next) = if c.dark { ("light_mode", "light") } else { ("dark_mode", "dark") };
     let theme = if current.is_empty() { String::new() } else { format!("&thread={current}") };
     let config = json!({"thread": thread, "saved": !current.is_empty(), "local": who.local, "folder": chat.at("folder"), "mode": chat.at("mode").non_empty().unwrap_or("ask")});
+    let items = chat.at("items").items();
     let title = chat.at("title").non_empty().map_or_else(|| "New chat".to_string(), esc);
     let mut html = format!(
-        r##"<div class="agent-app" data-config="{config}"><a class="agent-scrim" href="#" tabindex="-1" aria-label="Close sidebar"></a>
+        r##"{scene}<div class="agent-app" data-config="{config}"><a class="agent-scrim" href="#" tabindex="-1" aria-label="Close sidebar"></a>
         <aside class="agent-side" id="agent-side" aria-label="Chat history">
-        <div class="agent-brand"><img src="/ui/logo.svg" width="26" height="26" alt=""><strong data-i18n-skip>ROrchestrator</strong>
-        <a class="agent-icon" id="theme-toggle" href="?theme={next}{theme}" aria-label="Switch to {next} mode" title="Switch to {next} mode">{theme_icon}</a></div>
+        <div class="agent-brand"><strong>Chats</strong>
+        <a class="agent-icon" id="theme-toggle" href="?theme={next}{theme}" aria-label="Switch to {next} mode" title="Switch to {next} mode">{theme_icon}</a><button type="button" class="agent-icon" popovertarget="look" aria-haspopup="dialog" aria-label="Appearance" title="Appearance">{palette}</button></div>
         <a class="agent-new" href="{PATH}">{add}New chat</a>
         <input class="agent-search" type="search" aria-label="Search chats" placeholder="Search chats" data-filter=".agent-recent a">
         <nav class="agent-recent" aria-label="Recent chats">{chats}</nav>
-        <nav class="agent-places" aria-label="Main navigation">{places}</nav></aside>
+        </aside>
         <main class="agent-main"><header><a class="agent-icon" id="agent-toggle" href="#agent-side" aria-label="Toggle sidebar" title="Toggle sidebar (Ctrl+B)">{menu}</a><h1>{title}</h1><div class="agent-tools"></div>"##,
         config = esc(&config.to_string()),
         theme_icon = icon(mode_icon),
         add = icon("add"),
+        palette = icon("palette"),
+        scene = look.scene(items.is_empty(), true),
         menu = icon("menu"),
         chats = history(who, current),
     );
@@ -157,7 +151,6 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
         <form method="post"><p>Delete this chat?</p><input type="hidden" name="action" value="delete-agent"><input type="hidden" name="id" value="{current}"><button name="confirmed" value="yes">Confirm deletion</button></form></details>"#, icon("delete")).unwrap();
     }
     html += "</header>";
-    let items = chat.at("items").items();
     if items.is_empty() {
         html += r#"<div class="agent-turns"><div class="agent-welcome"><img src="/ui/logo.svg" width="44" height="44" alt="">
             <h2>What are we working on?</h2><p>Describe it in your own words. Pick any model, or a <a href="/dashboard/combos">combo</a> to bring several into one chat.</p></div></div>"#;
@@ -219,6 +212,8 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
         }
     }
     write!(html, r#"<button type="submit" class="agent-send" aria-label="Send" title="Send">{}</button></div></div></form></main></div>"#, icon("arrow_upward")).unwrap();
+    html += &shell::dock(PATH, &look);
+    html += &shell::look_dialog(&look, c.theme());
     Ok(document("Agent Chat", &c.localized(html), c.theme(), c.language()))
 }
 

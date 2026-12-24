@@ -1,8 +1,15 @@
-# ROrchestrator 0.6.5
+# ROrchestrator 1.0.0 (2026-12-24)
 
 ROrchestrator is a fork of [9Router](https://github.com/decolua/9router) by decolua and contributors, used under the MIT license. The entries from v0.6.5 down are the change log of 9Router.
 
 ## Features
+- **New dashboard** with its own design. A slim menu at the side (at the bottom on a phone) leads to Chat, Connect, Models, Usage, Tools and Settings. Titles and descriptions use plain words. The chat is the first page; the way to the first answer is in Settings.
+- **Appearance**: light and dark, eight colour themes, a drawing or your own picture as wallpaper, a pet (droplet, cat, robot or duck) and four levels of effects. It starts plain: nothing is chosen for you. The choice is saved with the settings, for the browser and the desktop program alike.
+- **Lighter**: only the styles that are used are sent, everything is compressed, and files are kept by the browser until the next version. Glass is drawn only over a wallpaper, and a pet at rest costs nothing. The table of model limits and prices is kept in a tenth of the memory. The window of the desktop program on Windows takes about half of what it did, and is given up three minutes after it was closed.
+- **New logo** and icons for all sizes.
+- **Ready-made combos** for coding, agents, hard questions, writing, pictures, good value and open models, in the order of published benchmarks from nine sites. **Why this order** shows every place with its source.
+- **Token Saver** has five presets side by side with a description of each. **Advanced** keeps the switch of every saver.
+- **Headroom** can be installed from the dashboard, with a live log, into a Python environment of its own. Choosing a preset that uses it, or switching it on, installs and starts it after a question.
 - **Agent Chat** is now a coding agent. It reads, searches and changes files in a folder you choose, runs commands, keeps a plan and asks questions. Diffs, output and thoughts appear as they come. Four modes decide what needs your yes. Changes can be undone, work can be stopped, and chats are saved.
 - **Enhance** turns a rough draft into a clear prompt with facts about your project. It lists its assumptions, asks what only you know, and checks that nothing from the draft got lost and no file was made up.
 - **Extensions** makes the skills, commands, plugins and MCP servers of Claude Code, Codex, Gemini CLI, Cursor, OpenCode and other agents on this computer available to every model.
@@ -18,9 +25,8 @@ ROrchestrator is a fork of [9Router](https://github.com/decolua/9router) by deco
 - The terminal now manages custom providers, configures individual Claude models, OpenClaw and Hermes profiles, and toggles RTK, Headroom and PXPIPE.
 - Added Codex profiles and a separate subagent model, Hermes profile selection, role models, audio transcription and bulk endpoint updates. CLI status responses also include the field names used by 9Router.
 - Restored the Media Providers menu and added test forms for embeddings, image and video generation, speech, transcription, web search, fetching and System One. Custom embedding providers can be added from the Embedding page.
-- The dashboard uses the glass style by default. Select Flat under Settings → Appearance to use the compact layout.
 - Desktop users can enable Start at login from the tray. The desktop installer and Docker image include the MIT license.
-- Added checks against the 9Router route inventory, copyright and license.
+- ROrchestrator is developed on its own now: the scripts that compared and took over the tables of 9Router are gone.
 - **Rust**: server, dashboard, scheduler, CLI and desktop are one program. The sources of 9Router are no longer part of this repository.
 - **Dashboard** includes line icons, grouped navigation, dialogs, a model picker and quota cards.
 - **Orchestrator** is a combo strategy with a lead model that splits the work and writes the answer.
@@ -31,7 +37,7 @@ ROrchestrator is a fork of [9Router](https://github.com/decolua/9router) by deco
 - **Web sessions** of Gemini, Muse and Perplexity, with **Login via Browser**: sign in by hand in a window of your own Chrome or Edge. Gemini and Muse also make pictures, Muse videos.
 - **PXPIPE** images the system prompt, tool descriptions, older turns and long tool results exactly like pxpipe-proxy 0.18.4 on Claude models, with fact sheets and pins.
 - **Updates**: `rorchestrator update` installs the latest release after checking its hash. The dashboard tells when there is one.
-- **Settings, Token Saver, Combos, Quota Tracker and CLI Tools** follow the layout of 9Router. Combos have a smart router policy and actions for several at once.
+- **Combos** have a smart router policy and actions for several at once.
 - **Dashboard forms** for what only the API had: vision and audio adapter, combo presets, prompt presets, saver levels, model aliases, request headers, bulk import of Codex and Grok accounts, Codex and Claude limit resets, and all Claude Code options.
 
 ## Fixes

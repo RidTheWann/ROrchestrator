@@ -20,6 +20,7 @@ pub mod transcriptions;
 pub mod videos;
 mod videos_vertex;
 pub mod voices;
+pub mod wallpaper;
 pub mod catalog;
 pub mod catalog_sync;
 pub mod discovery;

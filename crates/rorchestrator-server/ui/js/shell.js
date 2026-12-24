@@ -1,21 +1,7 @@
-// Navigation, app menu, change log and the notices of the shell.
+// App menu, change log and the notices of the shell.
 (() => {
   "use strict";
   const { $, $$, el, t } = RO;
-
-  RO.on("#navigation", (nav) => {
-    const show = (open) => {
-      nav.classList.toggle("open", open);
-      $(".nav-toggle")?.setAttribute("aria-expanded", String(open));
-      if (open) $("nav a[aria-current], nav a", nav)?.focus();
-      else if (nav.contains(document.activeElement)) $(".nav-toggle")?.focus();
-    };
-    // Without these the links work through :target, with an entry in the history for each.
-    $(".nav-toggle")?.addEventListener("click", (e) => { e.preventDefault(); show(true); });
-    $(".nav-scrim", nav).addEventListener("click", (e) => { e.preventDefault(); show(false); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && nav.classList.contains("open")) show(false); });
-    $("[aria-current]", nav)?.scrollIntoView({ block: "nearest" });
-  });
 
   RO.on(".skip-link", (link) => link.addEventListener("click", (e) => {
     e.preventDefault();
@@ -37,7 +23,7 @@
       if (next !== undefined) { e.preventDefault(); items[next].focus(); }
       if (e.key === "Tab") menu.hidePopover();
     });
-    for (const item of items) item.addEventListener("click", (e) => {
+    for (const item of items.filter((i) => i.hasAttribute("popovertarget"))) item.addEventListener("click", (e) => {
       e.preventDefault();
       menu.hidePopover();
       document.getElementById(item.getAttribute("popovertarget")).showPopover();
@@ -84,20 +70,6 @@
     });
   });
 
-  // The button always leads to the other theme, also when the system chose this one.
-  RO.on("#theme-toggle", (toggle) => {
-    const sync = () => {
-      const next = document.documentElement.classList.contains("dark") ? "light" : "dark";
-      toggle.search = toggle.search.replace(/theme=\w+/, `theme=${next}`);
-      toggle.title = t(`Switch to ${next} mode`);
-      toggle.setAttribute("aria-label", toggle.title);
-      $(".material-symbols-outlined", toggle).replaceWith(RO.icon(`${next}_mode`));
-    };
-    sync();
-    if (document.documentElement.dataset.theme === "system")
-      matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => setTimeout(sync));
-  });
-
   // Shows the command; the server has to end before the file can be replaced.
   async function update(version) {
     const command = "rorchestrator update", program = document.documentElement.dataset.desktop !== undefined;
@@ -130,9 +102,9 @@
     try {
       const { hasUpdate, latestVersion } = await RO.api("/api/version");
       if (!hasUpdate) return;
-      $("span", notice).textContent = `↑ ${t("New version available:")} v${latestVersion}`;
+      notice.textContent = `${t("Update now")} v${latestVersion}`;
       notice.hidden = false;
-      $("[data-update]", notice).addEventListener("click", () => update(latestVersion));
+      notice.addEventListener("click", () => update(latestVersion));
     } catch { /* offline */ }
   }, 2500));
 
@@ -151,14 +123,14 @@
 
   // Resolves to true when confirmed.
   RO.ask = ({ title, message, confirm = "Confirm", danger = true }) => new Promise((resolve) => {
-    const button = "h-9 px-4 text-sm font-semibold rounded-full cursor-pointer";
+    const button = "h-9 px-4 text-sm font-semibold rounded-lg cursor-pointer";
     const done = (answer) => { dialog.close(); dialog.remove(); resolve(answer); };
     const dialog = el("dialog", { class: "picker lg-surface", "aria-label": title },
       el("header", {}, el("h3", {}, title), el("button", { type: "button", class: "icon", "aria-label": "Close", onclick: () => done(false) }, RO.icon("close"))),
       el("p", { class: "text-text-muted whitespace-pre-line" }, message),
       el("div", { class: "flex items-center justify-end gap-3 mt-6" },
         el("button", { type: "button", class: `${button} text-text-muted`, onclick: () => done(false) }, "Cancel"),
-        el("button", { type: "button", autofocus: true, class: `${button} text-white ${danger ? "bg-red-600" : "bg-[#e56a4a]"}`, onclick: () => done(true) }, confirm)));
+        el("button", { type: "button", autofocus: true, class: `${button} ${danger ? "bg-red-600 text-white" : "bg-action"}`, onclick: () => done(true) }, confirm)));
     dialog.addEventListener("cancel", (e) => { e.preventDefault(); done(false); });
     document.body.append(dialog);
     dialog.showModal();

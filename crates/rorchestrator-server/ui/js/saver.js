@@ -1,13 +1,23 @@
-// The token saver page: the state of Headroom, its extras, and the pairs of a prompt preset.
-RO.on("[data-headroom-check]", (check) => {
+// The token saver page: Headroom from installing to running, its extras, and the pairs of a prompt preset.
+// Switching it on draws the page again; what was wanted is still to be done then.
+let headroomWanted = false;
+RO.on(".saver-presets", (form) => {
+  // On a phone the table is wider than the window: start at the preset that is in use.
+  const on = form.querySelector("th.on");
+  if (on) form.scrollLeft = on.offsetLeft - (form.clientWidth - on.offsetWidth) / 1.4;
+  form.addEventListener("submit", (event) => { headroomWanted = !!event.submitter?.matches("[data-needs-headroom]"); });
+});
+RO.on("[data-headroom]", (root) => {
   "use strict";
   const { $, $$, el, api, t } = RO;
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
   const EXTRAS = {
     code: ["headroomCodeAware", "tree-sitter AST compression for code responses"],
     ml: ["headroomKompress", "Kompress-v2 HF model for prose/agentic traces (~+1GB)"],
   };
+  // Only the advanced view has the extras.
   const box = $("[data-headroom-extras]");
-  const active = { code: box.dataset.code === "true", ml: box.dataset.ml === "true" };
+  const active = { code: box?.dataset.code === "true", ml: box?.dataset.ml === "true" };
   let running = false, busy = false;
 
   async function status() {
@@ -20,9 +30,73 @@ RO.on("[data-headroom-check]", (check) => {
       chip.textContent = t(label);
       for (const [name, on] of [["bg-success/15", running], ["text-success", running], ["bg-warning/15", !running], ["text-warning", !running]]) chip.classList.toggle(name, on);
     }
-    const show = { start: !running && !!now.canStart, stop: running && local && !!now.managedPid, external: !running && !local, python: !running && local && !now.python, install: !running && local && !!now.python && !now.canStart };
+    const show = { stop: running && local && !!now.managedPid, external: !running && !local, install: !running && local && !!now.python && !now.canStart && !now.installing };
     for (const part of $$("[data-when]")) part.hidden = !show[part.dataset.when];
-    if (now.installed) extras();
+    if (box && now.installed && !now.installing) extras();
+    const wanted = headroomWanted;
+    headroomWanted = false;
+    if (running || !local) setup();
+    else if (now.installing) follow();
+    else if (now.canStart) wanted ? start() : setup("Headroom is installed but not running.", ["Start Headroom", start]);
+    else if (now.python) wanted ? install() : setup("Headroom is not installed yet.", ["Install Headroom", install]);
+    else setup("Headroom needs Python 3.10 or newer on this computer.", ["Recheck", status], { link: ["Get Python", "https://www.python.org/downloads/"] });
+  }
+
+  const BUTTON = "lg-btn inline-flex items-center justify-center gap-2 font-semibold cursor-pointer whitespace-nowrap transition-all duration-150 ease-out active:scale-[0.97] h-9 px-4 text-sm";
+  /** The next step, on the page and in the dialog. Nothing: there is none. */
+  function setup(text, action, { link, working, log, error } = {}) {
+    for (const place of $$("[data-headroom-setup]")) {
+      place.hidden = !text;
+      place.replaceChildren(...(text ? [el("div", { class: `headroom-step ${error ? "bad" : ""}`, role: error ? "alert" : "status" },
+        working ? RO.icon("progress_activity", "spin") : null, el("p", {}, text),
+        link ? el("a", { class: `${BUTTON} border border-border text-text-main`, href: link[1], target: "_blank", rel: "noopener noreferrer" }, link[0]) : null,
+        action ? el("button", { type: "button", class: `${BUTTON} bg-action`, onclick: action[1] }, action[0]) : null),
+      log ? el("pre", { "data-i18n-skip": true }, log) : null].filter(Boolean) : []));
+      const box = $("pre", place);
+      if (box) box.scrollTop = box.scrollHeight;
+    }
+  }
+  const log = () => api("/api/headroom/extras?log=1").catch(() => ({ log: "", installing: true }));
+
+  async function install() {
+    const message = "This downloads headroom-ai and what it needs from PyPI, several hundred MB, into a Python environment of its own. Your other Python packages stay as they are.";
+    if (!await RO.ask({ title: "Install Headroom", message, confirm: "Install", danger: false })) return setup("Headroom is not installed yet.", ["Install Headroom", install]);
+    let going = true;
+    const shown = (async () => { while (going) { const now = await log(); if (going) setup("Installing Headroom. This can take a few minutes.", null, { working: true, log: now.log }); await wait(1200); } })();
+    try {
+      await api("/api/headroom/extras", { method: "POST", body: { extras: [] } });
+      going = false;
+      await start();
+    } catch (e) {
+      going = false;
+      await shown;
+      setup(/^pip /.test(e.message) ? "Headroom could not be installed. The log below says why." : e.message, ["Try again", install], { error: true, log: (await log()).log });
+    }
+  }
+  /** An installation that another window has started. */
+  async function follow() {
+    for (;;) {
+      const now = await log();
+      if (!now.installing || !root.isConnected) break;
+      setup("Installing Headroom. This can take a few minutes.", null, { working: true, log: now.log });
+      await wait(1500);
+    }
+    if (root.isConnected) status();
+  }
+  async function start() {
+    setup("Starting Headroom…", null, { working: true });
+    try {
+      await api("/api/headroom/start", { method: "POST" });
+      // It loads for a while before it answers.
+      for (let i = 0; i < 40; i++) {
+        if (await fetch("/api/headroom/proxy/health").then((r) => r.ok, () => false)) return status();
+        await wait(1500);
+      }
+      throw new Error(t("Headroom has started but does not answer yet. Recheck in a moment."));
+    } catch (e) { setup(e.message, ["Try again", start], { error: true }); }
+  }
+  for (const field of $$("input[name=name][value=headroomEnabled]")) {
+    field.form.addEventListener("submit", () => { headroomWanted = $("[name=value]", field.form).value === "true"; });
   }
 
   async function extras() {
@@ -65,7 +139,7 @@ RO.on("[data-headroom-check]", (check) => {
       el("p", { class: "text-xs text-text-muted mt-1" }, "Installing adds the package; the switch activates it and restarts the proxy. [code] enables AST compression, [ml] a local model for prose."));
     box.hidden = false;
   }
-  check.addEventListener("click", status);
+  $("[data-headroom-check]")?.addEventListener("click", status);
   status();
 });
 

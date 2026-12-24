@@ -59,7 +59,7 @@ RO.on("#pool-tools", (tools) => {
 
   const button = (icon, label, onclick, variant = "secondary") => el("button", {
     type: "button", onclick, disabled: Boolean(busy),
-    class: `lg-btn inline-flex items-center gap-1.5 h-7 px-3 text-xs font-semibold cursor-pointer disabled:opacity-50 ${variant === "primary" ? "bg-[#e56a4a] text-white" : "border border-border text-text-main"}`,
+    class: `lg-btn inline-flex items-center gap-1.5 h-7 px-3 text-xs font-semibold cursor-pointer disabled:opacity-50 ${variant === "primary" ? "bg-action" : "border border-border text-text-main"}`,
   }, RO.icon(icon, "text-[16px]"), label);
 
   function draw() {

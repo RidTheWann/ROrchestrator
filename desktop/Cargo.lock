@@ -2789,7 +2789,7 @@ dependencies = [
 
 [[package]]
 name = "jsval"
-version = "0.6.5"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "rand 0.9.5",
@@ -4172,7 +4172,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-db"
-version = "0.6.5"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4191,7 +4191,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-desktop"
-version = "0.6.5"
+version = "1.0.0"
 dependencies = [
  "rorchestrator-server",
  "tauri",
@@ -4202,11 +4202,14 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "tracing-subscriber",
+ "webview2-com",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
 name = "rorchestrator-exec"
-version = "0.6.5"
+version = "1.0.0"
 dependencies = [
  "aes",
  "aws-config",
@@ -4240,7 +4243,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-providers"
-version = "0.6.5"
+version = "1.0.0"
 dependencies = [
  "jsval",
  "serde_json",
@@ -4248,7 +4251,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-rtk"
-version = "0.6.5"
+version = "1.0.0"
 dependencies = [
  "indexmap 2.15.0",
  "jsval",
@@ -4261,7 +4264,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-server"
-version = "0.6.5"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -4318,7 +4321,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-stream"
-version = "0.6.5"
+version = "1.0.0"
 dependencies = [
  "jsval",
  "rorchestrator-providers",
@@ -4327,7 +4330,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-translator"
-version = "0.6.5"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "hex",

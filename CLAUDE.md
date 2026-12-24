@@ -5,9 +5,9 @@ Guidance for Claude Code (claude.ai/code) in this repository.
 ## What this is
 
 ROrchestrator is a fork of [9Router](https://github.com/decolua/9router) (MIT, decolua and contributors), rewritten in Rust with its own
-dashboard, desktop program and brand. The goal is the same behaviour as 9Router, plus our own features: the `orchestrator` combo strategy, Agent Chat and the desktop.
+dashboard, desktop program and brand. It began with the behaviour of 9Router v0.6.5 and is developed on its own since then: nothing is taken over from newer versions of 9Router, and the dashboard has its own design.
 
-The sources of 9Router are **not** in this repository. Compare with a separate checkout (on the main machine: `D:\9router`). Never copy it into the repository.
+The sources of 9Router are **not** in this repository. Never copy them into it.
 `LICENSE` keeps the copyright line of 9Router, and README, the Settings page and `/ui/license.txt` name it as the origin: keep that.
 
 ## Layout
@@ -15,7 +15,8 @@ The sources of 9Router are **not** in this repository. Compare with a separate c
 | Path | What |
 |---|---|
 | `crates/rorchestrator-server` | server, API, dashboard, CLI; the executable is `rorchestrator` |
-| `crates/rorchestrator-server/src/ui`, `crates/rorchestrator-server/ui` | server-rendered dashboard: one Rust module, script and style sheet per page; `ui/css/theme.css` holds the look |
+| `crates/rorchestrator-server/src/ui`, `crates/rorchestrator-server/ui` | server-rendered dashboard: one Rust module, script and style sheet per page. `ui/css/00-tokens.css` holds the colours and themes, `shell.css` the menu, `look.rs` and `look.js` what a person can choose. `build.rs` takes only the used rules of `ui/source.css`, joins and compresses everything |
+| `crates/rorchestrator-server/assets/benchmarks.json` | places of models on public leaderboards, for the ready-made combos (`ui/pages/ready.rs`). Every number needs a source and a day |
 | `crates/rorchestrator-server/src/agent` | Agent Chat: `run.rs` the loop, `tools.rs` tools and permissions, `extensions.rs` what other agents have installed, `mcp.rs` MCP client, `enhance.md` the rules for prompts |
 | `crates/rorchestrator-server/src/mitm` | optional MITM service; `system.rs` is the only file that changes the computer |
 | `crates/rorchestrator-exec` | upstream calls, token refresh, quota |
@@ -32,7 +33,6 @@ cargo check --locked -p rorchestrator-server            # fastest feedback
 cargo build --locked -p rorchestrator-server
 cargo test --locked -p rorchestrator-server --test server name_of_test
 cargo test --locked --workspace
-node tools/sync-9router.mjs D:/9router --check   # do our provider tables match? without --check: update them
 ```
 
 - Tests use temporary directories and local mock servers. Set `RORCHESTRATOR_OFFLINE=1` (debug builds) and `HTTPS_PROXY=http://127.0.0.1:9` so that nothing reaches a provider; a dead proxy alone falls back to a direct connection.
@@ -49,5 +49,7 @@ node tools/sync-9router.mjs D:/9router --check   # do our provider tables match?
 - Web sessions (`executors/{gemini,muse,perplexity}_web.rs`) use the account of the user as it is. No solving of challenges, no hiding of automation, no made-up browser identity.
 - Agent Chat: files, commands, skills and MCP servers only for a user on this computer (`agent::is_here`). Every new tool needs a rule in `tools::permit`. A working folder may come from a stranger: its settings must not start a program without a yes.
 - `esc()` every value in HTML; `lit()` is for text of the dashboard, which gets translated.
-- Icons come from `ui/icons.svg` (Lucide, ISC).
+- The dashboard is for people who are not programmers: plain words, one main action, details behind **Advanced** or a dialog. Without a choice of the user it is plain: no theme, wallpaper or pet.
+- Keep it light: blur only on the menu and only over a wallpaper, animate only `translate`, `scale`, `rotate` and `opacity`, no timer per frame, and nothing that moves without `prefers-reduced-motion` and Effects: Off.
+- Icons come from `ui/icons.svg` (Lucide, ISC). `ui/logo.svg` is the mark; the desktop icons in `desktop/icons` are drawn from it, with heavier lines below 64 px.
 - Never show the name of another product as ours. Conventional Commits; changes go in `CHANGELOG.md`.

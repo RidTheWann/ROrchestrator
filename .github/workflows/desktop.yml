@@ -4,7 +4,7 @@ name: Build
 on:
   workflow_dispatch:
   push:
-    tags: ["desktop-v*"]
+    tags: ["v*"]
     branches: [main]
     paths: ["desktop/**", "crates/**", "Cargo.*", ".cargo/**", ".github/workflows/desktop.yml"]
 
@@ -112,6 +112,6 @@ jobs:
         with:
           path: files
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "ROrchestrator ${GITHUB_REF_NAME#desktop-v}" --generate-notes $(find files -type f)
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "ROrchestrator ${GITHUB_REF_NAME#v}" --generate-notes $(find files -type f)
         env:
           GH_TOKEN: ${{ github.token }}

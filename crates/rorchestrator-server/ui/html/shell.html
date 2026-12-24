@@ -1,0 +1,26 @@
+<a class="skip-link" href="#content">Skip to content</a>
+@@SCENE@@
+<main class="shell" id="content">
+ <header class="top">
+  <div class="top-title">@@HEADING@@</div>
+  <div class="top-tools">
+   <div id="signed-in" data-i18n-skip hidden><span class="material-symbols-outlined">person</span><span class="truncate"></span><b></b></div>
+   <button type="button" id="update-notice" class="pill" hidden></button>
+   <a id="theme-toggle" class="round" aria-label="Switch to @@NEXT@@ mode" title="Switch to @@NEXT@@ mode" href="?theme=@@NEXT@@"><span class="material-symbols-outlined">@@THEME_ICON@@</span></a>
+   <button type="button" class="round" popovertarget="look" aria-haspopup="dialog" aria-label="Appearance" title="Appearance"><span class="material-symbols-outlined">palette</span></button>
+   <button type="button" class="round" id="app-menu-button" popovertarget="app-menu" aria-haspopup="menu" aria-label="Open menu" title="Menu"><span class="material-symbols-outlined">more_horiz</span></button>
+   <div id="app-menu" popover role="menu" aria-label="App menu">
+    <button type="button" role="menuitem" popovertarget="language"><span class="material-symbols-outlined">language</span><span>Language</span></button>
+    <a role="menuitem" href="@@DOCS@@" target="_blank" rel="noopener noreferrer"><span class="material-symbols-outlined">menu_book</span><span>Documentation</span></a>
+    <button type="button" role="menuitem" popovertarget="changelog"><span class="material-symbols-outlined">history</span><span>Change Log</span></button>
+    <hr>
+    <button type="button" role="menuitem" popovertarget="logout"><span class="material-symbols-outlined">logout</span><span>Logout</span></button>
+    <button type="button" role="menuitem" popovertarget="shutdown" class="warn"><span class="material-symbols-outlined">power_settings_new</span><span>Shutdown</span></button>
+   </div>
+  </div>
+ </header>
+ <div class="under">@@TABS@@@@FILTER@@</div>
+ @@BODY@@
+</main>
+@@DOCK@@
+@@DIALOGS@@

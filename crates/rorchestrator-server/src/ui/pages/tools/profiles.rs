@@ -169,7 +169,7 @@ pub(super) async fn apply_hermes(c: &Context, fields: &Form, mut body: Value) ->
             );
         }
         let _ = write!(html, r#"<a href="?profile={}">Back to Hermes</a>"#, esc(profile));
-        return Ok(c.page("Hermes profiles", "terminal", "", panel(&html)));
+        return Ok(c.page("Hermes profiles", "", panel(&html)));
     }
     Ok(back(profile))
 }

@@ -1,0 +1,106 @@
+/* Colours. A theme is two hues, a strength for surfaces and one for accents; light, dark and
+   every shade follow from them. Without a theme the dashboard is black on white like the
+   logo, and flat: colour is left to what needs attention.
+   Text on these surfaces keeps a contrast of at least 4.5 in every theme. */
+:root{
+ --h:205;--h2:178;--c:1;--a:1;--on-action:#fff;--round:14px;--button:10px;
+ --font-sans:"Segoe UI Variable Text","SF Pro Text",system-ui,"Segoe UI",Roboto,"Noto Sans",sans-serif;
+ --font-title:"Segoe UI Variable Display","SF Pro Display",var(--font-sans);
+ --default-font-family:var(--font-sans);
+ --color-bg:oklch(.965 calc(.013*var(--c)) var(--h));
+ --color-surface:oklch(.992 calc(.004*var(--c)) var(--h));
+ --color-surface-2:oklch(.94 calc(.016*var(--c)) var(--h));
+ --color-surface-3:oklch(.9 calc(.024*var(--c)) var(--h));
+ --color-sidebar:var(--card);
+ --color-border:oklch(.45 calc(.04*var(--c)) var(--h)/.17);
+ --color-border-subtle:oklch(.45 calc(.04*var(--c)) var(--h)/.1);
+ --color-text-main:oklch(.25 calc(.03*var(--c)) var(--h));
+ --color-text-muted:oklch(.46 calc(.03*var(--c)) var(--h));
+ --color-text-subtle:var(--color-text-muted);
+ --color-primary:oklch(.46 calc(.1*var(--a)) var(--h));
+ --color-primary-hover:oklch(.4 calc(.1*var(--a)) var(--h));
+ --accent:oklch(.58 calc(.12*var(--a)) var(--h));
+ --action:oklch(.46 calc(.1*var(--a)) var(--h));
+ --action-hover:oklch(.4 calc(.1*var(--a)) var(--h));
+ --accent-soft:oklch(.6 calc(.12*var(--a)) var(--h)/.13);
+ --good:#14724a;--bad:#a8321f;
+ --card:oklch(.995 calc(.003*var(--c)) var(--h)/.82);
+ --edge:oklch(1 0 0/.85);
+ --inset:oklch(.97 calc(.012*var(--c)) var(--h)/.75);
+ --lift:0 18px 48px -18px oklch(.3 .05 var(--h)/.4);
+ --rest:0 1px 2px oklch(.3 .05 var(--h)/.06),0 8px 24px -16px oklch(.3 .05 var(--h)/.25);
+ --glass:linear-gradient(oklch(1 0 0/.62),oklch(1 0 0/.38));
+ --rim:inset 0 0 0 1px oklch(1 0 0/.55),inset 0 1.5px 1px oklch(1 0 0/.9),inset 0 -10px 16px -12px oklch(1 0 0/.7);
+ --sky:linear-gradient(oklch(.9 calc(.045*var(--c)) var(--h)),oklch(.96 calc(.022*var(--c)) var(--h2)) 62%);
+ --orb:oklch(1 .02 90/.75);
+ --far:oklch(.87 calc(.05*var(--c)) var(--h2));--mid:oklch(.8 calc(.065*var(--c)) var(--h2));--near:oklch(.7 calc(.08*var(--c)) var(--h));
+}
+.dark{
+ --color-bg:oklch(.19 calc(.022*var(--c)) var(--h));
+ --color-surface:oklch(.255 calc(.022*var(--c)) var(--h));
+ --color-surface-2:oklch(.31 calc(.024*var(--c)) var(--h));
+ --color-surface-3:oklch(.37 calc(.03*var(--c)) var(--h));
+ --color-border:oklch(.92 calc(.02*var(--c)) var(--h)/.13);
+ --color-border-subtle:oklch(.92 calc(.02*var(--c)) var(--h)/.08);
+ --color-text-main:oklch(.95 calc(.008*var(--c)) var(--h));
+ --color-text-muted:oklch(.76 calc(.02*var(--c)) var(--h));
+ --color-primary:oklch(.83 calc(.09*var(--a)) var(--h));
+ --color-primary-hover:oklch(.89 calc(.07*var(--a)) var(--h));
+ --accent:oklch(.78 calc(.11*var(--a)) var(--h));
+ --action:oklch(.5 calc(.1*var(--a)) var(--h));
+ --action-hover:oklch(.56 calc(.1*var(--a)) var(--h));
+ --accent-soft:oklch(.78 calc(.11*var(--a)) var(--h)/.15);
+ --good:#6fd3a4;--bad:#f29482;
+ --card:oklch(.27 calc(.024*var(--c)) var(--h)/.82);
+ --edge:oklch(1 0 0/.09);
+ --inset:oklch(.2 calc(.02*var(--c)) var(--h)/.6);
+ --lift:0 20px 56px -16px #000c;
+ --rest:0 10px 28px -18px #000a;
+ --glass:linear-gradient(oklch(.42 calc(.03*var(--c)) var(--h)/.62),oklch(.26 calc(.03*var(--c)) var(--h)/.55));
+ --rim:inset 0 0 0 1px oklch(1 0 0/.1),inset 0 1.5px 1px oklch(1 0 0/.3),inset 0 -10px 16px -12px oklch(1 0 0/.14);
+ --sky:linear-gradient(oklch(.185 calc(.028*var(--c)) var(--h)),oklch(.29 calc(.045*var(--c)) var(--h)) 72%);
+ --orb:oklch(.42 calc(.05*var(--c)) var(--h)/.75);
+ --far:oklch(.315 calc(.05*var(--c)) var(--h2));--mid:oklch(.27 calc(.045*var(--c)) var(--h2));--near:oklch(.225 calc(.036*var(--c)) var(--h));
+}
+html[data-look=plain]{
+ --c:.06;
+ --color-bg:oklch(.985 .001 260);--color-surface:#fff;--color-surface-2:oklch(.955 .002 260);--color-surface-3:oklch(.92 .003 260);
+ --color-border:oklch(.2 0 0/.12);--color-border-subtle:oklch(.2 0 0/.08);
+ --color-text-main:oklch(.2 .003 260);--color-text-muted:oklch(.46 .006 260);
+ --action:oklch(.2 .003 260);--action-hover:oklch(.36 .003 260);
+ --accent:oklch(.32 .004 260);--color-primary:oklch(.24 .004 260);--color-primary-hover:#000;--accent-soft:oklch(.2 0 0/.065);
+ --card:#fff;--edge:var(--color-border);--inset:oklch(.975 .001 260);--rest:none;
+}
+html[data-look=plain].dark{
+ --color-bg:oklch(.165 .002 260);--color-surface:oklch(.215 .003 260);--color-surface-2:oklch(.26 .003 260);--color-surface-3:oklch(.32 .004 260);
+ --color-border:oklch(1 0 0/.11);--color-border-subtle:oklch(1 0 0/.07);
+ --color-text-main:oklch(.955 .002 260);--color-text-muted:oklch(.72 .006 260);
+ --action:oklch(.955 .002 260);--action-hover:oklch(.84 .002 260);--on-action:oklch(.18 .002 260);
+ --accent:oklch(.85 .003 260);--color-primary:oklch(.96 .002 260);--color-primary-hover:#fff;--accent-soft:oklch(1 0 0/.085);
+ --card:oklch(.195 .003 260);--inset:oklch(.15 .002 260);
+}
+[data-look=lagoon]{--h:205;--h2:178}
+[data-look=sky]{--h:252;--h2:220}
+[data-look=forest]{--h:158;--h2:128}
+[data-look=honey]{--h:78;--h2:52}
+[data-look=ember]{--h:38;--h2:62}
+[data-look=sakura]{--h:358;--h2:330}
+[data-look=dusk]{--h:300;--h2:18}
+html[data-look=graphite],i[data-look=graphite]{--h:250;--h2:250;--c:.12;--a:.12}
+/* Names that the pages and ui/source.css use. */
+:root{
+ --lg-border:var(--color-border);--lg-surface-border:var(--edge);--lg-surface-tint:var(--card);--lg-inset-bg:var(--inset);--lg-shadow:var(--rest);
+ --color-brand-300:var(--color-primary);--color-brand-500:var(--accent);--color-brand-600:var(--action);--color-brand-700:var(--color-primary);
+}
+.bg-action{background:var(--action);color:var(--on-action)}
+.bg-action:hover{background:var(--action-hover)}
+
+html{background:var(--color-bg);color:var(--color-text-main);scrollbar-color:var(--color-surface-3) transparent;scroll-padding-bottom:2rem}
+body{font-family:var(--font-sans);min-height:100dvh;background:none;color:inherit}
+h1,h2,h3{font-family:var(--font-title);letter-spacing:-.012em}
+::selection{background:var(--accent-soft)}
+a,button,summary,label,input,select,textarea{-webkit-tap-highlight-color:transparent}
+.material-symbols-outlined{display:inline-block;width:1em;height:1em;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.15em;opacity:1!important;transition:none}
+:where(main,dialog,[popover]) :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=hidden]),textarea,select){background-color:var(--inset);border:1px solid var(--color-border);border-radius:10px;color:inherit}
+:where(input,textarea)::placeholder{color:var(--color-text-muted);opacity:.85}
+input[type=checkbox],input[type=radio]{accent-color:var(--action)}

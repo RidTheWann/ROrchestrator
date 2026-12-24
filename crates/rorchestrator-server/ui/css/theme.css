@@ -1,16 +1,11 @@
-/* Keep the original palette and surfaces from source.css on the dashboard.
-   The compact theme is still available in Settings and used for Agent Chat. */
-:root{--accent:#e56a4a;--action:#e56a4a;--action-hover:#c24a2f;--accent-soft:#e56a4a1f;--lift:var(--lg-shadow)}
-.window-dots{display:flex;gap:8px;padding:16px 20px 6px}
-.window-dots i{width:12px;height:12px;border-radius:50%;background:#ff5f56}
-.window-dots i+i{background:#ffbd2e}.window-dots i:last-child{background:#27c93f}
-[data-style=glass] .nav-group>p{text-transform:uppercase;letter-spacing:.05em;font-size:11px;font-weight:600}
-[data-style=glass] .nav-shell .lg-nav-item{font-size:13px;font-weight:500}
-[data-style=glass] .stack .modal-panel{background:var(--color-surface)}
-[data-style=glass] .stack .modal-panel form.fields>button{background:var(--action)}
-[data-style=glass] .stack .modal>summary.warn{background:var(--color-surface-2)}
-[data-style=glass] .stack .tiles a{background:var(--lg-surface-tint);border:1px solid var(--lg-surface-border)}
-[data-style=glass] .stack .tiles a:hover{border-color:var(--color-primary)}
+/* The parts that pages are made of. Last in the bundle: it settles what ui/source.css and the
+   other files leave open. One card, one kind of button, one accent. */
+.lg-surface,.stack>section,.stack .ref .lg-surface{background:var(--card);border:1px solid var(--edge);border-radius:var(--round);box-shadow:var(--rest)}
+.lg-inset{background-color:var(--inset);border:1px solid var(--color-border)}
+.lg-menu,.modal-panel,.picker{background-color:var(--color-surface);border:1px solid var(--color-border);border-radius:18px;box-shadow:var(--lift)}
+.toast{background:var(--color-surface);border-color:var(--color-border);border-radius:16px;box-shadow:var(--lift)}
+.part-icon{display:inline-flex;color:var(--color-text-muted)}
+.part-icon .material-symbols-outlined{font-size:19px}
 .stack form.fields>details{flex-basis:100%}
 .stack form.fields>details[open]{display:grid;gap:.75rem;grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr))}
 .stack form.fields>details>summary{grid-column:1/-1}
@@ -29,95 +24,24 @@
  .stack form.fields:has(>input[value=run-media],>input[value=tool]){grid-template-columns:minmax(0,1fr)}
 }
 
-@scope (:root:not(:has(.lg-app-shell[data-style=glass]))) {
-.window-dots{display:none}
-/* The look of ROrchestrator. Last in the bundle: it sets the tokens that source.css and
-   the pages use. Flat surfaces, thin lines, no blur, no pictures behind text. The brand
-   colour marks where you are and the one main action; everything else is neutral. */
-:root{
- --color-bg:#f7f8f9;--color-surface:#fff;--color-sidebar:#f0f2f4;
- --color-surface-2:#eceef1;--color-surface-3:#e2e5e9;
- --color-border:#dfe3e8;--color-border-subtle:#e9ecef;
- --color-text-main:#1b1f24;--color-text-muted:#5b6470;--color-text-subtle:#5b6470;
- --color-primary:#c0482a;--color-primary-hover:#a83d22;
- --accent:#e56a4a;--action:#c84c2c;--action-hover:#b04024;--accent-soft:#e56a4a1f;
- --lift:0 12px 32px -12px #1b1f2440;
-}
-.dark{
- --color-bg:#17191c;--color-surface:#1e2125;--color-sidebar:#131517;
- --color-surface-2:#272b30;--color-surface-3:#31363c;
- --color-border:#2e3338;--color-border-subtle:#262a2f;
- --color-text-main:#e4e7ea;--color-text-muted:#9aa3ad;--color-text-subtle:#9aa3ad;
- --color-primary:#f08d70;--color-primary-hover:#f5a48c;
- --lift:0 12px 32px -12px #000a;
-}
-:root,.dark{
- --lg-border:var(--color-border);--lg-border-strong:var(--color-border);
- --lg-surface-border:var(--color-border);--lg-surface-border-hover:var(--color-text-subtle);
- --lg-surface-tint:var(--color-surface);--lg-pane-tint:var(--color-surface);--lg-pane-flow-tint:var(--color-surface);
- --lg-tint:var(--color-surface);--lg-tint-clear:var(--color-surface);--lg-tint-strong:var(--color-surface);
- --lg-inset-bg:var(--color-bg);--lg-edge:transparent;--lg-shadow:none;--lg-shadow-lift:none;
- --lg-sheen:none;--lg-sheen-soft:none;--lg-inset-rim:none;
- --shadow-soft:none;--shadow-elev:none;--shadow-elevated:none;--shadow-warm:none;
-}
-
-/* Surfaces */
-.lg-stage.lg-stage{background:var(--color-bg)}
-.lg-stage.lg-stage::before,.lg-stage.lg-stage::after{content:none!important}
-:is(.lg-glass,.lg-glass-clear,.lg-glass-strong,.lg-surface,.lg-pane,.lg-menu,.lg-inset).lg-stage *,
-.lg-stage :is(.lg-glass,.lg-glass-clear,.lg-glass-strong,.lg-surface,.lg-pane,.lg-inset){-webkit-backdrop-filter:none;backdrop-filter:none;background-image:none;box-shadow:none}
-.lg-stage .lg-surface{background-color:var(--color-surface);border:1px solid var(--color-border)}
-.lg-stage .lg-inset{background-color:var(--color-bg);border-color:var(--color-border)}
-.lg-stage .lg-menu,.shell-dialog,.modal-panel,.picker{background-color:var(--color-surface);background-image:none;border:1px solid var(--color-border);border-radius:12px;box-shadow:var(--lift)}
-.toast{background:var(--color-surface);border-color:var(--color-border);border-radius:10px;box-shadow:var(--lift)}
-
-/* Navigation */
-.lg-app-shell>.nav-shell{padding:0}
-.nav-shell aside{width:15rem;border-radius:0;border:0;border-right:1px solid var(--color-border);background-color:var(--color-sidebar)!important}
-.nav-brand{padding:.85rem 1rem .75rem}
-.nav-brand img{width:28px;height:28px}
-.nav-brand a{gap:.6rem}
-.nav-brand .text-lg{font-size:.95rem;line-height:1.25}
-.nav-shell nav{padding:.25rem .5rem .75rem;scrollbar-width:thin}
-.nav-shell .lg-nav-item{padding:.36rem .6rem;border-radius:7px;color:var(--color-text-muted);transition:none}
-.nav-shell .lg-nav-item:hover{background:var(--color-surface-2);color:var(--color-text-main)}
-.nav-shell .lg-nav-active,.nav-shell .lg-nav-item.lg-nav-active:hover{background:var(--color-surface-3);box-shadow:none;color:var(--color-text-main)}
-.nav-shell .lg-nav-active>.material-symbols-outlined{color:var(--accent)}
-.nav-system{padding-top:.75rem;margin-top:.75rem;border-top:1px solid var(--color-border)}
-.nav-system>p{text-transform:none;letter-spacing:0;font-size:.75rem;font-weight:500;padding-inline:.6rem}
-
-/* Header and content */
-.lg-app-shell>main{padding:0}
-.lg-app-shell>main>header{min-height:3.5rem;padding:.4rem 1.5rem;border-bottom:1px solid var(--color-border);background:var(--color-bg)}
-main>header h1{font-size:1rem;line-height:1.35;letter-spacing:-.005em}
-main>header h1~*,main>header .text-primary.material-symbols-outlined{font-size:18px}
-main>header .page-description{font-size:.78rem}
-main>header .lg-inset{border-radius:8px;background:none}
-main>header .lg-inset :is(a,button){border-radius:6px}
-.lg-scroll-region{padding:1.5rem 1.5rem 3rem}
-.lg-scroll-region>div{max-width:72rem}
-.provider-filter select,.provider-filter label{border-radius:8px}
-.lg-stage .provider-filter input{border:0;background:none;box-shadow:none;outline:0}
-.provider-filter label:focus-within{outline:2px solid var(--accent);outline-offset:1px}
-
 /* Page building blocks */
 .stack{gap:1.25rem}
-.stack>section{padding:1.15rem 1.25rem;border-radius:10px}
+.stack>section{padding:1.35rem 1.5rem;border-radius:var(--round)}
 .stack h2{font-size:.95rem;margin-bottom:.85rem}
 .stack h2 .material-symbols-outlined{font-size:18px;color:var(--color-text-muted)}
-.stack :is(input,select,textarea){border-radius:8px;padding:.5rem .7rem;font-size:.875rem;outline-color:var(--accent)}
-.stack :is(button,.action),.sso{border-radius:8px;padding:.44rem .85rem;font-size:.84rem;font-weight:500}
-.stack :is(button,.action):hover,.sso:hover{filter:none}
+.stack :is(input,select,textarea){border-radius:var(--button);padding:.5rem .7rem;font-size:.875rem;outline-color:var(--accent)}
+.stack :is(button,.action){border-radius:var(--button);padding:.46rem .95rem;font-size:.84rem;font-weight:500}
+.stack :is(button,.action):hover{filter:none}
 .stack button,.stack .action{background:var(--color-surface);color:var(--color-text-main);border:1px solid var(--color-border)}
 .stack :is(button,.action):hover{background:var(--color-surface-2)}
 .stack :is([role=switch],button.icon,.model-card button,.modal-panel button.icon){border:0}
-.sso,.stack :is(.action.primary,.agent-send,.key-header>details>summary,.modal-panel form>button[type=submit]),
-.stack form.fields:has(>label)>button[type=submit],.lg-stage .lg-btn[class*="bg-[#e56a4a]"]{background:var(--action);border-color:transparent;color:#fff}
-.sso:hover,.stack :is(.action.primary,.key-header>details>summary,.modal-panel form>button[type=submit]):hover,
-.stack form.fields:has(>label)>button[type=submit]:hover,.lg-stage .lg-btn[class*="bg-[#e56a4a]"]:hover{background:var(--action-hover)}
+.stack :is(.action.primary,.agent-send,.key-header>details>summary,.modal-panel form>button[type=submit]),
+.stack form.fields:has(>label)>button[type=submit],.lg-stage .lg-btn.bg-action{background:var(--action);border-color:transparent;color:var(--on-action)}
+.stack :is(.action.primary,.key-header>details>summary,.modal-panel form>button[type=submit]):hover,
+.stack form.fields:has(>label)>button[type=submit]:hover,.lg-stage .lg-btn.bg-action:hover{background:var(--action-hover)}
 .stack details:has(>.warn) form.fields>button[type=submit],.stack .danger{background:#b3372a!important;color:#fff!important;border-color:transparent}
-.stack .secondary,.sso.secondary{background:var(--color-surface);color:var(--color-text-main);border:1px solid var(--color-border)}
-.lg-stage .lg-btn,.stack .ref .lg-btn{border-radius:8px;font-weight:500}
+.stack .secondary{background:var(--color-surface);color:var(--color-text-main);border:1px solid var(--color-border)}
+.lg-stage .lg-btn,.stack .ref .lg-btn{border-radius:var(--button);font-weight:500}
 .stack summary{font-size:.84rem;font-weight:500}
 .warn{color:#a8321f}.dark .warn{color:#f29482}
 .stack [role=switch]{width:36px;height:20px;padding:2px;border-radius:99px;background:var(--color-text-subtle)}
@@ -132,7 +56,7 @@ main>header .lg-inset :is(a,button){border-radius:6px}
 .stack .endpoint button{height:auto;min-width:5.5rem}
 .stack .tailscale- button{background:var(--color-surface)}
 .stack .tunnel-warning{border-radius:8px;color:#8a4600}.dark .stack .tunnel-warning{color:#f1b06a}
-.key-header summary{border-radius:8px;padding:.44rem .85rem}
+.key-header summary{border-radius:var(--button);padding:.44rem .85rem}
 .key-header details:not([open]){right:1.25rem;top:1rem}
 .key-row,.usage-scroll :is(th,td),.usage-item,.usage-recent h3{border-color:var(--color-border)}
 
@@ -140,17 +64,17 @@ main>header .lg-inset :is(a,button){border-radius:6px}
 .provider-grid{gap:.75rem}
 .provider-title{margin-top:1rem}
 .provider-title h2{font-size:.95rem}
-.provider-grid .provider-title :is(.action,button){padding:.36rem .75rem;border-radius:8px}
+.provider-grid .provider-title :is(.action,button){padding:.36rem .85rem;border-radius:var(--button)}
 .provider-title .action:first-child,.provider-title .lg-inset,.provider-title .fields button{background:var(--color-surface);color:var(--color-text-main);border:1px solid var(--color-border)}
 .provider-grid .tiles{gap:.6rem}
-.tiles a,.provider-grid .tiles a,.dark .provider-grid .tiles a{padding:.65rem .75rem;border-radius:9px;font-size:.88rem;font-weight:500;background:var(--color-surface);border:1px solid var(--color-border);box-shadow:none}
+.tiles a,.provider-grid .tiles a,.dark .provider-grid .tiles a{padding:.75rem .85rem;border-radius:12px;font-size:.88rem;font-weight:500;background:var(--card);border:1px solid var(--edge);box-shadow:none}
 .tiles a:hover,.provider-grid .tiles a:hover{box-shadow:none;border-color:var(--color-text-subtle)}
 .provider-grid .tiles img,.tiles img{width:1.75rem;height:1.75rem;border-radius:7px}
 .empty-custom{border-radius:9px;border-color:var(--color-border);padding:.7rem}
 .provider-heading h2{font-size:1.2rem}
 .provider-heading img{width:2.4rem;height:2.4rem;border-radius:9px}
 .provider-heading>div{margin-top:.75rem;gap:.75rem}
-.provider-detail .line :is(button:not([role=switch]),summary){border-radius:8px;padding:.34rem .7rem}
+.provider-detail .line :is(button:not([role=switch]),summary){border-radius:var(--button);padding:.34rem .7rem}
 .provider-detail .line details:not([open]) summary:not(.warn){background:var(--color-surface);color:var(--color-text-main);border-color:var(--color-border)}
 .model-card{border-radius:8px;border-color:var(--color-border);background:var(--color-bg)}
 
@@ -160,12 +84,12 @@ main>header .lg-inset :is(a,button){border-radius:6px}
 .stack .usage-tabs .action.primary{background:var(--color-surface);color:var(--color-text-main);box-shadow:0 0 0 1px var(--color-border)}
 .stack .usage-trend .action.primary{background:var(--color-surface-3);color:var(--color-text-main)}
 .usage-metrics{gap:.75rem}
-.usage-metrics>div{text-align:left;padding:.85rem 1rem;border-radius:10px}
+.usage-metrics>div{text-align:left;padding:.85rem 1rem;border-radius:var(--round)}
 .metrics small,.usage-metrics small,.usage-recent h3,.usage-ranking h3{text-transform:none;letter-spacing:0;font-size:.78rem;font-weight:500;opacity:1;color:var(--color-text-muted)}
 .metrics strong,.usage-metrics strong{font-size:1.2rem;font-weight:600;font-variant-numeric:tabular-nums}
 .usage-metrics>div:nth-child(n) strong{color:var(--color-text-main)}
 .usage-live,.usage-ranking{gap:.75rem}
-.usage-map,.usage-recent,.usage-trend,.usage-ranking>div{border-radius:10px;padding:1.1rem}
+.usage-map,.usage-recent,.usage-trend,.usage-ranking>div{border-radius:var(--round);padding:1.1rem}
 .usage-map,.usage-recent{height:21rem}
 .usage-map{padding:1.75rem .75rem}
 .usage-nodes a,.router-node{font-size:.95rem;padding:.6rem .95rem;gap:.6rem;border-radius:9px;background:var(--color-surface);border-color:var(--color-border)}
@@ -174,27 +98,11 @@ main>header .lg-inset :is(a,button){border-radius:6px}
 .usage-scroll th{font-weight:500;color:var(--color-text-muted)}
 .chart span{background:var(--accent)}
 
-@media(max-width:1179px){
- .nav-shell:not(:target,.open) aside{width:3.5rem;border-radius:0}
- .nav-shell:not(:target,.open) nav{padding-inline:.5rem}
- .nav-shell:not(:target,.open) .lg-nav-item{padding:.45rem 0}
- .nav-shell:is(:target,.open) aside{width:min(15rem,calc(100vw - 4rem))}
-}
-@media(min-width:640px) and (max-width:1179px){.nav-shell:is(:target,.open)+main{margin-left:3.5rem}}
-@media(max-width:639px){
- .lg-app-shell>main{padding:0}
- .lg-app-shell>main>header{padding:.4rem .75rem}
- .lg-scroll-region{padding:.9rem .75rem 2rem}
- .stack>section{padding:1rem}
-}
-
-}
-
 /* Details that hold a small form look like the buttons beside them. */
 .stack{font-size:.875rem}
 .stack summary{list-style:none}
 .stack summary::-webkit-details-marker{display:none}
-.stack :is(.line,.model-grid+details,.provider-detail,.lg-pane)>details:not(.modal)>summary,.stack .key-row summary{display:inline-flex;align-items:center;gap:.35rem;padding:.44rem .85rem;border:1px solid var(--color-border);border-radius:8px;background:var(--color-surface)}
+.stack :is(.line,.model-grid+details,.provider-detail,.lg-pane)>details:not(.modal)>summary,.stack .key-row summary{display:inline-flex;align-items:center;gap:.35rem;padding:.44rem .95rem;border:1px solid var(--color-border);border-radius:var(--button);background:var(--color-surface)}
 .stack :is(.line,.provider-detail,.lg-pane)>details:not(.modal)>summary:hover,.stack .key-row summary:hover{background:var(--color-surface-2)}
 .stack .line>details[open]:not(.modal){flex-basis:100%}
 .stack .line>details[open]:not(.modal)>form{margin-top:.75rem}
@@ -204,7 +112,7 @@ main>header .lg-inset :is(a,button){border-radius:6px}
 .usage-map .router-node{margin-bottom:.6rem}
 .usage-metrics span{font-size:.72rem}
 /* The header names the provider already. */
-@media(min-width:640px){.provider-heading{display:none}}
+.provider-heading{display:none}
 
 /* Lists of details are rows. */
 .stack .lg-pane>details:is(:has(+details),details+details)>summary{display:flex;justify-content:space-between}
@@ -212,28 +120,16 @@ main>header .lg-inset :is(a,button){border-radius:6px}
 .stack .lg-pane>details+details{margin-top:.4rem}
 .stack .lg-pane>details>form{margin:.75rem 0}
 .stack .lg-pane>p+details,.stack .lg-pane>details+p{margin-top:.75rem}
-.metrics>div{padding:.8rem 1rem;border-radius:10px}
+.metrics>div{padding:.9rem 1.1rem;border-radius:var(--round)}
 .metrics strong{margin-top:.25rem}
-.stack .ref .lg-surface{border-radius:10px}
-[data-style=flat] .stack .ref .lg-btn,[data-style=flat] .stack .ref summary.lg-btn{border-radius:8px!important}
-.stack .ref .lg-btn[class*="bg-[#e56a4a]"]{background:var(--action)!important}
+.stack .ref .lg-surface{border-radius:var(--round)}
+.stack .ref .lg-btn.bg-action{background:var(--action)!important}
 .stack .ref h1{font-size:1rem;font-weight:600}
 
 /* Icons: drawn from ui/icons.svg, sized by the font size of their place. */
-.material-symbols-outlined{display:inline-block;width:1em;height:1em;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.15em;opacity:1!important;transition:none}
-.provider-title button:before{content:none}
 .lg-stage .material-symbols-outlined{font-size:18px}
 .lg-stage :is(button,.action,summary) .material-symbols-outlined{font-size:16px}
-.nav-shell .lg-nav-item>.material-symbols-outlined{font-size:17px}
 
-/* Sidebar groups */
-.nav-group+.nav-group{margin-top:1rem}
-.nav-group>p{padding:0 .6rem .25rem;font-size:.74rem;font-weight:500;color:var(--color-text-subtle)}
-.nav-shell .nav-foot{padding:.5rem;border-top:1px solid var(--color-border)}
-.nav-shell .lg-nav-item{gap:.65rem;font-size:.84rem;margin-bottom:1px}
-.nav-shell .lg-nav-item .nav-label{font-size:inherit}
-.nav-shell .lg-nav-active .nav-label{font-weight:600}
-@media(max-width:1179px){.nav-shell:not(:target,.open) .nav-group+.nav-group{margin-top:.5rem;padding-top:.5rem;border-top:1px solid var(--color-border)}}
 
 /* Dialogs: the backdrop belongs to the summary, so a click on it closes them. */
 .modal[open]>summary:before{content:"";position:fixed;inset:0;z-index:79;background:#0b0d1099;cursor:default}
@@ -249,7 +145,7 @@ main>header .lg-inset :is(a,button){border-radius:6px}
 .stack details.modal+details.modal{margin-top:0}
 .stack .modal>summary.warn{color:#a8321f}.dark .stack .modal>summary.warn{color:#f29482}
 .modal:has(>summary.warn) .modal-panel form.fields>button[type=submit]{background:#b3372a!important}
-.stack .modal>summary.primary{background:var(--action)!important;color:#fff!important;border-color:transparent!important}
+.stack .modal>summary.primary{background:var(--action)!important;color:var(--on-action)!important;border-color:transparent!important}
 .stack .modal>summary.primary:hover{background:var(--action-hover)!important}
 .combo-form :is([class^=for-]){display:none}
 .combo-form:has(option[value=fallback]:checked) .for-fallback,.combo-form:has(option[value=round-robin]:checked) .for-round-robin,.combo-form:has(option[value=smart]:checked) .for-smart,.combo-form:has(option[value=fusion]:checked) .for-fusion,.combo-form:has(option[value=orchestrator]:checked) .for-orchestrator{display:block}
@@ -282,7 +178,7 @@ label>[data-model]+button.icon{position:absolute;right:.3rem;bottom:.3rem}
 
 /* Quota */
 .quota-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(19rem,100%),1fr));gap:.75rem;align-items:start}
-.quota-card{border-radius:10px;padding:1rem}
+.quota-card{border-radius:var(--round);padding:1.15rem}
 .quota-card header{display:flex;align-items:center;gap:.65rem;margin-bottom:.85rem}
 .quota-card header>div{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .limit{display:grid;gap:.3rem}.limit+.limit{margin-top:.85rem}
@@ -298,20 +194,15 @@ label>[data-model]+button.icon{position:absolute;right:.3rem;bottom:.3rem}
 .stack .modal-panel .subject{font-weight:600;color:var(--color-text-main);overflow-wrap:anywhere}
 .stack .endpoint button.icon{min-width:0}
 .endpoint .icon{margin-left:-.4rem}
-.lg-stage .tiles a{background:var(--color-surface)}
 .lg-stage .tiles a>.material-symbols-outlined{width:1.75rem;height:1.75rem;padding:.35rem;border-radius:7px;background:var(--color-surface-2);color:var(--color-text-muted)}
 
-/* Landing page: flat, like the dashboard */
-body>.overflow-x-hidden [style*=gradient]{display:none}
-body>.overflow-x-hidden [class~="bg-[#e56a4a]"]{background:var(--action);color:#fff}
 
 /* One main action per surface */
 .provider-detail .line:has(h2) form.fields>button[type=submit]{background:var(--color-surface)!important;color:var(--color-text-main)!important;border-color:var(--color-border)!important}
 .stack .model-grid+.modal>summary.primary{background:var(--color-surface)!important;color:var(--color-text-main)!important;border-color:var(--color-border)!important}
 .provider-detail>.modal,.provider-detail>form.fields{margin:.25rem .4rem .9rem 0;display:inline-flex}
 @media(max-width:720px){
- .lg-app-shell>main>header{position:relative}
- .provider-filter{top:calc(100% + 1px);left:0;right:0;padding:.6rem .75rem;background:var(--color-bg);border-bottom:1px solid var(--color-border)}
+ .provider-filter{flex:1 1 100%}
  .provider-filter label{min-width:0}
 }
 
@@ -346,10 +237,18 @@ body>.overflow-x-hidden [class~="bg-[#e56a4a]"]{background:var(--action);color:#
 .tool-card{transition:border-color .15s;border:1px solid transparent}
 .tool-card:hover{border-color:var(--color-primary)}
 .saver>div:first-child{flex:1 1 12rem}
+.headroom-step{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;padding:.6rem .8rem;border:1px solid var(--color-border);border-radius:10px;background:var(--color-surface-2);font-size:.84rem}
+.headroom-step p{flex:1 1 12rem;margin:0}
+.headroom-step.bad{border-color:#d4412a66;background:#d4412a14}
+[data-headroom-setup] pre{margin-top:.5rem;max-height:9rem;overflow:auto;padding:.6rem .8rem;border-radius:8px;background:var(--color-surface-2);color:var(--color-text-muted);font:11.5px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(prefers-reduced-motion:no-preference){.headroom-step .spin{animation:spin 1.2s linear infinite}}
 .saver p>details.modal{display:inline-block}
 .guide>dl{box-shadow:0 12px 32px #0003}
 [data-combo]:has([data-select]:checked){outline:1px solid color-mix(in srgb,var(--color-primary) 45%,transparent)}
 .stack .ref summary.tool-button{background:none;min-height:0}
 .stack .ref summary.tool-button:hover{background:color-mix(in srgb,currentColor 10%,transparent)}
-[data-style=glass] .provider-detail summary.action:not(.primary){background:var(--color-surface)!important;color:var(--color-text-main)!important;border:1px solid var(--color-border)}
 .ref button[hidden]{display:none!important}
+
+/* Settings: two columns where there is room */
+.stack .settings{display:block;columns:2 24rem;column-gap:1.25rem}
+.settings>*{break-inside:avoid;margin-bottom:1.25rem}

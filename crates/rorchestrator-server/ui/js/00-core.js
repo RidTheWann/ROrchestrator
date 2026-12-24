@@ -64,7 +64,9 @@ const RO = (() => {
     if (document.readyState !== "loading") translated.then(() => apply(document.body));
   }
 
+  const tell = (name, detail) => document.dispatchEvent(new CustomEvent(`ro:${name}`, { detail }));
   function toast(message, ok = true) {
+    tell("done", ok);
     let box = $("#toasts");
     if (!box) document.body.append((box = el("div", { id: "toasts" })));
     const item = el("div", { class: `toast ${ok ? "" : "bad"}`, role: ok ? "status" : "alert" },
@@ -114,6 +116,7 @@ const RO = (() => {
     event.preventDefault();
     if (form.ariaBusy === "true") return;
     form.ariaBusy = "true";
+    tell("work", true);
     try {
       const res = await fetch(location.href, { method: "POST", body: data, credentials: "same-origin" });
       const file = res.headers.get("content-disposition")?.match(/filename="?([^";]+)/);
@@ -138,6 +141,7 @@ const RO = (() => {
     } catch (e) {
       toast(e.message || "Request failed", false);
     } finally {
+      tell("work", false);
       form.ariaBusy = "false";
     }
   });
@@ -256,5 +260,5 @@ const RO = (() => {
   });
 
   document.addEventListener("DOMContentLoaded", () => translated.then(() => apply(document.body)));
-  return { $, $$, el, t, icon, on, api, toast, refresh, pickModel };
+  return { $, $$, el, t, icon, on, start: apply, api, toast, tell, refresh, pickModel };
 })();

@@ -18,7 +18,7 @@
 .picker-list{overflow:auto;max-height:55dvh;margin-top:.8rem}
 .picker-list h4{font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-muted);margin:.7rem 0 .3rem}
 .picker-list button{display:block;width:100%;text-align:left;padding:.45rem .7rem;border-radius:10px;font:13px monospace;overflow-wrap:anywhere;cursor:pointer}
-.picker-list button:is(:hover,:focus-visible,[aria-pressed=true]){background:#e56a4a22;color:var(--color-primary)}
+.picker-list button:is(:hover,:focus-visible,[aria-pressed=true]){background:var(--accent-soft);color:var(--color-primary)}
 .model-list{display:grid;gap:.4rem}
 .model-item{display:flex;align-items:center;gap:.5rem;padding:.35rem .6rem;border-radius:12px;cursor:grab;min-width:0}
 .model-item code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}

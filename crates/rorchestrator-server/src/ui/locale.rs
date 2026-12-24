@@ -41,27 +41,21 @@ pub(super) const NAMES: [(&str, &str, &str); 35] = [
     ("fa", "فارسی", "🇮🇷"),
 ];
 
-macro_rules! dictionaries {
-    ($($lang:literal)*) => {
-        [$(($lang, include_str!(concat!("../../ui/i18n/", $lang, ".json")))),*]
-    };
-}
-/// In the order of [`NAMES`], without English.
-static DICTIONARIES: [(&str, &str); 34] = dictionaries!(
-    "vi" "zh-CN" "zh-TW" "ja" "pt-BR" "pt-PT" "ko" "es" "de" "fr" "he" "ar" "ru" "pl" "cs" "nl" "tr" "uk" "tl" "id"
-    "th" "km" "hi" "bn" "ur" "ro" "sv" "it" "el" "hu" "fi" "da" "no" "fa"
-);
+/// The code of a language and its words, compressed by `build.rs`.
+static DICTIONARIES: [(&str, &[u8]); NAMES.len() - 1] = include!(concat!(env!("OUT_DIR"), "/words.rs"));
 
-/// The dictionary of `/ui/i18n/{locale}.json`, for text that scripts add to a page.
+/// The dictionary of `/ui/i18n/{locale}.json`, for text that scripts add to a page. Compressed.
 pub(super) fn dictionary(path: &str) -> Option<&'static [u8]> {
     let code = path.strip_prefix("/ui/i18n/")?.strip_suffix(".json")?;
-    DICTIONARIES.iter().find(|(id, _)| *id == code).map(|(_, text)| text.as_bytes())
+    DICTIONARIES.iter().find(|(id, _)| *id == code).map(|(_, words)| *words)
 }
 
+/// Only the languages that somebody reads take up memory.
 fn messages(locale: &str) -> Option<&'static Value> {
     static PARSED: [OnceLock<Value>; DICTIONARIES.len()] = [const { OnceLock::new() }; DICTIONARIES.len()];
     let n = DICTIONARIES.iter().position(|(id, _)| *id == locale)?;
-    Some(PARSED[n].get_or_init(|| jsval::parse(DICTIONARIES[n].1).expect("literal dictionary")))
+    let read = || jsval::parse_body(&unpack(DICTIONARIES[n].1)).expect("literal dictionary");
+    Some(PARSED[n].get_or_init(read))
 }
 
 /// The words of `text` in the dictionary, with the space around them kept.
@@ -199,8 +193,7 @@ mod tests {
 
     #[test]
     fn dictionaries_load() {
-        for (n, (code, ..)) in NAMES[1..].iter().enumerate() {
-            assert_eq!(DICTIONARIES[n].0, *code);
+        for (code, ..) in &NAMES[1..] {
             assert!(messages(code).is_some_and(|m| m.is_object()), "{code}");
         }
         assert!(dictionary("/ui/i18n/id.json").is_some() && dictionary("/ui/i18n/../id.json").is_none());

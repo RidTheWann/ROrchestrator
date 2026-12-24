@@ -36,17 +36,20 @@ pub fn normalize(raw: &str) -> String {
     format!("{out}\n\n{body}")
 }
 
-/// The recorded headers identify the upstream app. Require our name on the
-/// wire while comparing every other header and the entire body unchanged.
+/// The recorded headers identify the upstream app. Require our name and version
+/// on the wire while comparing every other header and the entire body unchanged.
 pub fn expected_request(raw: &str) -> String {
     let request = normalize(raw);
     let (head, body) = request.split_once("\n\n").unwrap();
     let head = head.lines().map(|line| match line {
         "user-agent: 9Router" => "user-agent: ROrchestrator",
         "user-agent: 9router/zed" => "user-agent: rorchestrator/zed",
-        "user-agent: 9Router/0.6.5" => "user-agent: ROrchestrator/0.6.5",
+        "user-agent: 9Router/0.6.5" => concat!("user-agent: ROrchestrator/", env!("CARGO_PKG_VERSION")),
         "x-client-type: 9router" => "x-client-type: rorchestrator",
+        "x-client-version: 0.6.5" => concat!("x-client-version: ", env!("CARGO_PKG_VERSION")),
+        "x-core-version: 0.6.5" => concat!("x-core-version: ", env!("CARGO_PKG_VERSION")),
         "x-msh-platform: 9router" => "x-msh-platform: rorchestrator",
+        "x-msh-version: 0.6.5" => concat!("x-msh-version: ", env!("CARGO_PKG_VERSION")),
         other => other,
     }).collect::<Vec<_>>().join("\n");
     format!("{head}\n\n{body}")

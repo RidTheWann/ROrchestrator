@@ -2,8 +2,7 @@
 //! pricing. Port of `open-sse/providers`, `open-sse/config/providerModels.js`,
 //! `open-sse/services/{model,provider}.js` and the runtime constants.
 //!
-//! The tables live in `assets/*.json`. `node tools/sync-9router.mjs <9router directory>`
-//! writes them from the sources of 9Router.
+//! The tables live in `assets/*.json` and are edited by hand.
 
 pub mod capabilities;
 pub mod codebuddy;

@@ -1535,5 +1535,10 @@
   "Restart failed": "重启失败",
   "Install failed": "安装失败",
   "Failed to start proxy": "启动代理失败",
-  "extras status failed": "获取扩展状态失败"
+  "extras status failed": "获取扩展状态失败",
+  "AI accounts": "AI 账号",
+  "Address and keys": "地址和密钥",
+  "Apps": "应用",
+  "Limits": "额度",
+  "Appearance": "外观"
 }

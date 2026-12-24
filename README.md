@@ -1,39 +1,78 @@
-# ROrchestrator
+<p align="center"><img src="crates/rorchestrator-server/ui/logo.svg" width="96" height="96" alt=""></p>
+<h1 align="center">ROrchestrator</h1>
+<p align="center">One address on your computer for all your AI apps.<br>Connect the accounts you have. When one model fails or runs out, the next one answers.</p>
+
+![The chat of ROrchestrator](docs/images/chat.png)
+
+- **One address** (`http://localhost:20128/v1`) in front of more than 40 services, for Claude Code, Codex, Cursor and every
+  app that speaks the OpenAI, Anthropic or Gemini format.
+- **Combos** put several models under one name: in order, in turns, by request, or with a lead model that splits the work
+  (**Orchestrator**). [Ready-made combos](#combos-from-benchmarks) follow the published benchmarks.
+- **Agent Chat** is a coding agent for any of these models, with the skills, plugins and MCP servers you already use.
+- **Token Saver** sends less text to the models. It builds on [the work of others](#thanks).
+- **One program**: server, dashboard, scheduler and command line are a single Rust executable, also as a desktop program with a
+  tray icon. No Node, no npm. Your accounts, keys and history stay on your computer.
 
 > **ROrchestrator is a fork of [9Router](https://github.com/decolua/9router)** by [decolua and contributors](https://github.com/decolua/9router/graphs/contributors), used under the MIT license.
-> It follows the behaviour of [v0.6.5](https://github.com/decolua/9router/tree/e6214d74) and adds its own features. Thank you to everyone who built 9Router.
-
-A local AI router: one address (`http://localhost:20128/v1`) for all your AI tools, in front of 40+
-providers, with a dashboard, format translation, account and model fallback, and usage tracking.
-Server, dashboard, scheduler and CLI are one Rust executable. Nothing else has to run: no Node, no npm.
-The dashboard uses embedded HTML, CSS, icons and a small script. Its forms also work without JavaScript.
-
-What ROrchestrator adds:
-
-- **Orchestrator**, a combo strategy: a lead model splits the request into tasks, the workers run at the same time,
-  and the lead writes the final answer. Select it on the Combos page, then use that combo like any model.
-- **Agent Chat**, a coding agent for any of your models and combos, in the browser and in the desktop program. It uses the
-  skills, plugins and MCP servers you have installed for other agents, and **Enhance** turns a rough draft into a clear prompt.
-- **Desktop**: server, dashboard and tray icon in one program that uses the webview of the operating system.
+> It began with [v0.6.5](https://github.com/decolua/9router/tree/e6214d74) and is developed on its own since then. Thank you to everyone who built 9Router.
 
 See [what is covered and what is not](crates/README.md) before switching an existing 9Router installation.
-The [comparison with 9Router](docs/9router-parity.md) covers routes, dashboard checks, and remaining differences.
 
-The dashboard opens in the glass style. Choose **Settings → Appearance → Flat** to use
-the compact style in this browser. Under **System → Media Providers**, select a service
-and provider to try a request. Running a test sends input to that provider and can incur charges.
-Use **CLI Tools** to manage Codex profiles or select a Hermes profile before applying changes.
+## The dashboard
 
-## Agent Chat and sign-in
+| Menu | What is there |
+|---|---|
+| **Chat** | Agent Chat, the first page |
+| **Connect** | your AI accounts, the address and keys for your apps, and the setup of the apps on this computer |
+| **Models** | combos, and services for pictures, sound and search. Running a test there sends your input to the service and can cost money. |
+| **Usage** | what was sent, the limits of each account, and Token Saver |
+| **Tools** | skills, proxies and the log of the server |
+| **Settings** | the way to the first answer, language, security, network and looks |
 
-Open **Providers**, select a provider and choose **Sign in with provider**.
-Complete the browser or device approval and return to the dashboard.
-[Login methods and connection limits](crates/README.md#subscription-accounts)
-explain which accounts support inference and which require additional setup.
+It starts plain, in black and white. Under **Appearance** (the palette icon) you can choose colours, a drawing or your own
+picture as wallpaper, a pet, and how much effect your computer should draw. The choice is saved with the settings, so the
+desktop program looks the same. A picture is made smaller in the browser, stays on your computer, and is only shown to
+somebody who has signed in. All forms also work without JavaScript.
 
-### Agent Chat
+## Connect accounts
 
-Open **Agent Chat** from the sidebar or the desktop tray. Select a model or combo and choose a working
+Open **Connect**, select a service and choose **Sign in with provider**. Complete the approval in the browser and return to the
+dashboard. [Login methods and connection limits](crates/README.md#subscription-accounts) explain which accounts work and which
+need more setup.
+
+## Combos from benchmarks
+
+![Combos made from benchmarks](docs/images/combos.png)
+
+**Models → Combos** offers a combo for coding, agents, hard questions, writing, pictures, good value and open models. The order
+is the plain average of the places that a model has on at least two leaderboards of LMArena, Artificial Analysis, LiveBench,
+Terminal-Bench, SWE-rebench, Scale Labs, ARC Prize, Epoch AI and EQ-Bench. **Why this order** shows every place with a link to
+its leaderboard and the day it was read. A combo only takes in models that you have connected; **Bring up to date** makes it
+again after you connect more. The data is [benchmarks.json](crates/rorchestrator-server/assets/benchmarks.json). It was read on
+2026-12-24 and does not update itself.
+
+## Token Saver
+
+![The presets of Token Saver](docs/images/token-saver.png)
+
+**Usage → Token Saver** has five presets side by side, from **Off** to **Maximum**. **Advanced** has a switch for every saver.
+If a saver fails, the request goes out as it was.
+
+| Saver | What it does | By | License |
+|---|---|---|---|
+| **RTK** | shortens what tools such as `git`, `grep`, `ls` and logs print | [rtk-ai/rtk](https://github.com/rtk-ai/rtk) | Apache-2.0 |
+| **Headroom** | compresses the conversation, on a local service of its own | [headroomlabs-ai/headroom](https://github.com/headroomlabs-ai/headroom) | Apache-2.0 |
+| **Caveman** | asks the model for short answers | [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) | Apache-2.0 |
+| **Ponytail** | asks the model for the simplest code that works | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | MIT |
+| **PXPIPE** | sends long text to Claude as images | [teamchong/pxpipe](https://github.com/teamchong/pxpipe) | MIT |
+
+Headroom is a Python program and needs Python 3.10 or newer. **Install Headroom** puts it into an environment of its own and
+starts it; your other Python packages stay as they are. By default Headroom sends anonymous summaries of its use to its makers;
+start ROrchestrator with `HEADROOM_BEACON=off` in the environment to stop that.
+
+## Agent Chat
+
+Open **Chat** in the menu, or **Agent Chat** in the desktop tray. Select a model or combo and choose a working
 folder. The agent reads and searches files there, changes them, runs commands and shows each step with
 its diff or output. The model needs to support tools. Without a folder it only answers.
 
@@ -127,14 +166,29 @@ history. The optional `--save` stores the dashboard password in plain text.
 
 ## Desktop and updates
 
-See [desktop/README.md](desktop/README.md) for the installer build. Updates refer to
-[ROrchestrator releases](https://github.com/RidTheWann/ROrchestrator/releases).
+Download the desktop program for Windows, macOS or Linux from
+[ROrchestrator releases](https://github.com/RidTheWann/ROrchestrator/releases). Updates refer to the same page.
+See [desktop/README.md](desktop/README.md) to build the installers yourself.
 The update endpoint does not install upstream npm packages.
+
+## Thanks
+
+ROrchestrator stands on the work of these projects. They belong to their authors, who are not connected with ROrchestrator.
+
+- [9Router](https://github.com/decolua/9router) by decolua and contributors: the project this one was forked from
+- [RTK](https://github.com/rtk-ai/rtk), [Headroom](https://github.com/headroomlabs-ai/headroom),
+  [Caveman](https://github.com/JuliusBrussee/caveman) by Julius Brussee, [Ponytail](https://github.com/DietrichGebert/ponytail)
+  by Dietrich Gebert and [PXPIPE](https://github.com/teamchong/pxpipe): the ideas and the methods of Token Saver
+- [REA](https://github.com/morluto/rea) (MIT): the guidance behind **REA allow**
+- [Lucide](https://lucide.dev) (ISC): the icons
+- The leaderboards [LMArena](https://arena.ai), [Artificial Analysis](https://artificialanalysis.ai),
+  [LiveBench](https://livebench.ai), [Terminal-Bench](https://www.tbench.ai), [SWE-rebench](https://swe-rebench.com),
+  [Scale Labs](https://labs.scale.com/leaderboard), [ARC Prize](https://arcprize.org/leaderboard),
+  [Epoch AI](https://epoch.ai/eci) and [EQ-Bench](https://eqbench.com): the results behind the ready-made combos
 
 ## License
 
 MIT, see [LICENSE](LICENSE). ROrchestrator is a fork of [9Router](https://github.com/decolua/9router), copyright (c) 2024-2026
 decolua and contributors. Changes: copyright (c) 2026 Ridwan Gatro. Keep both lines in copies and derived work.
 
-Icons: [Lucide](https://lucide.dev), ISC license. Font: Inter, SIL Open Font License.
 Logos of providers belong to their owners.

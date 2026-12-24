@@ -1405,5 +1405,10 @@
   "Keep legacy password login.":"حفظ ورود با نام کاربری و رمز عبور قدیمی",
   "Require SSO for dashboard access.":"برای دسترسی به داشبورد نیاز به SSO دارد.",
   "Allow password or SSO login.":"اجازه ورود با رمز عبور یا ورود یک‌بار مصرف (SSO)",
-  "Save OIDC settings":"ذخیره تنظیمات OIDC"
+  "Save OIDC settings":"ذخیره تنظیمات OIDC",
+  "AI accounts": "حساب‌های هوش مصنوعی",
+  "Address and keys": "نشانی و کلیدها",
+  "Apps": "برنامه‌ها",
+  "Limits": "محدودیت‌ها",
+  "Appearance": "ظاهر"
 }

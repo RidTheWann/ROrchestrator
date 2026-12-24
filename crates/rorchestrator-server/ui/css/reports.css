@@ -34,4 +34,4 @@
 .usage-scroll details > summary { cursor: pointer; }
 .usage-scroll details[open] table { margin-top: .5rem; border-left: 2px solid var(--color-border); }
 .usage-scroll th a { color: inherit; }
-.usage-scroll th[aria-sort=ascending] a,.usage-scroll th[aria-sort=descending] a { color: var(--color-primary,#ef7728); }
+.usage-scroll th[aria-sort=ascending] a,.usage-scroll th[aria-sort=descending] a { color: var(--color-primary,var(--accent)); }

@@ -57,6 +57,9 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
     if !c.path.starts_with("/dashboard") {
         return Err("Invalid page".into());
     }
+    if f("action") == "look" {
+        return look::submit(c, &fields).await;
+    }
     let aws_data = || -> Result<Value> {
         let profile = f("profile").trim();
         let region = f("region").trim();
@@ -129,7 +132,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
         }
         "show-key" => {
             let key = c.get(&format!("/api/keys/{target}")).await?;
-            return Ok(c.page("API Keys","vpn_key","",format!(r#"<section class="lg-surface"><code>{}</code><p><a href="/dashboard">Back to dashboard</a></p></section>"#,esc(key.at("key").at("key").text()))));
+            return Ok(c.page("API Keys","",format!(r#"<section class="lg-surface"><code>{}</code><p><a href="/dashboard">Back to dashboard</a></p></section>"#,esc(key.at("key").at("key").text()))));
         }
         "poll-device" => return poll_device(c, target).await,
         "agent-send" | "delete-agent" => return agent::submit(c, &fields).await,
@@ -489,7 +492,6 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
             let data = c.get(&format!("/api/translator/load?file={file}")).await?;
             return Ok(c.page(
                 "Translator",
-                "translate",
                 file,
                 format!("<pre>{}</pre>", esc(data.at("content").text())),
             ));
@@ -504,7 +506,6 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                     .map_err(|_| "Response too large")?;
                 return Ok(c.page(
                     "Provider Response",
-                    "translate",
                     "",
                     format!("<pre>{}</pre>", esc(&String::from_utf8_lossy(&text))),
                 ));
@@ -582,9 +583,9 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
         .await?;
     }
     match action{
-        "key"=>Ok(c.page("API Keys","vpn_key","",format!("<section class=\"lg-surface\"><h2>API key created</h2><div class=\"line\"><code>{}</code>{}</div><p><a class=\"action\" href=\"/dashboard\">Back to dashboard</a></p></section>",esc(result.at("key").text()),pages::copy(result.at("key").text(),"Copy key")))),
+        "key"=>Ok(c.page("API Keys","",format!("<section class=\"lg-surface\"><h2>API key created</h2><div class=\"line\"><code>{}</code>{}</div><p><a class=\"action\" href=\"/dashboard\">Back to dashboard</a></p></section>",esc(result.at("key").text()),pages::copy(result.at("key").text(),"Copy key")))),
         "translate"|"test-account"|"test-pool"|"test-quota"=>Ok(c.notice(&jsval::stringify_pretty(&result,2),true)),
-        "chat"=>Ok(c.page("Basic Chat","chat","",pages::chat::chat(f("model"),f("prompt"),result.at("choices").nth(0).at("message").at("content").text()))),
+        "chat"=>Ok(c.page("Basic Chat","",pages::chat::chat(f("model"),f("prompt"),result.at("choices").nth(0).at("message").at("content").text()))),
         "shutdown"=>Ok(data_page("Shutdown",r#"<div class="min-h-dvh flex flex-col items-center justify-center gap-2 bg-bg text-center p-4"><h1 class="text-2xl font-semibold text-text-main">ROrchestrator is closed</h1><p class="text-text-muted">Shutting down... Start the program again to open the dashboard.</p></div>"#,c.dark)),
         _=>Ok(redirect(&c.path))
     }
@@ -621,7 +622,7 @@ async fn social(c: &Context, provider: &str) -> Result<Response> {
         r#"<label>Callback URL<input name="callback" type="password" autocomplete="off" required></label>"#,
         "Finish sign-in",
     );
-    Ok(c.page("Sign in to Kiro","login","",format!(r#"<section class="lg-surface"><a class="action primary" target="_blank" rel="noopener noreferrer" href="{url}">Continue to {provider}</a><p>After signing in, copy the kiro:// callback URL from the browser and paste it here. This link expires in five minutes.</p>{finish}</section>"#)))
+    Ok(c.page("Sign in to Kiro","",format!(r#"<section class="lg-surface"><a class="action primary" target="_blank" rel="noopener noreferrer" href="{url}">Continue to {provider}</a><p>After signing in, copy the kiro:// callback URL from the browser and paste it here. This link expires in five minutes.</p>{finish}</section>"#)))
 }
 fn take_login(c: &Context, id: &str, key: &str) -> Result<Pending> {
     let mut m = PENDING.lock().map_err(|_| "Authorization unavailable")?;
@@ -679,7 +680,7 @@ async fn finish_mimo(c: &Context, id: &str) -> Result<Response> {
     Ok(redirect("/dashboard/providers/xiaomi-mimo"))
 }
 fn mimo_page(c: &Context, id: &str, data: &Value) -> Response {
-    c.page("Sign in to Xiaomi","login","",format!(r#"<section class="lg-surface"><a class="action primary" target="_blank" rel="noopener noreferrer" href="{}">Continue to Xiaomi</a>{}</section>"#,esc(data.at("authorizeUrl").text()),pages::form("finish-mimo",id,"","Check sign-in")))
+    c.page("Sign in to Xiaomi","",format!(r#"<section class="lg-surface"><a class="action primary" target="_blank" rel="noopener noreferrer" href="{}">Continue to Xiaomi</a>{}</section>"#,esc(data.at("authorizeUrl").text()),pages::form("finish-mimo",id,"","Check sign-in")))
 }
 
 async fn authorize(c: &Context, provider: &str, params: &str) -> Result<Response> {
@@ -781,7 +782,7 @@ async fn authorize(c: &Context, provider: &str, params: &str) -> Result<Response
             },
         )?;
     }
-    Ok(c.page("Sign in","login","",format!(r#"<section class="lg-surface"><a class="action primary" target="_blank" rel="noopener noreferrer" href="{}">Continue to provider</a> <a class="action" href="{}">Check connections</a></section>"#,esc(url),esc(&c.path))))
+    Ok(c.page("Sign in","",format!(r#"<section class="lg-surface"><a class="action primary" target="_blank" rel="noopener noreferrer" href="{}">Continue to provider</a> <a class="action" href="{}">Check connections</a></section>"#,esc(url),esc(&c.path))))
 }
 
 fn store(id: String, p: Pending) -> Result<()> {
@@ -808,7 +809,7 @@ fn device_page(c: &Context, id: &str, data: &Value) -> Result<Response> {
     } else {
         "Sign in on the provider page, then return here.".to_string()
     };
-    Ok(c.page("Device login","login","",format!(r#"<section class="lg-surface"><p>{hint}</p><a class="action primary" href="{}" target="_blank" rel="noopener noreferrer">Open provider</a>{}</section>"#,esc(url),pages::form("poll-device",id,"","Check sign-in"))))
+    Ok(c.page("Device login","",format!(r#"<section class="lg-surface"><p>{hint}</p><a class="action primary" href="{}" target="_blank" rel="noopener noreferrer">Open provider</a>{}</section>"#,esc(url),pages::form("poll-device",id,"","Check sign-in"))))
 }
 
 async fn poll_device(c: &Context, id: &str) -> Result<Response> {

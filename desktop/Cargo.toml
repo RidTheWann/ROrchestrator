@@ -4,7 +4,7 @@
 [package]
 name = "rorchestrator-desktop"
 description = "ROrchestrator as a desktop program"
-version = "0.6.5"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -25,6 +25,12 @@ tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["sync", "net", "time"] }
 tracing-subscriber = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+# The versions that tauri uses, to give memory back that is only kept for speed.
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Threading"] }
+windows-core = "0.62"
 
 [profile.release]
 lto = "thin"

@@ -3,6 +3,7 @@
 mod actions;
 mod agent;
 mod locale;
+mod look;
 mod pages;
 mod shell;
 
@@ -16,6 +17,12 @@ use axum::{
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use jsval::{Js, JsMut, Value, json};
 use std::{collections::HashMap, net::SocketAddr};
+
+/// The desktop program opens its window without the graphics card unless this says so: the
+/// dashboard is still for most of the time, and the card takes more memory than all the rest.
+pub fn wants_graphics() -> bool {
+    look::Look::load().wants_graphics()
+}
 
 type Form = HashMap<String, String>;
 type Result<T> = std::result::Result<T, String>;
@@ -60,27 +67,47 @@ fn id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
-    match path {
-        "/ui/source.css" => Some(("text/css", include_bytes!("../../ui/source.css"))),
-        "/ui/agent.css" => Some(("text/css", include_bytes!("../../ui/agent.css"))),
-        "/ui/forms.css" => Some(("text/css", include_bytes!("../../ui/forms.css"))),
-        "/ui/license.txt" => Some(("text/plain; charset=utf-8", include_bytes!("../../../../LICENSE"))),
-        "/ui/pxpipe-licenses.txt" => Some(("text/plain; charset=utf-8", concat!(
-            include_str!("../../assets/pxpipe/LICENSE"), "\n",
-            include_str!("../../assets/pxpipe/LICENSE-Spleen"), "\n",
-            include_str!("../../assets/pxpipe/LICENSE-Unifont")
-        ).as_bytes())),
-        "/ui/icons.svg" => Some(("image/svg+xml", include_bytes!("../../ui/icons.svg"))),
-        "/ui/changelog.md" => Some(("text/markdown; charset=utf-8", shell::changelog())),
-        "/ui/theme.js" => Some(("text/javascript", include_bytes!("../../ui/theme.js"))),
-        "/favicon.ico" | "/ui/logo.svg" => Some((
-            "image/svg+xml",
-            include_bytes!("../../ui/favicon.svg"),
-        )),
-        _ if path.starts_with("/ui/i18n/") => locale::dictionary(path).map(|text| ("application/json", text)),
-        _ => include!(concat!(env!("OUT_DIR"), "/assets.rs")),
+/// A file of the dashboard, made by `build.rs`.
+struct Asset {
+    mime: &'static str,
+    /// `bytes` are compressed with gzip.
+    packed: bool,
+    bytes: &'static [u8],
+}
+
+fn asset(path: &str) -> Option<Asset> {
+    let path = if path == "/favicon.ico" { "/ui/logo.svg" } else { path };
+    if let Some(bytes) = locale::dictionary(path) {
+        return Some(Asset { mime: "application/json", packed: true, bytes });
     }
+    include!(concat!(env!("OUT_DIR"), "/assets.rs"))
+}
+
+fn unpack(bytes: &[u8]) -> Vec<u8> {
+    let mut plain = Vec::new();
+    // Written by the build, so it cannot be broken.
+    let _ = std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(bytes), &mut plain);
+    plain
+}
+
+/// Sends it as it is stored to everybody who can unpack it. An address with the version in it
+/// never changes its content, so nobody has to ask for it twice.
+fn send_asset(asset: &Asset, headers: &HeaderMap, versioned: bool) -> Response {
+    let cache = if versioned { "public, max-age=31536000, immutable" } else { "public, max-age=3600" };
+    let mut res = [(header::CONTENT_TYPE, asset.mime), (header::CACHE_CONTROL, cache)].into_response();
+    if !asset.packed {
+        *res.body_mut() = Body::from(asset.bytes);
+        return res;
+    }
+    res.headers_mut().insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    let accepted = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    if accepted.split(',').any(|e| matches!(e.split(';').next().map(str::trim), Some("gzip" | "*")) && !e.contains("q=0")) {
+        res.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        *res.body_mut() = Body::from(asset.bytes);
+    } else {
+        *res.body_mut() = Body::from(unpack(asset.bytes));
+    }
+    res
 }
 
 fn data_page(title: &str, body: &str, dark: bool) -> Response {
@@ -127,20 +154,17 @@ fn icons_come_from_the_sprite() {
     }
 }
 
-/// `theme` is `light`, `dark` or `system`, which a script resolves before the page is drawn.
+/// `theme` is `light`, `dark` or `system`. `ui/first.js` resolves the last one, and how much
+/// this computer should draw, before the page appears.
 fn document(title: &str, body: &str, theme: &str, lang: &str) -> Response {
     let scheme = if theme == "dark" { "dark" } else { "" };
-    let follow = if theme == "system" {
-        concat!(r#"<script src="/ui/theme.js?v="#, env!("UI_VERSION"), r#""></script>"#)
-    } else {
-        ""
-    };
+    let look = look::Look::load().attributes();
     let desktop = if crate::ON_CALLBACK.get().is_some() { " data-desktop" } else { "" };
     let body = icons(body);
-    let mut r=Html(format!(r#"<!doctype html><html lang="{lang}" class="fonts-loaded {scheme}" data-theme="{theme}"{desktop}><head>
+    let mut r=Html(format!(r#"<!doctype html><html lang="{lang}" class="{scheme}" data-theme="{theme}"{look}{desktop}><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{} | ROrchestrator</title>{follow}<link rel="stylesheet" href="/ui/source.css?v={v}"><link rel="stylesheet" href="/ui/forms.css?v={v}"><link rel="stylesheet" href="/ui/agent.css?v={v}"><link rel="stylesheet" href="/ui/app.css?v={v}"><script src="/ui/app.js?v={v}" defer></script>
-</head><body class="__variable_7c7bf3 font-sans antialiased">{body}</body></html>"#,esc(title),v=env!("UI_VERSION")).replace(DATA, "")).into_response();
+<title>{} | ROrchestrator</title><link rel="icon" href="/ui/logo.svg?v={v}"><script src="/ui/first.js?v={v}"></script><link rel="stylesheet" href="/ui/app.css?v={v}"><script src="/ui/app.js?v={v}" defer></script>
+</head><body class="lg-stage antialiased">{body}</body></html>"#,esc(title),v=env!("UI_VERSION")).replace(DATA, "")).into_response();
     let h = r.headers_mut();
     h.insert(
         header::CACHE_CONTROL,
@@ -155,6 +179,11 @@ fn document(title: &str, body: &str, theme: &str, lang: &str) -> Response {
 }
 
 impl Context {
+    /// Light, dark or as the system: a matter of the screen in front of a person, so of the browser.
+    fn remember_mode(&self, res: &mut Response, mode: &str) {
+        let secure = auth::wants_secure_cookie(&self.headers);
+        auth::set_cookie(res, "dashboard_theme", mode, 31_536_000, jsval::env::now_ms(), secure);
+    }
     fn origin(&self) -> String {
         let scheme = if auth::wants_secure_cookie(&self.headers) {
             "https"
@@ -224,7 +253,7 @@ impl Context {
         } else {
             "/dashboard"
         };
-        let mut res=self.page("ROrchestrator",if ok{"check_circle"}else{"error"},"",format!(r#"<section class="lg-surface" data-notice="{}"><p role="status">{}</p><a class="action primary" href="{}">Back to dashboard</a></section>"#,if ok{"ok"}else{"error"},esc(message),esc(back)));
+        let mut res=self.page("ROrchestrator","",format!(r#"<section class="lg-surface" data-notice="{}"><p role="status">{}</p><a class="action primary" href="{}">Back to dashboard</a></section>"#,if ok{"ok"}else{"error"},esc(message),esc(back)));
         if !ok {
             *res.status_mut() = StatusCode::BAD_REQUEST
         }
@@ -237,15 +266,9 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
     if path.starts_with("/api/") {
         return crate::json_error(StatusCode::NOT_FOUND,"Unknown API route");
     }
-    if let Some((mime, bytes)) = asset(&path) {
-        return (
-            [
-                (header::CONTENT_TYPE, mime),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
-            ],
-            bytes,
-        )
-            .into_response();
+    if let Some(asset) = asset(&path) {
+        let versioned = req.uri().query() == Some(concat!("v=", env!("UI_VERSION")));
+        return send_asset(&asset, req.headers(), versioned);
     }
     if !matches!(
         path.as_str(),
@@ -316,14 +339,7 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
             None => c.path.clone(),
         };
         let mut res = Redirect::to(&to).into_response();
-        auth::set_cookie(
-            &mut res,
-            "dashboard_theme",
-            theme,
-            31_536_000,
-            jsval::env::now_ms(),
-            auth::wants_secure_cookie(&c.headers),
-        );
+        c.remember_mode(&mut res, theme);
         return res;
     }
     match c.path.as_str() {
@@ -336,4 +352,29 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
             .await
             .unwrap_or_else(|e| c.notice(&e, false)),
     }
+}
+
+#[test]
+fn styles_hold_what_pages_use_and_nothing_else() {
+    let css = String::from_utf8(unpack(asset("/ui/app.css").unwrap().bytes)).unwrap();
+    for class in [".dock", ".flex{", ".hidden{", r".sm\:flex-row", ".agent-app", "[data-look=ember]", "@keyframes spin"] {
+        assert!(css.contains(class), "{class}");
+    }
+    assert!(!css.contains("@font-face") && !css.contains(".traffic-light"));
+    assert_eq!(css.matches('{').count(), css.matches('}').count());
+}
+
+#[test]
+fn files_are_sent_packed_to_those_who_can_unpack_them() {
+    let ask = |accept: &'static str, versioned| {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(accept));
+        let res = send_asset(&asset("/ui/app.js").unwrap(), &headers, versioned);
+        let get = |name: header::HeaderName| res.headers().get(name).map(|v| v.to_str().unwrap().to_owned());
+        (get(header::CONTENT_ENCODING), get(header::CACHE_CONTROL).unwrap())
+    };
+    assert_eq!(ask("br, gzip", true), (Some("gzip".into()), "public, max-age=31536000, immutable".into()));
+    assert_eq!(ask("br", false), (None, "public, max-age=3600".into()));
+    assert_eq!(ask("gzip;q=0", false).0, None);
+    assert!(asset("/ui/unknown.js").is_none() && asset("/favicon.ico").is_some());
 }

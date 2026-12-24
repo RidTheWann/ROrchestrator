@@ -42,6 +42,8 @@ fn default_case(c: &Case) -> Outcome {
             if c.result.as_ref().is_some_and(|r| r.at("X-Msh-Platform").eq_str("9router")) {
                 assert_eq!(headers["X-Msh-Platform"], "rorchestrator");
                 headers["X-Msh-Platform"] = "9router".into();
+                assert_eq!(headers["X-Msh-Version"], attribution::APP_VERSION);
+                headers["X-Msh-Version"] = "0.6.5".into();
             }
             let official = c.result.as_ref().is_some_and(|r| r.at("Accept-Encoding").truthy());
             if is_anthropic_compatible(provider) && official {

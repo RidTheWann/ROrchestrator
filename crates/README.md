@@ -15,7 +15,7 @@ ROrchestrator retains its own desktop and combo strategy.
 | Area | Native behavior and gaps |
 |---|---|
 | Gateway | Rust handles routing, translation, streaming, orchestration, fallback, SQLite, quota and scheduled refresh for supported accounts. |
-| Dashboard | Server-rendered pages with glass and flat styles. Includes quota, usage, combos, providers, media tests, CLI tools, MITM, proxy pools, translator and settings. See the [comparison](../docs/9router-parity.md). |
+| Dashboard | Server-rendered pages, plain or with colours, wallpaper and a pet. Includes quota, usage, combos, providers, media tests, CLI tools, MITM, proxy pools, translator and settings. |
 | CLI | Launcher, numbered terminal menus, `show`, `connect`, reset and xAI video. The terminal menus cover common actions. Tray mode and optional startup at login use the desktop executable. `rorchestrator update` installs the latest published release of this repository. |
 | Auth | Password, OIDC, SAML and supported provider sign-ins. Use a trusted base URL and verify the identity provider configuration before enabling SSO. SAML signature verification has automated tests but still needs independent review. |
 | Tools | CLI settings, quota checks, tunnel control, Headroom and MCP bridge routes run in Rust. External tools have their own prerequisites. The optional BrowserMCP bridge expects a trusted stdio executable named browsermcp on PATH. It never downloads packages. Remote relay deployment templates target the original JavaScript hosting platforms. |
@@ -92,7 +92,7 @@ no catch-all proxy. The dashboard is embedded.
 
 ## Assets
 
-The embedded Inter font license is in `rorchestrator-server/ui/fonts/OFL.txt`. The icons in
+The dashboard uses the font of the system. The icons in
 `rorchestrator-server/ui/icons.svg` come from [Lucide](https://lucide.dev) under the ISC license in
 `rorchestrator-server/ui/icons-LICENSE.txt`. The printable ASCII glyphs in
 `rorchestrator-server/assets/pxpipe/spleen-5x8.bin` come from the first 95 glyphs in
@@ -125,13 +125,6 @@ RORCHESTRATOR_OFFLINE=1 HTTPS_PROXY=http://127.0.0.1:9 cargo test --locked --wor
 `crates/parity/cases` holds calls recorded from 9Router with their results. Each crate replays them and compares strictly.
 `PARITY_FN=name` runs one function, `PARITY_SHOW=n` prints more differences.
 
-## Follow 9Router
+## Providers, models and prices
 
-The sources of 9Router are not in this repository. With a checkout beside it:
-
-```bash
-git -C ../9router pull
-node tools/compare-9router.mjs ../9router       # check route inventory, license and attribution
-node tools/sync-9router.mjs ../9router --check   # do providers, models and prices match?
-node tools/sync-9router.mjs ../9router           # take them over
-```
+The tables are `crates/rorchestrator-providers/assets/*.json`. Edit them by hand; the tests of that crate check them.

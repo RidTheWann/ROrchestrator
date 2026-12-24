@@ -1,5 +1,7 @@
 //! ROrchestrator as a desktop program: the server runs inside it and the dashboard
-//! is its window. Closing the window leaves the server running in the tray.
+//! is its window. Closing the window leaves the server running in the tray. A window that
+//! stays closed is given up after a while, because its web view takes far more memory than
+//! the server; the next one opens where the last one was.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -20,9 +22,15 @@ use tokio::sync::oneshot;
 /// Sign-in pages of providers send the browser back to this port.
 const PORT: u16 = 20128;
 const ORIGIN: &str = "http://localhost:20128";
+/// How long a closed window is kept, so that a quick look brings it back at once.
+const KEEP: Duration = Duration::from_secs(180);
 
 /// Stops the server, and ends when it has stopped.
 struct Server(Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>);
+
+/// Where the window was when it was closed, and how often it was: an older timer does nothing.
+#[derive(Default)]
+struct Closed(Mutex<(Option<Url>, u64)>);
 
 fn main() {
     tracing_subscriber::fmt().with_writer(rorchestrator_server::console_log::TeeWriter).init();
@@ -34,28 +42,37 @@ fn main() {
             tray(app.handle())?;
             let handle = app.handle().clone();
             let _ = rorchestrator_server::ON_CALLBACK.set(Box::new(move |query| {
-                if let Some(window) = handle.get_webview_window("main")
-                    && let Ok(mut url) = Url::parse(&format!("{ORIGIN}/callback"))
-                {
+                if let Ok(mut url) = Url::parse(&format!("{ORIGIN}/callback")) {
                     url.set_query(Some(query));
-                    let _ = window.navigate(url);
-                    show(&handle);
+                    go(&handle, url);
                 }
             }));
+            app.manage(Closed::default());
             let (stop, stopped) = oneshot::channel();
             let server = spawn(run_server(app.handle().clone(), stopped));
             app.manage(Server(Mutex::new(Some((stop, server)))));
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    give_up_later(window.app_handle());
+                }
+                WindowEvent::Focused(focused) => {
+                    if let Some(window) = window.app_handle().get_webview_window(window.label()) {
+                        keep_little(&window, !focused);
+                    }
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
         .expect("the program is packaged wrongly");
     app.run(|app, event| match event {
+        // Without a window the server goes on; only Quit ends it.
+        RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show(app),
         RunEvent::Exit => {
@@ -73,7 +90,17 @@ async fn run_server(app: AppHandle, stopped: oneshot::Receiver<()>) {
     if TcpStream::connect(("127.0.0.1", PORT)).await.is_ok() {
         return fail(&app, &format!("Port {PORT} is in use. Close the other ROrchestrator, or the program that uses it, and start again."));
     }
-    let window = spawn(open_window(app.clone()));
+    // Started for the tray only: no window until somebody asks for one.
+    let hidden = std::env::args().any(|s| s == "--tray");
+    let first = app.clone();
+    let window = spawn(async move {
+        while TcpStream::connect(("127.0.0.1", PORT)).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !hidden {
+            open_window(&first, page("/dashboard/agent"));
+        }
+    });
     let exiting = std::sync::Arc::new(AtomicBool::new(false));
     let tray_exit = exiting.clone();
     let stop = async move {
@@ -88,23 +115,106 @@ async fn run_server(app: AppHandle, stopped: oneshot::Receiver<()>) {
     }
 }
 
-/// Opens the window once the server answers.
-async fn open_window(app: AppHandle) {
-    while TcpStream::connect(("127.0.0.1", PORT)).await.is_err() {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+fn page(path: &str) -> Url {
+    format!("{ORIGIN}{path}").parse().expect("a fixed address")
+}
+
+/// Frees the web view of a window that nobody came back to.
+fn give_up_later(app: &AppHandle) {
+    let turn = {
+        let state = app.state::<Closed>();
+        let Ok(mut closed) = state.0.lock() else { return };
+        closed.0 = app.get_webview_window("main").and_then(|w| w.url().ok());
+        closed.1 += 1;
+        closed.1
+    };
+    let app = app.clone();
+    spawn(async move {
+        tokio::time::sleep(KEEP).await;
+        let same = app.state::<Closed>().0.lock().is_ok_and(|closed| closed.1 == turn);
+        if let Some(window) = app.get_webview_window("main")
+            && same
+            && !window.is_visible().unwrap_or(true)
+        {
+            let _ = window.destroy();
+            give_back();
+        }
+    });
+}
+
+/// How the web view of Windows is started. It is made for a browser full of tabs; one page of
+/// our own needs neither a process for the network and one for graphics, nor services for
+/// translations, sync or casting. The dashboard moves rarely and in small places, which the
+/// processor draws with less effort than it takes to keep a graphics card ready. Who chooses the
+/// effect Full glass gets the card, from the next time the window opens.
+#[cfg(windows)]
+fn web_view_arguments() -> String {
+    let mut arguments = String::from(concat!(
+        // The first three are what tauri sets itself.
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,",
+        "SpareRendererForSitePerProcess --enable-features=NetworkServiceInProcess2 --in-process-gpu ",
+        "--renderer-process-limit=1 --disable-background-networking --disable-component-update --disable-sync ",
+        "--disable-extensions --no-pings --autoplay-policy=no-user-gesture-required",
+    ));
+    if !rorchestrator_server::wants_graphics() {
+        arguments += " --disable-gpu";
     }
-    let url: Url = format!("{ORIGIN}/dashboard/agent").parse().expect("a fixed address");
+    arguments
+}
+
+/// Whether the web view keeps things for speed, or as little as it can: while somebody works in
+/// another window.
+#[cfg(windows)]
+fn keep_little(window: &tauri::WebviewWindow, little: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+    };
+    use windows_core::Interface;
+    let level = if little { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+    let _ = window.with_webview(move |view| {
+        // SAFETY: tauri runs this on the thread of the window, where the web view lives. An older
+        // web view does not have the interface; then nothing happens.
+        unsafe {
+            if let Ok(view) = view.controller().CoreWebView2().and_then(|v| v.cast::<ICoreWebView2_19>()) {
+                let _ = view.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+}
+
+/// Lets Windows use the memory of the server that is not touched any more, as it does itself for
+/// a window that is minimized. What is needed again comes back by itself.
+#[cfg(windows)]
+fn give_back() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    // SAFETY: the handle is that of this process, and the two values are the documented request.
+    let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+
+#[cfg(not(windows))]
+fn keep_little(_: &tauri::WebviewWindow, _: bool) {}
+#[cfg(not(windows))]
+fn give_back() {}
+
+fn open_window(app: &AppHandle, url: Url) {
     let downloads = app.path().download_dir().or_else(|_| app.path().home_dir()).ok();
-    let first_load = AtomicBool::new(!std::env::args().any(|s| s == "--tray"));
+    let first_load = AtomicBool::new(true);
     let sso = AtomicBool::new(false);
-    let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("ROrchestrator")
         .visible(false)
         .on_page_load(move |window, payload| {
-            if payload.event() == tauri::webview::PageLoadEvent::Finished
-                && first_load.swap(false, Ordering::AcqRel)
-            {
-                let _ = window.show();
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                if first_load.swap(false, Ordering::AcqRel) {
+                    let _ = window.show();
+                }
+                // Loading leaves the most behind. Its scripts go on for a moment.
+                spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    keep_little(&window, true);
+                    give_back();
+                    keep_little(&window, !window.is_focused().unwrap_or(false));
+                });
             }
         })
         .inner_size(1280.0, 800.0)
@@ -137,10 +247,11 @@ async fn open_window(app: AppHandle) {
                 *destination = unused(dir, &name.to_string_lossy());
             }
             true
-        })
-        .build();
-    if let Err(e) = window {
-        fail(&app, &format!("Cannot open the window: {e}"));
+        });
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(&web_view_arguments());
+    if let Err(e) = builder.build() {
+        fail(app, &format!("Cannot open the window: {e}"));
     }
 }
 
@@ -166,6 +277,20 @@ fn show(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        return;
+    }
+    let last = app.state::<Closed>().0.lock().ok().and_then(|closed| closed.0.clone());
+    open_window(app, last.unwrap_or_else(|| page("/dashboard/agent")));
+}
+
+/// Shows `url` in the window, which may have to be opened for it.
+fn go(app: &AppHandle, url: Url) {
+    match app.get_webview_window("main") {
+        Some(window) => {
+            let _ = window.navigate(url);
+            show(app);
+        }
+        None => open_window(app, url),
     }
 }
 
@@ -196,11 +321,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
             "agent" => {
                 // Use the authenticated dashboard in the existing webview.
                 // The server handles expired sessions and login redirects.
-                if let Some(window) = app.get_webview_window("main") {
-                    let url = format!("{ORIGIN}/dashboard/agent").parse().expect("fixed address");
-                    let _ = window.navigate(url);
-                    show(app);
-                }
+                go(app, page("/dashboard/agent"));
             }
             "quit" => app.exit(0),
             _ => {}

@@ -175,7 +175,7 @@ RO.on(".agent-app", (app) => {
     meter(c.tokens);
     queue.hidden = !data.queue.length;
     queue.replaceChildren(...data.queue.map((q) => el("p", {}, icon("schedule"), el("span", skip, q), el("small", {}, "Read at the next step"))));
-    if (was !== busy) { footers(); chats(); if (was && !document.hasFocus()) mark(t("Done")); }
+    if (was !== busy) { RO.tell("work", busy); if (was) RO.tell("done", true); footers(); chats(); if (was && !document.hasFocus()) mark(t("Done")); }
   }
 
   function connect() {

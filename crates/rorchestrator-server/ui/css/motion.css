@@ -1,0 +1,42 @@
+/* Movement. All of it stops for people who ask their system for less, and with Effects: Off.
+   Page changes are drawn by the browser itself; the dock and the scene stay where they are. */
+@media(prefers-reduced-motion:no-preference){
+ @view-transition{navigation:auto}
+ .scene{view-transition-name:scene}
+ .dock{view-transition-name:dock}
+ .pet{view-transition-name:pet}
+ html:not([data-effects=off]){
+  & .dock.ready .dock-blob{transition:translate .42s cubic-bezier(.3,1.35,.45,1),width .42s cubic-bezier(.3,1.35,.45,1),height .42s}
+  & .dock a .material-symbols-outlined{transition:translate .28s cubic-bezier(.3,1.6,.5,1)}
+  & .dock a:hover .material-symbols-outlined{translate:0 -2px}
+  & .dock a:active,& .action:active,& .lg-btn:active,& .round:active,& .sso:active{scale:.96}
+  & :is(.action,.lg-btn,.round,.tabs a,.dock a,.sso,.tiles a,.saver-table button){transition:background-color .16s,color .16s,border-color .16s,scale .12s}
+  & :is(.shell-dialog,#app-menu,.picker){transition:opacity .2s,translate .26s cubic-bezier(.2,.9,.3,1),display .2s allow-discrete,overlay .2s allow-discrete;opacity:0;translate:0 10px}
+  & :is(.shell-dialog,#app-menu):popover-open,& .picker[open]{opacity:1;translate:0 0}
+  & .modal[open] .modal-panel{animation:rise .26s cubic-bezier(.2,.9,.3,1)}
+  & .toast{animation:rise .26s cubic-bezier(.2,.9,.3,1)}
+  & .pet[data-mood=walk] svg{animation:waddle .5s ease-in-out infinite;will-change:transform}
+  & .pet[data-mood=happy] svg{animation:hop .5s cubic-bezier(.3,0,.4,1) 2}
+  & .pet[data-mood=work] svg{animation:nod .6s ease-in-out 4}
+  & .pet[data-mood=blink] .pet-eyes{animation:blink .2s steps(1)}
+  & .pet[data-mood=blink] .pet-tail{animation:sway .9s ease-in-out}
+ }
+ @starting-style{html:not([data-effects=off]) :is(:is(.shell-dialog,#app-menu):popover-open,.picker[open]){opacity:0;translate:0 10px}}
+ ::view-transition-group(*){animation-duration:.26s;animation-timing-function:cubic-bezier(.2,.8,.3,1)}
+ ::view-transition-old(root){animation:leave .1s ease-in both}
+ ::view-transition-new(root){animation:enter .24s cubic-bezier(.2,.8,.3,1) both}
+ [data-effects=off]::view-transition-group(*),[data-effects=off]::view-transition-old(*),[data-effects=off]::view-transition-new(*){animation-duration:0s}
+ @keyframes leave{to{opacity:0}}
+ @keyframes enter{from{opacity:0;translate:0 6px}}
+ @keyframes rise{from{opacity:0;translate:0 10px}}
+ @keyframes blink{0%{transform:scaleY(.1)}}
+ @keyframes sway{50%{transform:rotate(9deg)}}
+ @keyframes waddle{0%,100%{transform:rotate(-4deg)}50%{transform:rotate(4deg) translateY(-2px)}}
+ @keyframes hop{0%,100%{translate:0 0}45%{translate:0 -16px}}
+ @keyframes nod{50%{transform:translateY(-2.5px)}}
+}
+[data-effects=off]{
+ --card:var(--color-surface);--edge:var(--color-border);--inset:var(--color-bg);--rest:none;
+ & .scene :is(svg,img),& .scene:after{display:none}
+ & .scene{background:var(--color-bg)}
+}

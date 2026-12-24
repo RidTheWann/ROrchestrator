@@ -1,32 +1,74 @@
-//! What surrounds a page: navigation, header, dialogs and the sign-in page
-//! (`Sidebar.js`, `Header.js`, `HeaderMenu.js`, `LanguageSwitcher.js`, `login/page.js`).
+//! What surrounds a page: the menu, the title, dialogs and the sign-in page.
 use super::*;
 use pages::kit;
 use std::fmt::Write;
 
 const RELEASES: &str = "https://github.com/RidTheWann/ROrchestrator/releases";
 const DOCS: &str = "https://github.com/RidTheWann/ROrchestrator#readme";
-
-/// The sidebar: what a request passes through, what came of it, and the tools around it.
-const GROUPS: [(&str, &[(&str, &str, &str)]); 2] = [
-    ("", &[
-        ("/dashboard/agent", "Agent Chat", "auto_awesome"),
-        ("/dashboard/endpoint", "Endpoint & Key", "api"),
-        ("/dashboard/providers", "Providers", "dns"),
-        ("/dashboard/combos", "Combo & Vision Adapter", "layers"),
-        ("/dashboard/usage", "Usage", "bar_chart"),
-        ("/dashboard/quota", "Quota Tracker", "data_usage"),
-        ("/dashboard/token-saver", "Token Saver", "savings"),
-        ("/dashboard/cli-tools", "CLI Tools", "terminal"),
-    ]),
-    ("System", &[
-        ("/dashboard/proxy-pools", "Proxy Pools", "lan"),
-        ("/dashboard/skills", "Skills", "extension"),
-        ("/dashboard/console-log", "Console Log", "terminal"),
-        ("/dashboard/translator", "Translator", "translate"),
-    ]),
-];
 const MEDIA_ROOT: &str = "/dashboard/media-providers";
+
+/// A place on the menu, and the pages that belong to it. They are named by what a person
+/// wants to do; how it works inside is for the page itself.
+struct Place {
+    href: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    pages: &'static [(&'static str, &'static str)],
+}
+
+const PLACES: [Place; 6] = [
+    Place { href: "/dashboard/agent", label: "Chat", icon: "chat", pages: &[] },
+    Place {
+        href: "/dashboard/providers",
+        label: "Connect",
+        icon: "power",
+        pages: &[
+            ("/dashboard/providers", "AI accounts"),
+            ("/dashboard/endpoint", "Address and keys"),
+            ("/dashboard/cli-tools", "Apps"),
+        ],
+    },
+    Place {
+        href: "/dashboard/combos",
+        label: "Models",
+        icon: "layers",
+        pages: &[("/dashboard/combos", "Combos"), ("/dashboard/media-providers/image", "Pictures, sound and search")],
+    },
+    Place {
+        href: "/dashboard/usage",
+        label: "Usage",
+        icon: "bar_chart",
+        pages: &[("/dashboard/usage", "Overview"), ("/dashboard/quota", "Limits"), ("/dashboard/token-saver", "Token Saver")],
+    },
+    Place {
+        href: "/dashboard/skills",
+        label: "Tools",
+        icon: "build",
+        pages: &[
+            ("/dashboard/skills", "Skills"),
+            ("/dashboard/proxy-pools", "Proxy Pools"),
+            ("/dashboard/console-log", "Console Log"),
+            ("/dashboard/translator", "Translator"),
+        ],
+    },
+    Place { href: "/dashboard/profile", label: "Settings", icon: "settings", pages: &[] },
+];
+
+/// Pages that a link inside another page leads to.
+fn home_of(path: &str) -> &str {
+    for (page, parent) in [
+        ("/dashboard/mitm", "/dashboard/cli-tools"),
+        ("/dashboard/pxpipe", "/dashboard/token-saver"),
+        ("/dashboard/settings", "/dashboard/usage"),
+        ("/dashboard/basic-chat", "/dashboard/agent"),
+        (MEDIA_ROOT, "/dashboard/media-providers/image"),
+    ] {
+        if under(path, page) {
+            return parent;
+        }
+    }
+    path
+}
 
 /// Puts values in place of `@@NAME@@`. The same text inside a value stays as it is.
 fn fill(template: &str, values: &[(&str, &str)]) -> String {
@@ -42,101 +84,71 @@ fn under(path: &str, href: &str) -> bool {
     path.strip_prefix(href).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-fn link(path: &str, href: &str, label: &str, icon: &str) -> String {
-    let active = under(path, href) || (path == "/dashboard" && href == "/dashboard/endpoint");
-    let (class, fill, current) = if active {
-        ("lg-nav-active text-text-main", "fill-1", r#" aria-current="page""#)
-    } else {
-        ("text-text-muted hover:text-text-main", "group-hover:text-primary transition-colors", "")
-    };
-    let target = if href.starts_with("https:") { r#" target="_blank" rel="noopener noreferrer""# } else { "" };
-    format!(
-        r#"<a class="lg-nav-item flex items-center gap-2.5 px-3 py-1 rounded-full transition-all group {class}" href="{href}" title="{0}"{current}{target}>{1}<span class="nav-label text-[13px] font-medium">{0}</span></a>"#,
-        lit(label),
-        kit::symbol(icon, fill)
-    )
-}
-
-/// The entries, and those that stay at the bottom of the sidebar.
-fn navigation(path: &str) -> (String, String) {
-    let translator = std::env::var("ENABLE_TRANSLATOR").is_ok_and(|v| v == "true") || path == "/dashboard/translator";
-    let mut html = String::new();
-    for (group, entries) in GROUPS {
-        html += r#"<div class="nav-group">"#;
-        if !group.is_empty() {
-            let _ = write!(html, r#"<p class="nav-label">{group}</p>"#);
-            html += &media_navigation(path);
-        }
-        for (href, label, icon) in entries.iter().filter(|(href, ..)| translator || *href != "/dashboard/translator") {
-            html += &link(path, href, label, icon);
-        }
-        html += "</div>";
-    }
-    let foot = link(path, DOCS, "Documentation", "menu_book") + &link(path, "/dashboard/profile", "Settings", "settings");
-    (html, foot)
-}
-
-fn media_navigation(path: &str) -> String {
-    let open = if under(path, MEDIA_ROOT) { " open" } else { "" };
+/// The menu, the same on every page: at the side of the window, on a phone at its bottom.
+/// The pet walks along the bottom edge.
+pub(super) fn dock(path: &str, look: &look::Look) -> String {
+    let path = home_of(path);
     let mut html = format!(
-        r#"<details class="media-nav"{open}><summary class="lg-nav-item flex items-center gap-2.5 px-3 py-1 rounded-full text-text-muted" title="Media Providers">{}<span class="nav-label">Media Providers</span>{}</summary><div id="media-providers-subnav">"#,
-        kit::symbol("perm_media", ""), kit::symbol("expand_more", "nav-label")
+        r#"<nav class="dock" aria-label="Main navigation"><i class="dock-blob" aria-hidden="true"></i><img src="/ui/logo.svg" width="38" height="38" alt="" title="ROrchestrator v{}">"#,
+        env!("CARGO_PKG_VERSION")
     );
-    for (kind, name, icon, _) in pages::MEDIA {
-        if matches!(kind, "imageToText" | "music" | "webFetch") {
-            continue;
-        }
-        if kind == "webSearch" {
-            let active = if under(path, "/dashboard/media-providers/webSearch") || under(path, "/dashboard/media-providers/webFetch") {
-                "/dashboard/media-providers/web"
-            } else { path };
-            html += &link(active, "/dashboard/media-providers/web", "Web Fetch & Search", icon);
-        } else {
-            html += &link(path, &format!("{MEDIA_ROOT}/{kind}"), name, icon);
-        }
+    for place in &PLACES {
+        let here = path == place.href || place.pages.iter().any(|(href, _)| under(path, href));
+        let current = if here { r#" aria-current="page""# } else { "" };
+        let _ = write!(html, r#"<a href="{}"{current}>{}<span>{}</span></a>"#, place.href, kit::symbol(place.icon, ""), place.label);
     }
-    html + "</div></details>"
+    html + "</nav>" + &look.pet()
+}
+
+/// The pages of the place that `path` belongs to, and below them the kinds of media.
+fn tabs(path: &str) -> String {
+    let translator = std::env::var("ENABLE_TRANSLATOR").is_ok_and(|v| v == "true") || path == "/dashboard/translator";
+    let near = home_of(path);
+    let Some(place) = PLACES.iter().find(|p| p.pages.iter().any(|(href, _)| under(near, href))) else {
+        return String::new();
+    };
+    let tab = |href: &str, label: &str, here: bool| {
+        format!(r#"<a href="{href}"{}>{}</a>"#, if here { r#" aria-current="page""# } else { "" }, lit(label))
+    };
+    let pages = place.pages.iter().filter(|(href, _)| translator || *href != "/dashboard/translator");
+    let pages: String = pages.map(|(href, label)| tab(href, label, under(near, href))).collect();
+    let mut html = format!(r#"<nav class="tabs" aria-label="{}">{pages}</nav>"#, place.label);
+    if under(path, MEDIA_ROOT) {
+        let web = ["web", "webSearch", "webFetch"].iter().any(|kind| under(path, &format!("{MEDIA_ROOT}/{kind}")));
+        let kinds: String = pages::MEDIA
+            .iter()
+            .filter(|m| !matches!(m.0, "imageToText" | "music" | "webFetch"))
+            .map(|(kind, name, ..)| match *kind {
+                "webSearch" => tab("/dashboard/media-providers/web", "Web Fetch & Search", web),
+                _ => tab(&format!("{MEDIA_ROOT}/{kind}"), name, under(path, &format!("{MEDIA_ROOT}/{kind}"))),
+            })
+            .collect();
+        html += &format!(r#"<nav class="tabs small" aria-label="Media Providers">{kinds}</nav>"#);
+    }
+    html
 }
 
 /// The title of the header, with the way back on pages of one provider.
-fn heading(path: &str, title: &str, icon: &str, description: &str) -> String {
+fn heading(path: &str, title: &str, description: &str) -> String {
     let parts: Vec<_> = path.trim_start_matches("/dashboard").trim_start_matches('/').split('/').collect();
     let (provider, crumbs) = match parts[..] {
-        ["providers", key] if key != "new" => (key, vec![("Providers", "/dashboard/providers".to_owned())]),
+        ["providers", key] if key != "new" => (key, vec![("AI accounts", "/dashboard/providers".to_owned())]),
         ["media-providers", kind, key] if kind != "combo" => {
             let label = pages::MEDIA.iter().find(|m| m.0 == kind).map_or("Media Providers", |m| m.1);
             let href = format!("{MEDIA_ROOT}/{kind}");
             (key, vec![("Media Providers", href.clone()), (label, href)])
         }
         _ => {
-            let description = if description.is_empty() {
-                String::new()
-            } else {
-                format!(r#"<p class="page-description text-sm text-text-muted truncate">{}</p>"#, lit(description))
-            };
-            return format!(
-                r#"<div class="flex items-center gap-2 min-w-0">{}<h1 class="text-base lg:text-2xl font-semibold tracking-tight truncate">{}</h1></div>{description}"#,
-                kit::symbol(icon, "text-primary text-xl lg:text-2xl"),
-                lit(title)
-            );
+            let description = if description.is_empty() { String::new() } else { format!("<p>{}</p>", lit(description)) };
+            return format!("<h1>{}</h1>{description}", lit(title));
         }
     };
-    let mut html = String::from(r#"<nav aria-label="Breadcrumb" class="flex items-center gap-1.5 sm:gap-2 min-w-0">"#);
+    let mut html = String::from(r#"<nav aria-label="Breadcrumb" class="crumbs">"#);
     for (label, href) in crumbs {
-        let _ = write!(
-            html,
-            r#"<a class="crumb text-text-muted hover:text-primary transition-colors truncate" href="{href}">{label}</a>{}"#,
-            kit::symbol("chevron_right", "crumb text-text-muted text-base")
-        );
+        let _ = write!(html, r#"<a href="{href}">{label}</a>{}"#, kit::symbol("chevron_right", ""));
     }
     // The name of a provider is data.
-    write!(
-        html,
-        r#"{}<h1 class="text-base lg:text-2xl font-semibold text-text-main tracking-tight truncate">{}</h1></nav>"#,
-        kit::logo(provider, 28),
-        esc(title)
-    )
-    .unwrap();
+    let _ = write!(html, r#"</nav><h1>{}{}</h1>"#, kit::logo(provider, 28), esc(title));
     html
 }
 
@@ -154,11 +166,6 @@ fn confirm_dialog(id: &str, title: &str, message: &str, action: &str, confirm: &
     let body = format!(r#"<p class="text-text-muted">{message}</p>"#)
         + &kit::post(action, "", "flex items-center justify-end gap-3 mt-6", &buttons);
     dialog(id, title, "small", "", &body)
-}
-
-/// The change log, with that of 9Router below our own.
-pub(super) fn changelog() -> &'static [u8] {
-    include_bytes!("../../../../CHANGELOG.md")
 }
 
 impl Context {
@@ -188,21 +195,23 @@ impl Context {
         dialog("language", "Select Language", "wide", "data-i18n-skip", &form)
     }
 
-    pub(super) fn page(&self, title: &str, icon: &str, description: &str, body: String) -> Response {
+    pub(super) fn page(&self, title: &str, description: &str, body: String) -> Response {
+        let look = look::Look::load();
         let dialogs = self.languages()
             + &dialog("changelog", "Change Log", "wide", "", &format!(
                 r#"<div class="changelog-body text-text-main" data-i18n-skip data-changelog="/ui/changelog.md"><a class="text-primary underline" href="{RELEASES}" target="_blank" rel="noopener noreferrer">{RELEASES}</a></div>"#
             ))
+            + &look_dialog(&look, self.theme())
             + &confirm_dialog("shutdown", "Close Proxy", "Are you sure you want to close the proxy server?", "shutdown", "Shutdown")
             + &confirm_dialog("logout", "Logout", "Are you sure you want to sign out of the dashboard?", "logout", "Logout");
-        let (navigation, foot) = navigation(&self.path);
-        let shell = fill(include_str!("../../ui/shell.html"), &[
-            ("STYLE", if self.flat() { "flat" } else { "glass" }),
-            ("VERSION", env!("CARGO_PKG_VERSION")),
-            ("NAV", &navigation),
-            ("NAV_FOOT", &foot),
+        let shell = fill(include_str!("../../ui/html/shell.html"), &[
+            ("SCENE", &look.scene(false, true)),
+            ("DOCK", &dock(&self.path, &look)),
+            ("TABS", &tabs(&self.path)),
+            ("DOCS", DOCS),
+            ("RELEASES", RELEASES),
             ("FILTER", &pages::providers::provider_filter(self)),
-            ("HEADING", &heading(&self.path, title, icon, description)),
+            ("HEADING", &heading(&self.path, title, description)),
             ("THEME_ICON", if self.dark { "light_mode" } else { "dark_mode" }),
             ("NEXT", if self.dark { "light" } else { "dark" }),
             ("DIALOGS", &dialogs),
@@ -248,7 +257,7 @@ impl Context {
             if !s.at("password").truthy() && auth::env("INITIAL_PASSWORD").is_none() && self.peer.0.ip().is_loopback() {
                 hints += r#"<p class="text-xs text-center text-text-muted mt-2">Default password is <code class="bg-sidebar px-1 rounded">123456</code></p><p class="text-xs text-center text-amber-700 dark:text-amber-400">Security risk: no password set. You will be asked to set one when logging in remotely.</p>"#;
             }
-            let form = include_str!("../../ui/login-form.html");
+            let form = include_str!("../../ui/html/login-form.html");
             body += &fill(form, &[("NOTES", &notes), ("ALERT", &alert), ("HINTS", &hints)]);
         } else {
             body += &alert;
@@ -258,29 +267,41 @@ impl Context {
             (true, false) => "Sign in with your OIDC provider to access the dashboard",
             _ => "Enter your password to access the dashboard",
         };
-        let html = fill(include_str!("../../ui/login.html"), &[("INTRO", intro), ("FORM", &body)]);
+        let html = fill(include_str!("../../ui/html/login.html"), &[("SCENE", &look::Look::load().scene(true, false)), ("INTRO", intro), ("FORM", &body)]);
         document("Login", &self.localized(html), self.theme(), self.language())
     }
 }
 
+/// Everything about the looks in one place, from every page.
+pub(super) fn look_dialog(look: &look::Look, mode: &str) -> String {
+    dialog("look", "Appearance", "wide", "", &look.dialog(mode))
+}
+
 #[test]
 fn active_items_and_crumbs() {
-    let active = |path: &str| {
-        let (entries, foot) = navigation(path);
-        let html = entries + &foot;
-        assert!(html.matches("aria-current").count() <= 1, "{path}");
-        html.split("aria-current").next().unwrap().rsplit("href=\"").next().unwrap().split('"').next().unwrap().to_owned()
+    let look = look::Look::load();
+    let active = |html: &str| {
+        assert!(html.matches("aria-current").count() <= 1, "{html}");
+        html.split(r#"" aria-current"#).next().unwrap().rsplit("href=\"").next().unwrap().to_owned()
     };
-    for (path, item) in [
-        ("/dashboard", "/dashboard/endpoint"),
+    for (path, place) in [
+        ("/dashboard/agent", "/dashboard/agent"),
         ("/dashboard/providers/openai", "/dashboard/providers"),
+        ("/dashboard/endpoint", "/dashboard/providers"),
+        ("/dashboard/mitm", "/dashboard/providers"),
+        ("/dashboard/pxpipe", "/dashboard/usage"),
+        ("/dashboard/media-providers/tts/openai", "/dashboard/combos"),
     ] {
-        assert_eq!(active(path), item, "{path}");
+        assert_eq!(active(&dock(path, &look)), place, "{path}");
     }
-    assert_eq!(active("/dashboard/media-providers/tts/openai"), "/dashboard/media-providers/tts");
-    assert_eq!(active("/dashboard/media-providers/webSearch/jina-reader"), "/dashboard/media-providers/web");
-    let crumbs = heading("/dashboard/media-providers/tts/openai", "OpenAI", "x", "");
+    assert_eq!(active(&tabs("/dashboard/quota")), "/dashboard/quota");
+    assert_eq!(active(&tabs("/dashboard/mitm")), "/dashboard/cli-tools");
+    assert_eq!(tabs("/dashboard/profile"), "");
+    let media = |path: &str| active(tabs(path).rsplit("<nav").next().unwrap());
+    assert_eq!(media("/dashboard/media-providers/tts/openai"), "/dashboard/media-providers/tts");
+    assert_eq!(media("/dashboard/media-providers/webSearch/jina-reader"), "/dashboard/media-providers/web");
+    let crumbs = heading("/dashboard/media-providers/tts/openai", "OpenAI", "");
     assert!(crumbs.contains("Media Providers") && crumbs.contains("/dashboard/media-providers/tts"));
-    let changes = String::from_utf8_lossy(changelog()).to_lowercase();
+    let changes = include_str!("../../../../CHANGELOG.md").to_lowercase();
     assert!(changes.contains("v0.6") && changes.contains("fork of [9router]"));
 }

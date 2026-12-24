@@ -1,0 +1,35 @@
+/* Token saver: the presets side by side, and every saver on its own under Advanced. */
+.stack .saver-view{display:inline-flex;justify-self:start;gap:.15rem;padding:.2rem;border-radius:var(--button);background:var(--color-surface-2)}
+@media(min-width:760px){.stack .saver-view{justify-self:end;align-self:start;margin:-3.95rem 0 -1.25rem}}
+.stack .saver-view button{padding:.28rem .8rem;border:0;border-radius:7px;background:none;color:var(--color-text-muted);font-size:.84rem;font-weight:500}
+.stack .saver-view button:hover{color:var(--color-text-main)}
+.stack .saver-view button[aria-pressed=true]{background:var(--color-surface);color:var(--color-text-main);box-shadow:0 1px 2px #0002}
+.saver-presets{overflow-x:auto;margin:-.35rem;padding:.35rem;scrollbar-width:thin}
+.saver-table{width:100%;border-collapse:separate;border-spacing:0;font-size:.86rem}
+.saver-table :is(th,td){padding:.7rem .85rem;vertical-align:middle;text-align:center;border-top:1px solid var(--color-border-subtle)}
+.saver-table thead :is(th,td),.saver-table .about :is(th,td){border-top:0}
+.saver-table thead th{width:17%;min-width:8.4rem;padding-top:1rem;vertical-align:top}
+.saver-table thead b{display:inline-block;vertical-align:middle;font:600 1.05rem/1.3 var(--font-title);letter-spacing:-.01em}
+.saver-table thead b+span{margin-left:.4rem;vertical-align:middle}
+.saver-table [scope=row]{position:sticky;left:0;z-index:1;min-width:8.5rem;padding-left:0;text-align:left;font-weight:500}
+.saver-table [scope=row] a{display:block;width:max-content;font-size:.76rem;font-weight:400;color:var(--color-text-muted);text-decoration:underline;text-decoration-color:var(--color-border);text-underline-offset:.2em}
+.saver-table [scope=row] a:hover{color:var(--color-primary)}
+.saver-table .about :is(th,td){vertical-align:top;padding-bottom:1.1rem}
+.saver-table .about td{font-size:.8rem;line-height:1.5;color:var(--color-text-muted)}
+.saver-table td b{font-weight:600;font-size:.82rem}
+.saver-table i{display:inline-grid;place-items:center;vertical-align:middle}
+.saver-table .yes{color:var(--color-primary)}
+.saver-table .yes .material-symbols-outlined{font-size:17px;stroke-width:2.6}
+.saver-table .no{width:.7rem;height:2px;border-radius:2px;background:var(--color-text-muted);opacity:.45}
+.saver-table .on{background:var(--accent-soft)}
+.saver-table thead .on{border-radius:var(--round) var(--round) 0 0}
+.saver-table tbody tr:last-child .on{border-radius:0 0 var(--round) var(--round)}
+.stack .saver-table button{width:100%;margin-top:.7rem;padding:.44rem .6rem;border-radius:var(--button);font-size:.84rem;font-weight:600;background:var(--color-surface-2);color:var(--color-text-main);border:1px solid transparent}
+.stack .saver-table button:hover{background:var(--action);color:var(--on-action)}
+.stack .saver-table button[aria-pressed=true]{background:var(--action);color:var(--on-action)}
+.saver-service{display:grid;gap:.6rem;margin-top:1.25rem;padding-top:1.1rem;border-top:1px solid var(--color-border-subtle);font-size:.88rem}
+.stack .saver-service p{color:var(--color-text-main)}
+.stack .saver-others{margin-top:1rem;font-size:.82rem}
+.saver-row{padding:1.1rem 0;border-top:1px solid var(--color-border-subtle)}
+.saver-row:first-child{border-top:0;padding-top:0}.saver-row:last-child{padding-bottom:0}
+@media(max-width:760px){.saver-table [scope=row]{min-width:6.6rem;max-width:7rem;overflow-wrap:anywhere;background:var(--color-surface);padding-right:.5rem;box-shadow:8px 0 10px -10px #0005}}

@@ -27,6 +27,7 @@ use guard::Decision;
 use http::{HeaderValue, StatusCode, Uri, header};
 use jsval::Value;
 pub use run::serve;
+pub use ui::wants_graphics;
 use std::net::SocketAddr;
 use std::sync::{LazyLock, OnceLock};
 use tower::ServiceExt;
@@ -61,6 +62,7 @@ fn routes() -> Router {
         .merge(api::manage::routes())
         .merge(api::pxpipe::routes())
         .merge(api::quota::routes())
+        .route("/api/wallpaper", get(api::wallpaper::read).put(api::wallpaper::write).delete(api::wallpaper::remove))
         .merge(api::catalog_sync::routes())
         .merge(api::cli_tools::routes())
         .merge(mitm::routes())

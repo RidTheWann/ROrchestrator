@@ -118,8 +118,9 @@ pub(in crate::ui) async fn providers(c: &Context, kind: Option<&str>) -> Result<
         (state, subtitle, ready || (anonymous && (count == 0 || active > 0)))
     };
     let mut cards = String::from("<div class=\"provider-grid\">");
+    let mut own = String::new();
     if kind.is_none() {
-        cards += r#"<div class="provider-title"><h2>Custom Providers</h2><div><a class="action" href="/dashboard/providers/new?type=anthropic-compatible">＋ Add Anthropic Compatible</a> <a class="action lg-inset" href="/dashboard/providers/new?type=openai-compatible">＋ Add OpenAI Compatible</a></div></div>"#;
+        own += r#"<div class="provider-title"><h2>Custom Providers</h2><div><a class="action" href="/dashboard/providers/new?type=anthropic-compatible">＋ Add Anthropic Compatible</a> <a class="action lg-inset" href="/dashboard/providers/new?type=openai-compatible">＋ Add OpenAI Compatible</a></div></div>"#;
         let mut custom = Vec::new();
         for n in c.get("/api/provider-nodes").await?.at("nodes").items() {
             if n.at("type").eq_str("custom-embedding") { continue; }
@@ -140,11 +141,11 @@ pub(in crate::ui) async fn providers(c: &Context, kind: Option<&str>) -> Result<
             )));
         }
         if custom.is_empty() {
-            cards += r#"<p class="empty-custom"><span class="material-symbols-outlined">extension</span> No custom providers</p>"#;
+            own += r#"<p class="empty-custom"><span class="material-symbols-outlined">extension</span> No custom providers</p>"#;
         } else {
             custom.sort();
             let tiles: String = custom.into_iter().map(|(_, _, tile)| tile).collect();
-            write!(cards, r#"<div class="tiles">{tiles}</div>"#).unwrap();
+            write!(own, r#"<div class="tiles">{tiles}</div>"#).unwrap();
         }
     } else {
         cards += &format!(
@@ -153,9 +154,9 @@ pub(in crate::ui) async fn providers(c: &Context, kind: Option<&str>) -> Result<
         );
     }
     for (group, label, categories) in [
-        ("oauth", "OAuth Providers", &["oauth"][..]),
-        ("free", "Free Tier Providers", &["free", "freeTier"]),
-        ("apikey", "API Key Providers", &["apikey", "webCookie"]),
+        ("oauth", "Sign in with your account", &["oauth"][..]),
+        ("free", "Free to start", &["free", "freeTier"]),
+        ("apikey", "With a key from the service", &["apikey", "webCookie"]),
     ] {
         let mut entries = Vec::new();
         for p in ai_providers()
@@ -259,6 +260,7 @@ pub(in crate::ui) async fn providers(c: &Context, kind: Option<&str>) -> Result<
             }
         }
     }
+    cards += &own;
     cards += "</div>";
     Ok(cards)
 }

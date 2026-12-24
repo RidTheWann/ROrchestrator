@@ -1,51 +1,114 @@
-/* Navigation: the whole sidebar from 1180px, icons only from 640px, a drawer below that.
-   The menu button opens the whole sidebar over the page at any smaller size. */
-.nav-shell{display:flex;flex:none}
-.nav-shell aside{width:18rem}
-.nav-shell .lg-nav-item{min-width:0}
-.nav-shell .media-nav>summary{cursor:pointer;list-style:none}
-.nav-shell .media-nav>summary::-webkit-details-marker{display:none}
-.media-nav>summary svg:last-child{margin-left:auto}
-.media-nav[open]>summary svg:last-child{transform:rotate(180deg)}
-@media(min-width:1180px){.media-nav>div{padding-left:1rem}}
-.nav-shell .lg-nav-item .nav-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nav-system{padding-top:1rem;margin-top:.5rem}
-.nav-shell a:focus-visible{outline:2px solid #e56a4a;outline-offset:-2px}
-.nav-scrim,.nav-toggle{display:none}
-.skip-link{position:fixed;left:1rem;top:-4rem;z-index:90;padding:.5rem 1rem;border-radius:99px;background:#e56a4a;color:#fff}
-.skip-link:focus{top:1rem}
-.github-link{display:flex}
-#signed-in{max-width:220px;display:flex}
-#signed-in[hidden],#update-notice[hidden]{display:none}
-.page-description{max-width:100%}
-@media(max-width:1179px){
- .nav-toggle{display:inline-flex}
- .page-description,.github-link{display:none}
- .nav-shell:not(:target,.open) aside{width:3.75rem;border-radius:22px}
- .nav-shell:not(:target,.open) :is(.nav-label){display:none}
- .nav-shell:not(:target,.open) .nav-brand{padding:.75rem 0;align-items:center}
- .nav-shell:not(:target,.open) nav{padding-inline:.6rem;scrollbar-width:none}
- .nav-shell:not(:target,.open) .lg-nav-item{justify-content:center;padding:.4rem 0}
- .nav-shell:not(:target,.open) .nav-system{border-top:1px solid #8883;padding-top:.5rem}
- .nav-shell:is(:target,.open){position:fixed;inset:0;z-index:55;padding-right:0}
- .nav-shell:is(:target,.open) .nav-scrim{display:block;position:absolute;inset:0;background:#00000075}
- .nav-shell:is(:target,.open) aside{position:relative;width:min(18rem,calc(100vw - 4.5rem));background-color:var(--color-bg)}
-}
-/* The rail leaves its place to the drawer; keep the page where it is. */
-@media(min-width:640px) and (max-width:1179px){.nav-shell:is(:target,.open)+main{margin-left:4.5rem}}
-@media(max-width:639px){
- .nav-shell:not(:target,.open){display:none}
- main>header{padding-inline:.5rem}
- .lg-app-shell>main{padding:.5rem}
- .crumb{display:none}
-}
-/* Menus and dialogs of the shell are popovers, so they also open without scripts. */
-#app-menu{position:fixed;inset:auto;top:4rem;right:1.5rem;margin:0}
-.shell-dialog{margin:auto;width:min(28rem,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);overflow:auto;border-radius:24px;padding:1.25rem 1.5rem;background:var(--color-bg);color:var(--color-text-main);border:1px solid #8883;box-shadow:0 24px 60px -20px #0006}
-.shell-dialog.wide{width:min(46rem,calc(100vw - 2rem));max-height:85dvh}
-.shell-dialog::backdrop{background:#00000075}
-.shell-dialog>header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:.9rem}
+/* What is behind a page. It never moves and nothing reads it back, so it is drawn once. */
+.scene{position:fixed;inset:0;z-index:-1;overflow:hidden;background:var(--sky);contain:strict}
+.scene svg{width:100%;height:100%;display:block}
+.orb{fill:var(--orb)}.far{fill:var(--far)}.mid{fill:var(--mid)}.near{fill:var(--near)}
+.photo{background:var(--color-bg)}
+.photo img{width:100%;height:100%;object-fit:cover}
+.photo:after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--color-bg) 30%,transparent)}
+.photo.soft:after{background:color-mix(in srgb,var(--color-bg) 48%,transparent)}
+.soft img{image-rendering:auto;scale:1.08}
+
+/* A page is one column beside the menu. */
+body:has(>.dock){padding-left:6.6rem}
+.shell{max-width:70rem;margin:0 auto;padding:clamp(1.25rem,4vh,2.5rem) 1.75rem 4rem;outline:0}
+.top{display:flex;align-items:flex-start;gap:1.5rem}
+.top-title{flex:1;min-width:0}
+.top h1{display:flex;align-items:center;gap:.7rem;font-size:1.6rem;font-weight:600;line-height:1.2;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:anywhere}
+.top-title>p{margin-top:.3rem;max-width:40rem;color:var(--color-text-muted);font-size:.9rem;line-height:1.5;text-wrap:pretty}
+.photo~.shell>.top .top-title{text-shadow:0 0 14px var(--color-bg),0 0 4px var(--color-bg)}
+.crumbs{display:flex;align-items:center;gap:.3rem;margin-bottom:.35rem;font-size:.84rem;color:var(--color-text-muted)}
+.crumbs a:hover{color:var(--color-primary)}
+.crumbs .material-symbols-outlined{font-size:14px}
+.top-tools{display:flex;align-items:center;gap:.15rem;flex:none}
+.round,.pill{display:inline-flex;align-items:center;justify-content:center;height:2.25rem;border-radius:var(--button);color:var(--color-text-muted);cursor:pointer}
+.round{width:2.25rem}
+body:has(>.scene) .round{background:var(--card);color:var(--color-text-main)}
+.round .material-symbols-outlined{font-size:18px}
+.pill{padding:0 .95rem;font-size:.82rem;font-weight:600;background:var(--action);border-color:transparent;color:var(--on-action)}
+.round:hover{background:var(--color-surface-2);color:var(--color-text-main)}
+#signed-in{display:flex;align-items:center;gap:.4rem;max-width:14rem;font-size:.8rem;color:var(--color-text-muted)}
+:is(#signed-in,#update-notice)[hidden]{display:none}
+
+/* The pages of a place */
+.under{display:flex;align-items:flex-end;gap:.5rem 1rem;flex-wrap:wrap;margin:1.4rem 0 1.5rem;border-bottom:1px solid var(--color-border)}
+.under:empty{margin:1.25rem 0;border:0}
+.tabs{display:flex;gap:1.5rem;max-width:100%;overflow-x:auto;scrollbar-width:none}
+.tabs a{padding:.35rem 0 .7rem;margin-bottom:-1px;border-bottom:2px solid transparent;font-size:.92rem;color:var(--color-text-muted);white-space:nowrap}
+.tabs a:hover{color:var(--color-text-main)}
+.tabs a[aria-current]{border-color:var(--color-text-main);color:var(--color-text-main);font-weight:600}
+.tabs.small{flex-basis:100%;flex-wrap:wrap;gap:.25rem;padding:.35rem 0 .7rem}
+.tabs.small a{margin:0;padding:.3rem .65rem;border:0;border-radius:8px;font-size:.84rem}
+.tabs.small a:hover{background:var(--accent-soft)}
+.tabs.small a[aria-current]{background:var(--color-surface-2);font-weight:500}
+body:has(>.scene) .under{padding:.35rem 1.1rem 0;border:1px solid var(--edge);border-radius:var(--round);background:var(--card)}
+
+/* The menu. The one large piece of real glass: it blurs a strip that nothing scrolls under. */
+.dock{position:fixed;z-index:40;left:.75rem;top:.75rem;bottom:.75rem;width:5.35rem;display:flex;flex-direction:column;gap:.2rem;padding:.4rem;border-radius:20px;background:var(--card);border:1px solid var(--edge);overflow:clip}
+/* Glass needs something behind it: without a wallpaper there is none, and nothing to blur. */
+body:has(>.scene) .dock{border-color:transparent;border-radius:26px;background:var(--glass);-webkit-backdrop-filter:blur(16px) saturate(1.7);backdrop-filter:blur(16px) saturate(1.7);box-shadow:var(--rim),var(--rest)}
+.dock>img{flex:none;margin:.55rem auto 1rem}
+.dock a{position:relative;flex:none;display:grid;justify-items:center;gap:.28rem;padding:.6rem .2rem .52rem;border-radius:14px;color:var(--color-text-muted);font-size:.72rem;font-weight:500;line-height:1.1;text-align:center}
+.dock a:last-child{margin-top:auto}
+.dock a:hover{color:var(--color-text-main)}
+.dock .material-symbols-outlined{font-size:21px;stroke-width:1.8}
+.dock a[aria-current]{color:var(--color-text-main);font-weight:600}
+.dock-blob{position:absolute;left:0;top:0;width:var(--w,0);height:var(--t,0);translate:var(--x,0) var(--y,0);border-radius:14px;background:var(--accent-soft)}
+.dock:not(.ready) a[aria-current]{background:var(--accent-soft)}
+.lite body:has(>.scene) .dock{-webkit-backdrop-filter:none;backdrop-filter:none;background:var(--color-surface);border-color:var(--color-border);box-shadow:none}
+@media(max-height:560px){.dock>img{display:none}.dock a{padding-block:.42rem}}
+
+/* Menus and dialogs are popovers, so they also open without scripts. */
+#app-menu{position:absolute;inset:auto;margin:0;min-width:14rem;padding:.4rem;border:1px solid var(--color-border);border-radius:var(--round);background:var(--color-surface);color:inherit;box-shadow:var(--lift);position-area:bottom span-left;margin-top:.5rem}
+@supports not (position-area:bottom){#app-menu{position:fixed;top:4.5rem;right:1.5rem}}
+#app-menu :is(button,a){display:flex;align-items:center;gap:.75rem;width:100%;padding:.55rem .7rem;border-radius:11px;font-size:.88rem;text-align:left;cursor:pointer}
+#app-menu :is(button,a):is(:hover,:focus-visible){background:var(--color-surface-2);outline:0}
+#app-menu .material-symbols-outlined{font-size:17px;color:var(--color-text-muted)}
+#app-menu .warn .material-symbols-outlined{color:inherit}
+#app-menu hr{margin:.35rem .5rem;border:0;border-top:1px solid var(--color-border)}
+.shell-dialog{margin:auto;width:min(28rem,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);overflow:auto;border-radius:18px;padding:1.35rem 1.5rem;background:var(--color-surface);color:var(--color-text-main);border:1px solid var(--color-border);box-shadow:var(--lift);scrollbar-width:thin}
+.shell-dialog.wide{width:min(46rem,calc(100vw - 2rem));max-height:88dvh}
+.shell-dialog::backdrop,.picker::backdrop{background:oklch(.15 .02 var(--h)/.45)}
+.shell-dialog>header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1rem}
+.shell-dialog>header button{display:grid;place-items:center;width:2rem;height:2rem;border-radius:99px;color:var(--color-text-muted);cursor:pointer}
+.shell-dialog>header button:hover{background:var(--color-surface-2);color:var(--color-text-main)}
 .language-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:.5rem}
-.changelog-body{overflow-wrap:anywhere}
-.sso{width:100%}
-.sso.secondary{background:transparent;color:inherit;border:1px solid #8886}
+.changelog-body{overflow-wrap:anywhere;font-size:.9rem;line-height:1.6}
+.changelog-body h1{font-size:1.2rem;font-weight:600;margin:1.2rem 0 .4rem}
+.changelog-body h2{font-weight:600;margin:.9rem 0 .3rem}
+.changelog-body ul{list-style:disc;padding-left:1.2rem}
+
+.skip-link{position:fixed;left:1rem;top:-4rem;z-index:90;padding:.5rem 1rem;border-radius:99px;background:var(--action);color:var(--on-action)}
+.skip-link:focus{top:1rem}
+:is(.top,.tabs,.dock,.shell-dialog,.hero,.look,.gate) :is(a,button,input):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Signing in, and the page for visitors */
+.gate{min-height:100dvh;display:grid;align-content:center;justify-items:center;gap:.6rem;padding:2rem 1rem;text-align:center}
+.gate h1{font-size:2rem;font-weight:600;letter-spacing:-.025em;margin-top:.5rem}
+.gate>p{color:var(--color-text-muted);max-width:32rem;text-wrap:pretty}
+.gate-card{width:min(24rem,100%);margin-top:1rem;padding:1.4rem;display:grid;gap:1rem;text-align:left;border-radius:var(--round);background:var(--card);border:1px solid var(--edge);box-shadow:var(--rest)}
+.gate form{display:grid;gap:1rem}
+.gate label{display:grid;gap:.4rem;font-size:.88rem;font-weight:500}
+.gate input{width:100%;padding:.68rem .9rem;font-size:1rem}
+.sso{display:inline-flex;align-items:center;justify-content:center;width:100%;padding:.68rem 1.2rem;border-radius:var(--button);font-weight:600;font-size:.95rem;background:var(--action);color:var(--on-action);cursor:pointer}
+.sso:hover{background:var(--action-hover)}
+.sso.secondary{background:transparent;color:inherit;border:1px solid var(--color-border)}
+.landing h1{font-size:clamp(2rem,5vw,3rem);text-wrap:balance;max-width:18ch;line-height:1.08}
+.landing .sso{width:auto;margin:1rem 0 2rem}
+.landing ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1.5rem;width:min(52rem,100%);text-align:left;color:var(--color-text-muted);line-height:1.5}
+.landing b{display:block;color:var(--color-text-main)}
+.landing footer{margin-top:3rem;font-size:.82rem;color:var(--color-text-muted)}
+.landing footer a{text-decoration:underline}
+
+@media(max-width:680px){
+ .shell{padding:1rem 1rem 7rem}
+ .top{gap:.75rem}
+ .top-title>p{font-size:.88rem}
+ body:has(>.dock){padding-left:0}
+ .dock{left:.5rem;right:.5rem;top:auto;bottom:max(.5rem,env(safe-area-inset-bottom));width:auto;flex-direction:row;gap:0;border-radius:18px;padding:.25rem;background:var(--color-surface);box-shadow:var(--lift)}
+ .dock>img{display:none}
+ .dock a{min-width:0;flex:1;align-content:center;padding:.5rem 0 .42rem;border-radius:17px;font-size:.62rem;letter-spacing:-.01em}
+ .dock a:last-child{margin:0}
+ .dock a:not([aria-current])>span{display:none}
+ .dock-blob{border-radius:17px}
+}
+@media(max-width:680px) and (max-height:480px){.dock:not(:focus-within){translate:0 calc(100% + 1rem)}}

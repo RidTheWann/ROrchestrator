@@ -2,16 +2,10 @@
 use super::kit::{Field, button, card, dialog, dialog_buttons, post, submit as send, switch, symbol};
 use super::*;
 
-impl Context {
-    pub(in crate::ui) fn flat(&self) -> bool {
-        auth::cookie(&self.headers, "dashboard_style").as_deref() == Some("flat")
-    }
-}
-
-fn part(icon: &str, color: &str, title: &str, body: &str) -> String {
+fn part(icon: &str, title: &str, body: &str) -> String {
     card(&format!(
-        r#"<div class="flex items-center gap-3 mb-4"><div class="size-10 rounded-lg {color} flex items-center justify-center shrink-0">{}</div><h3 class="text-base sm:text-lg font-semibold">{}</h3></div>{body}"#,
-        symbol(icon, "text-[20px]"),
+        r#"<div class="flex items-center gap-3 mb-4"><span class="part-icon">{}</span><h3 class="text-base font-semibold">{}</h3></div>{body}"#,
+        symbol(icon, ""),
         lit(title)
     ))
 }
@@ -51,24 +45,12 @@ fn strategy(s: &Value, key: &str, other: &str, limit: &str, title: &str, text: &
 
 pub(in crate::ui) async fn profile(c: &Context) -> Result<String> {
     let s = c.get("/api/settings").await?;
-    let theme = c.theme();
-    let themes: String = [("light", "light_mode", "Light"), ("dark", "dark_mode", "Dark"), ("system", "contrast", "System")]
-        .iter()
-        .map(|(id, icon, label)| {
-            let (class, now) = if *id == theme { ("bg-[#e56a4a] text-white shadow-sm", r#" aria-current="true""#) } else { ("text-text-muted hover:text-text-main", "") };
-            format!(
-                r#"<a href="?theme={id}"{now} class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full font-medium transition-all flex-1 sm:flex-initial {class}">{}<span class="text-xs sm:text-sm">{}</span></a>"#,
-                symbol(icon, "text-[18px]"),
-                lit(label)
-            )
-        })
-        .collect();
     let password_field = Field { name: "password", label: "Current Password", kind: "password", placeholder: "Current password", attrs: "required", ..Default::default() }.html();
     let place = rorchestrator_db::data_dir::data_dir().join("db").join("data.sqlite");
     let local = card(&format!(
-        r#"<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4"><div class="flex items-center gap-4"><div class="size-12 rounded-lg bg-green-500/10 text-green-500 flex items-center justify-center shrink-0">{}</div><div><h2 class="text-lg sm:text-xl font-semibold">Local Mode</h2><p class="text-sm text-text-muted">Running on your machine</p></div></div><nav aria-label="Theme" class="inline-flex p-1 rounded-full lg-inset w-full sm:w-auto">{themes}</nav></div>
+        r#"<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4"><div class="flex items-center gap-4"><span class="part-icon">{}</span><div><h2 class="text-base font-semibold">Local Mode</h2><p class="text-sm text-text-muted">Running on your machine</p></div></div></div>
 <div class="flex flex-col gap-3 pt-4 border-t border-border"><div class="p-3 rounded-lg bg-bg border border-border"><p class="font-medium text-sm sm:text-base">Database Location</p><p class="text-xs sm:text-sm text-text-muted font-mono break-all">{}</p></div><div class="flex flex-col sm:flex-row gap-2">{}{}</div></div>"#,
-        symbol("computer", "text-2xl"),
+        symbol("computer", ""),
         esc(&place.display().to_string()),
         dialog("secondary", "md", "download", "Download Backup", "Confirm Password", &post("export", "", "flex flex-col gap-3",
             &(r#"<p class="text-text-muted text-sm">Enter your current password to export the database.</p>"#.to_owned() + &password_field + &dialog_buttons("download", "Download Backup")))
@@ -125,14 +107,8 @@ pub(in crate::ui) async fn profile(c: &Context) -> Result<String> {
         ));
     }
 
-    let appearance = format!(
-        r#"<form method="post" data-native>{}{}</form>"#,
-        hidden("action", "appearance"),
-        row("Dashboard style", "Glass is the default frosted look. Flat is lighter on the computer.", &format!(
-            r#"<select class="lg-inset rounded-[14px] py-2 px-3 text-sm" name="style" aria-label="Dashboard style" data-autosubmit><option value="glass">Glass</option><option value="flat"{}>Flat</option></select>"#,
-            if c.flat() { " selected" } else { "" }
-        ))
-    );
+    let appearance = row("Colours, wallpaper, pet and effects", "Kept with the settings, so the desktop program looks the same.",
+        &button("secondary", "md", "palette", "Change", r#"popovertarget="look""#));
     let end = format!(
         r#"<div class="flex flex-col sm:flex-row gap-2">{}{}</div><div class="text-center text-xs sm:text-sm text-text-muted py-4"><p>ROrchestrator v{}</p><p class="mt-1">Local Mode - All data stored on your machine</p></div>"#,
         button("outline", "md", "power_settings_new", "Shutdown", r#"popovertarget="shutdown" style="flex:1""#),
@@ -141,18 +117,18 @@ pub(in crate::ui) async fn profile(c: &Context) -> Result<String> {
     );
     let parts = [
         local,
-        part("language", "bg-blue-500/10 text-blue-500", "Language", &language),
-        part("shield", "bg-brand-500/10 text-primary", "Security", &security),
+        part("language", "Language", &language),
+        part("shield", "Security", &security),
         sso(c, &s),
-        part("route", "bg-blue-500/10 text-blue-500", "Routing Strategy", &routing),
-        part("wifi", "bg-purple-500/10 text-purple-500", "Network", &network),
-        part("monitoring", "bg-orange-500/10 text-orange-500", "Observability",
+        part("route", "Routing Strategy", &routing),
+        part("wifi", "Network", &network),
+        part("monitoring", "Observability",
             &setting("enableObservability", "Enable Observability", "Record request details for inspection in the logs view", s.at("enableObservability").truthy())),
-        part("brush", "bg-indigo-500/10 text-indigo-500", "Appearance", &appearance),
-        part("info", "bg-green-500/10 text-green-500", "About", ABOUT),
+        part("brush", "Appearance", &appearance),
+        part("info", "About", ABOUT),
         end,
     ];
-    Ok(format!(r#"<div class="ref max-w-2xl mx-auto w-full flex flex-col gap-6">{}</div>"#, parts.concat()))
+    Ok(format!(r#"{}<div class="ref settings">{}</div>"#, start::card(c, &s).await?, parts.concat()))
 }
 
 fn sso(c: &Context, s: &Value) -> String {
@@ -217,7 +193,7 @@ fn sso(c: &Context, s: &Value) -> String {
         send("primary", "md", "", "Save SSO settings", "")
     ));
     card(&format!(
-        r#"<details class="fold" id="sso"><summary class="w-full flex items-center gap-3 text-left"><span class="size-10 rounded-lg bg-indigo-500/10 text-indigo-500 shrink-0 flex items-center justify-center">{}</span><span class="flex-1 min-w-0"><span class="block text-base sm:text-lg font-semibold">Single Sign-On (SSO)</span><span class="block text-xs text-text-muted">{}</span></span>{}</summary>{body}</details>"#,
+        r#"<details class="fold" id="sso"><summary class="w-full flex items-center gap-3 text-left"><span class="part-icon">{}</span><span class="flex-1 min-w-0"><span class="block text-base sm:text-lg font-semibold">Single Sign-On (SSO)</span><span class="block text-xs text-text-muted">{}</span></span>{}</summary>{body}</details>"#,
         symbol("lock_open", "text-[20px]"),
         lit(&state),
         symbol("expand_more", "text-text-muted shrink-0")
@@ -259,12 +235,6 @@ pub(in crate::ui) async fn submit(c: &Context, action: &str, fields: &Form) -> R
                 change["oidcClientSecret"] = f("oidcClientSecret").into();
             }
             change
-        }
-        "appearance" if matches!(f("style"), "glass" | "flat") => {
-            let mut res = Redirect::to(&c.path).into_response();
-            auth::set_cookie(&mut res, "dashboard_style", f("style"), 31_536_000,
-                jsval::env::now_ms(), auth::wants_secure_cookie(&c.headers));
-            return Ok(Some(res));
         }
         "outbound" => json!({"outboundProxyUrl": f("outboundProxyUrl"), "outboundNoProxy": f("outboundNoProxy")}),
         "outbound-test" => {

@@ -1509,5 +1509,10 @@
   "Restart failed": "รีสตาร์ทไม่สำเร็จ",
   "Install failed": "ติดตั้งไม่สำเร็จ",
   "Failed to start proxy": "เริ่มพร็อกซีไม่สำเร็จ",
-  "extras status failed": "ดึงสถานะส่วนเสริมไม่สำเร็จ"
+  "extras status failed": "ดึงสถานะส่วนเสริมไม่สำเร็จ",
+  "AI accounts": "บัญชี AI",
+  "Address and keys": "ที่อยู่และคีย์",
+  "Apps": "แอป",
+  "Limits": "ขีดจำกัด",
+  "Appearance": "รูปลักษณ์"
 }

@@ -1,6 +1,6 @@
 //! Token saver (`dashboard/token-saver/TokenSaverClient.js`). `ui/js/saver.js` asks Headroom how
-//! it is and edits the example conversations.
-use super::kit::{Field, button, card, dialog, dialog_buttons, post, submit as send, switch, symbol};
+//! it is and edits the example conversations. The presets and the two views are our own.
+use super::kit::{Field, badge, button, card, dialog, dialog_buttons, post, submit as send, switch, symbol};
 use super::*;
 
 /// `(id, label, description)`; the last three are for readers of Chinese.
@@ -17,6 +17,163 @@ const PONYTAIL: [(&str, &str, &str); 3] = [
     ("full", "Full", "Stdlib and native first"),
     ("ultra", "Ultra", "YAGNI extremist, deletion first"),
 ];
+
+/// How much to save, from nothing to everything. A level of `None` leaves that saver off.
+struct Preset {
+    id: &'static str,
+    label: &'static str,
+    text: &'static str,
+    rtk: bool,
+    headroom: bool,
+    caveman: Option<&'static str>,
+    ponytail: Option<&'static str>,
+    pxpipe: bool,
+}
+
+const PRESETS: [Preset; 5] = [
+    Preset {
+        id: "off",
+        label: "Off",
+        text: "Nothing is shortened. To compare, or when an answer looks wrong.",
+        rtk: false, headroom: false, caveman: None, ponytail: None, pxpipe: false,
+    },
+    Preset {
+        id: "essential",
+        label: "Essential",
+        text: "Shortens what tools such as git, grep and logs print. Answers stay as they are.",
+        rtk: true, headroom: false, caveman: None, ponytail: None, pxpipe: false,
+    },
+    Preset {
+        id: "balanced",
+        label: "Balanced",
+        text: "For everyday coding. Answers without filler, and simple code. Sentences stay complete.",
+        rtk: true, headroom: false, caveman: Some("lite"), ponytail: Some("lite"), pxpipe: false,
+    },
+    Preset {
+        id: "strong",
+        label: "Strong",
+        text: "For long sessions and large projects. Answers become short fragments.",
+        rtk: true, headroom: true, caveman: Some("full"), ponytail: Some("full"), pxpipe: false,
+    },
+    Preset {
+        id: "maximum",
+        label: "Maximum",
+        text: "Everything at the highest level. Small details can get lost.",
+        rtk: true, headroom: true, caveman: Some("ultra"), ponytail: Some("ultra"), pxpipe: true,
+    },
+];
+
+impl Preset {
+    /// The settings it writes. A saver that is off keeps its level for later.
+    fn settings(&self) -> Value {
+        let mut all = json!({
+            "rtkEnabled": self.rtk,
+            "headroomEnabled": self.headroom,
+            "cavemanEnabled": self.caveman.is_some(),
+            "ponytailEnabled": self.ponytail.is_some(),
+            "pxpipeEnabled": self.pxpipe,
+        });
+        for (key, level) in [("cavemanLevel", self.caveman), ("ponytailLevel", self.ponytail)] {
+            if let Some(level) = level {
+                all.set(key, level);
+            }
+        }
+        all
+    }
+
+    fn is_chosen(&self, s: &Value) -> bool {
+        let same = |key: &str, on: bool| s.at(key).truthy() == on;
+        let at = |key: &str, wanted: Option<&str>| wanted.is_none_or(|wanted| level(s, key) == wanted);
+        same("rtkEnabled", self.rtk)
+            && same("headroomEnabled", self.headroom)
+            && same("pxpipeEnabled", self.pxpipe)
+            && same("cavemanEnabled", self.caveman.is_some())
+            && same("ponytailEnabled", self.ponytail.is_some())
+            && at("cavemanLevel", self.caveman)
+            && at("ponytailLevel", self.ponytail)
+    }
+}
+
+fn level<'a>(s: &'a Value, key: &str) -> &'a str {
+    s.at(key).non_empty().unwrap_or("full")
+}
+
+/// What is saved, in plain words, and the project that does it.
+const SAVERS: [(&str, &str, &str, &str, &str); 5] = [
+    ("rtkEnabled", "", "Output of tools", "RTK", "https://github.com/rtk-ai/rtk"),
+    ("headroomEnabled", "", "The conversation", "Headroom", "https://github.com/headroomlabs-ai/headroom"),
+    ("cavemanEnabled", "cavemanLevel", "Short answers", "Caveman", "https://github.com/JuliusBrussee/caveman"),
+    ("ponytailEnabled", "ponytailLevel", "Simple code", "Ponytail", "https://github.com/DietrichGebert/ponytail"),
+    ("pxpipeEnabled", "", "Text as images, for Claude", "PXPIPE", "https://github.com/teamchong/pxpipe"),
+];
+
+/// The name of the level that `s` has for a saver with levels.
+fn level_label(s: &Value, key: &str) -> &'static str {
+    CAVEMAN.iter().chain(&PONYTAIL).find(|l| l.0 == level(s, key)).map_or("", |l| l.1)
+}
+
+/// The simple view: one choice for all savers, side by side.
+fn basic(s: &Value) -> String {
+    let chosen = PRESETS.iter().position(|p| p.is_chosen(s));
+    let cell = |tag: &str, n: usize, body: &str| {
+        let class = if chosen == Some(n) { r#" class="on""# } else { "" };
+        format!("<{tag}{class}>{body}</{}>", tag.split(' ').next().unwrap_or_default())
+    };
+    let columns = |make: &dyn Fn(usize, &Preset) -> String| PRESETS.iter().enumerate().map(|(n, p)| make(n, p)).collect::<String>();
+    let head = columns(&|n, p| {
+        let mark = if p.id == "essential" { badge("default", "Default", false) } else { String::new() };
+        let on = chosen == Some(n);
+        cell(r#"th scope="col""#, n, &format!(
+            r#"<b>{}</b>{mark}<button type="submit" name="value" value="{}" aria-pressed="{on}" aria-label="{0}"{}>{}</button>"#,
+            lit(p.label),
+            p.id,
+            if p.headroom { " data-needs-headroom" } else { "" },
+            if on { symbol("check", "") + "<span>In use</span>" } else { "<span>Use</span>".into() }
+        ))
+    });
+    let mut rows = format!(r#"<tr class="about"><th scope="row">{}</th>{}</tr>"#, lit("What you get"), columns(&|n, p| cell("td", n, &lit(p.text))));
+    for (key, level_key, what, project, url) in SAVERS {
+        let cells = columns(&|n, p| {
+            let settings = p.settings();
+            cell("td", n, &match (settings.at(key).truthy(), level_key) {
+                (false, _) => r#"<i class="no" title="Off"></i>"#.to_owned(),
+                (true, "") => format!(r#"<i class="yes" title="On">{}</i>"#, symbol("check", "")),
+                (true, level_key) => format!("<b>{}</b>", esc(level_label(&settings, level_key))),
+            })
+        });
+        let _ = write!(rows, r#"<tr><th scope="row">{} <a href="{url}" target="_blank" rel="noopener noreferrer">{project}</a></th>{cells}</tr>"#, lit(what));
+    }
+    let own = if chosen.is_none() {
+        let on: Vec<String> = SAVERS.iter().filter(|v| s.at(v.0).truthy())
+            .map(|(_, level_key, _, project, _)| if level_key.is_empty() { (*project).into() } else { format!("{project} {}", level_label(s, level_key)) }).collect();
+        format!(
+            r#"<p class="notice" data-saver-custom><span>{}</span> <b>{}</b></p>"#,
+            lit("You use a mix of your own. A preset replaces it."),
+            esc(&on.join(", "))
+        )
+    } else {
+        String::new()
+    };
+    // Only a preset that uses Headroom has to ask how it is.
+    let service = if s.at("headroomEnabled").truthy() {
+        format!(
+            r#"<div data-headroom class="saver-service"><p>Headroom {STATE}</p><p data-when="external" hidden>Start Headroom separately at the configured URL, then recheck.</p><div data-headroom-setup hidden></div></div>"#
+        )
+    } else {
+        String::new()
+    };
+    let others: Vec<String> = [("customPromptEnabled", "Custom prompt presets"), ("reaAllowEnabled", "REA allow")]
+        .iter().filter(|(key, _)| s.at(key).truthy()).map(|(_, title)| format!("<span>{}</span>", lit(title))).collect();
+    let others = if others.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<p class="saver-others"><span>Also on, under Advanced:</span> {}</p>"#, others.join(", "))
+    };
+    format!(
+        r#"{own}<form method="post" class="saver-presets">{}<table class="saver-table"><thead><tr><td></td>{head}</tr></thead><tbody>{rows}</tbody></table></form>{service}{others}"#,
+        hidden("action", "saver-preset")
+    )
+}
 
 fn on_off(name: &str, title: &str, on: bool) -> String {
     let fields = hidden("action", "settings") + &hidden("name", name) + &hidden("value", if on { "false" } else { "true" });
@@ -105,6 +262,9 @@ fn presets(s: &Value) -> String {
     html
 }
 
+/// `ui/js/saver.js` writes here how Headroom is.
+const STATE: &str = r#"<span class="text-xs px-2 py-0.5 rounded font-normal bg-warning/15 text-warning" data-headroom-state>Checking…</span>"#;
+
 fn headroom(s: &Value) -> String {
     let install = r#"pip install "headroom-ai[proxy]""#;
     let service = |command: &str, label: &str, variant: &str| {
@@ -114,9 +274,9 @@ fn headroom(s: &Value) -> String {
         r#"<div class="flex flex-col gap-4"><p class="text-sm text-text-muted">Headroom compresses prompts on a local service before they go to the model. If it does not answer, requests are sent as they are.</p>
 <div class="flex items-center justify-between text-sm"><span>Status</span><span data-headroom-state>Checking…</span></div>{}
 <p class="text-sm text-text-muted" data-when="external" hidden>Start Headroom separately at the configured URL, then recheck.</p>
-<p class="text-sm" data-when="python" hidden>Python ≥ 3.10 required for local managed mode. Install Python first, or use an external proxy URL.</p>
-<div data-when="install" hidden class="flex flex-col gap-1"><p class="text-sm font-medium">Install then click Start:</p><div class="flex items-center gap-2"><code class="flex-1 rounded lg-inset p-2 text-xs overflow-x-auto">{}</code>{}</div><p class="text-xs text-text-muted">If pip reports an externally managed Python environment, install with pipx.</p></div>
-{}{}<div class="grid grid-cols-2 gap-2">{}{}</div></div>"#,
+<div data-headroom-setup hidden></div>
+<div data-when="install" hidden class="flex flex-col gap-1"><p class="text-xs text-text-muted">Or install it yourself:</p><div class="flex items-center gap-2"><code class="flex-1 rounded lg-inset p-2 text-xs overflow-x-auto">{}</code>{}</div></div>
+{}<div class="grid grid-cols-2 gap-2">{}{}</div></div>"#,
         post("saver-headroom", "", "flex flex-col gap-4", &format!(
             "{}{}{}",
             Field { name: "headroomUrl", label: "Proxy URL", value: s.at("headroomUrl").text(), placeholder: "http://localhost:8787", hint: "Use a local proxy for Start/Stop, or an external Docker sidecar like http://headroom:8787.", ..Default::default() }.html(),
@@ -125,63 +285,76 @@ fn headroom(s: &Value) -> String {
         )),
         esc(install),
         copy(install, "Copy"),
-        service("start", "Start Headroom", "primary"),
         service("stop", "Stop Headroom", "outline"),
         button("ghost", "md", "refresh", "Recheck", "data-headroom-check"),
         button("primary", "md", "", "Done", "data-close")
     );
     let more = format!(
-        r#" <span class="text-xs px-2 py-0.5 rounded font-normal bg-warning/15 text-warning" data-headroom-state>Checking…</span> {}"#,
+        " {STATE} {}",
         modal("Setup", "text-xs text-primary underline hover:opacity-80", "Headroom", &body)
     );
-    row(
+    r#"<div data-headroom class="space-y-3">"#.to_owned() + &row(
         "Compress context",
-        ("https://github.com/chopratejas/headroom", "Headroom"),
+        ("https://github.com/headroomlabs-ai/headroom", "Headroom"),
         "Compress prompts via /v1/compress before routing to the model",
         &more,
         &on_off("headroomEnabled", "Compress context", s.at("headroomEnabled").truthy()),
     ) + &format!(
-        r#"<div data-headroom-extras data-code="{}" data-ml="{}" hidden class="ml-1 pl-3 border-l-2 border-border"></div>"#,
+        r#"<div data-headroom-setup hidden></div><div data-headroom-extras data-code="{}" data-ml="{}" hidden class="ml-1 pl-3 border-l-2 border-border"></div></div>"#,
         s.at("headroomCodeAware").truthy(),
         s.at("headroomKompress") != &Value::Bool(false)
     )
 }
 
+/// The cookie that remembers the view.
+const VIEW: &str = "saver_view";
+
 pub(in crate::ui) async fn render(c: &Context) -> Result<String> {
     let s = c.get("/api/settings").await?;
+    let is_advanced = auth::cookie(&c.headers, VIEW).as_deref() == Some("advanced");
+    let views: String = [("basic", "Basic", !is_advanced), ("advanced", "Advanced", is_advanced)].iter()
+        .map(|(id, label, on)| format!(r#"<button type="submit" name="value" value="{id}" aria-pressed="{on}">{label}</button>"#)).collect();
+    let view = format!(
+        r#"<form method="post" class="saver-view" role="group" aria-label="View">{}{views}</form>"#,
+        hidden("action", "saver-view")
+    );
+    Ok(if is_advanced {
+        format!(r#"{view}<div class="ref">{}</div>"#, card(&advanced(c, &s)))
+    } else {
+        format!(r#"{view}<section class="lg-surface">{}</section>"#, basic(&s))
+    })
+}
+
+/// Every saver with its own switch, as in 9Router.
+fn advanced(c: &Context, s: &Value) -> String {
     let on = |key: &str| s.at(key).truthy();
-    let level = |key: &str| s.at(key).non_empty().unwrap_or("full").to_owned();
-    let (caveman, ponytail) = (level("cavemanLevel"), level("ponytailLevel"));
+    let (caveman, ponytail) = (level(s, "cavemanLevel"), level(s, "ponytailLevel"));
     let chinese = c.language().starts_with("zh") || caveman.starts_with("wenyan");
     let mut controls = [String::new(), String::new()];
     if on("cavemanEnabled") {
-        controls[0] = levels("cavemanLevel", "Caveman level", &CAVEMAN[..if chinese { 6 } else { 3 }], &caveman);
+        controls[0] = levels("cavemanLevel", "Caveman level", &CAVEMAN[..if chinese { 6 } else { 3 }], caveman);
     }
     if on("ponytailEnabled") {
-        controls[1] = levels("ponytailLevel", "Ponytail level", &PONYTAIL, &ponytail);
+        controls[1] = levels("ponytailLevel", "Ponytail level", &PONYTAIL, ponytail);
     }
     let rows = [
         row("Compress tool output", ("https://github.com/rtk-ai/rtk", "RTK"), "git/grep/ls/tree/logs → 60-90% fewer input tokens", "",
             &on_off("rtkEnabled", "Compress tool output", on("rtkEnabled"))),
-        headroom(&s),
+        headroom(s),
         row("Compress LLM output", ("https://github.com/JuliusBrussee/caveman", "Caveman"), "Terse-style system prompt → ~65% fewer output tokens (up to 87%)", "",
             &(controls[0].clone() + &on_off("cavemanEnabled", "Compress LLM output", on("cavemanEnabled")))),
         row("Lazy senior dev", ("https://github.com/DietrichGebert/ponytail", "Ponytail"), "Bias the model toward minimal code: YAGNI, reuse stdlib, deletion over addition", "",
             &(controls[1].clone() + &on_off("ponytailEnabled", "Lazy senior dev", on("ponytailEnabled")))),
-        presets(&s),
+        presets(s),
         row("REA allow", ("https://github.com/morluto/rea", "morluto/rea"),
             "Replaces the built-in security-policy paragraphs with REA reverse-engineering guidance and injects it into requests that carry none", "",
             &on_off("reaAllowEnabled", "REA allow", on("reaAllowEnabled"))),
-        row("Compress prompts as images", ("https://www.npmjs.com/package/pxpipe-proxy", "PXPIPE"),
+        row("Compress prompts as images", ("https://github.com/teamchong/pxpipe", "PXPIPE"),
             "Dense pages for the system prompt, tools, older turns and long results. Claude Fable 5 and Opus 5.5.",
             r#" <a class="text-xs font-normal text-primary underline hover:opacity-80" href="/dashboard/pxpipe">Statistics and settings</a>"#,
             &on_off("pxpipeEnabled", "Compress prompts as images", on("pxpipeEnabled"))),
     ];
-    let rows: String = rows.iter().map(|r| format!(r#"<section class="py-4 border-t border-border space-y-3">{r}</section>"#)).collect();
-    Ok(format!(
-        r#"<div class="ref">{}</div>"#,
-        card(&format!(r#"<h2 class="text-lg font-semibold flex items-center gap-2 mb-4">{} Token Saver</h2>{rows}"#, symbol("bolt", "text-primary")))
-    ))
+    rows.iter().map(|r| format!(r#"<section class="saver-row space-y-3">{r}</section>"#)).collect()
 }
 
 /// Page specific form actions. `None` hands the action to `ui::actions`.
@@ -189,6 +362,15 @@ pub(in crate::ui) async fn submit(c: &Context, action: &str, fields: &Form) -> R
     let f = |key: &str| fields.get(key).map(|v| v.trim()).unwrap_or_default();
     let known = |list: &[(&str, &str, &str)]| list.iter().any(|l| l.0 == f("value"));
     let change = match action {
+        "saver-view" => {
+            if !matches!(f("value"), "basic" | "advanced") {
+                return Err("Invalid setting".into());
+            }
+            let mut res = Redirect::to(&c.path).into_response();
+            auth::set_cookie(&mut res, VIEW, f("value"), 31_536_000, jsval::env::now_ms(), auth::wants_secure_cookie(&c.headers));
+            return Ok(Some(res));
+        }
+        "saver-preset" => PRESETS.iter().find(|p| p.id == f("value")).ok_or("Unknown preset")?.settings(),
         "settings" if f("name") == "customPromptEnabled" => json!({"customPromptEnabled": f("value") == "true"}),
         "saver-level" => match f("name") {
             key @ "cavemanLevel" if known(&CAVEMAN) => json!({key: f("value")}),

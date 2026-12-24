@@ -1,0 +1,28 @@
+/* The first card of the settings: the way to the first answer, then the address. */
+.hero{padding:clamp(1.25rem,3vw,1.75rem);border-radius:var(--round);background:var(--card);border:1px solid var(--edge);box-shadow:var(--rest)}
+.address{display:flex;align-items:center;gap:.35rem .75rem;flex-wrap:wrap}
+.address>span{font-size:.875rem;color:var(--color-text-muted)}
+.stack .address code{font:400 .875rem/1.5 ui-monospace,"Cascadia Code",SFMono-Regular,Menlo,Consolas,monospace}
+.stack .address button.icon{padding:.45rem;border-radius:8px}
+.address .material-symbols-outlined{font-size:16px}
+.stack .steps .action{padding:.55rem 1.05rem;font-size:.88rem;font-weight:500}
+.stack .hero-note{display:flex;flex-wrap:wrap;gap:.4rem 1.25rem;margin-top:1.25rem;font-size:.86rem;color:var(--color-text-muted)}
+.hero-note a{text-decoration:underline;text-decoration-color:var(--color-border);text-underline-offset:.25em}
+.hero-note a:hover{color:var(--color-primary);text-decoration-color:currentColor}
+.hero-note b{font-weight:600;color:var(--color-text-main)}
+.steps{display:grid}
+.steps li{position:relative;display:grid;grid-template-columns:1.75rem minmax(0,1fr) auto;gap:.2rem 1rem;align-items:center;padding-bottom:1.75rem}
+.steps li:not(:last-child):before{content:"";position:absolute;left:calc(.875rem - 1px);top:2.4rem;bottom:.35rem;width:2px;border-radius:2px;background:var(--color-border)}
+.steps i{align-self:start;display:grid;place-items:center;width:1.75rem;height:1.75rem;border-radius:50%;border:2px solid var(--color-border)}
+.steps .now i{border-color:var(--color-text-main)}
+.steps .done i{background:var(--action);border-color:transparent;color:var(--on-action)}
+.steps i .material-symbols-outlined{font-size:15px;stroke-width:2.6}
+.steps strong{font-size:.96rem;font-weight:600}
+.stack .steps p{font-size:.88rem;line-height:1.5;max-width:36rem}
+.steps .later strong{color:var(--color-text-muted)}
+.hero .steps+.address{padding-top:1.35rem;border-top:1px solid var(--color-border)}
+@media(max-width:560px){
+ .steps li{grid-template-columns:1.75rem minmax(0,1fr)}
+ .steps li>.action{grid-column:2;justify-self:start;margin-top:.5rem}
+ .stack .address code{overflow-wrap:anywhere}
+}

@@ -18,6 +18,7 @@ use rorchestrator_exec::http::{Request as Fetch, fetch};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tokio::process::Command;
@@ -56,8 +57,11 @@ fn answer(result: Result<Value>, bad: &[&str]) -> Response {
         Ok(v) => json(StatusCode::OK, &v),
         Err(e) => {
             tracing::error!("headroom: {}", e.message);
-            let ours = !e.code.is_some_and(|c| bad.contains(&c));
-            let status = if ours { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::BAD_REQUEST };
+            let status = match e.code {
+                Some("BUSY") => StatusCode::CONFLICT,
+                Some(c) if bad.contains(&c) => StatusCode::BAD_REQUEST,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
             json(status, &json!({"error": e.message, "code": e.code}))
         }
     }
@@ -73,6 +77,37 @@ fn pid_file() -> PathBuf {
 
 fn install_log() -> PathBuf {
     dir().join("install.log")
+}
+
+/// The Python environment that the Install button makes. The user's own packages stay
+/// as they are, and a Python that its system manages does not get in the way.
+fn own_env() -> PathBuf {
+    dir().join("venv")
+}
+
+fn own_program(name: &str) -> PathBuf {
+    let folder = own_env().join(if cfg!(windows) { "Scripts" } else { "bin" });
+    folder.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() })
+}
+
+/// One installation at a time, also from several windows.
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+struct Installing;
+
+impl Installing {
+    fn begin() -> Result<Self> {
+        if INSTALLING.swap(true, Ordering::AcqRel) {
+            return Err(failure("BUSY", "Headroom is being installed already"));
+        }
+        Ok(Installing)
+    }
+}
+
+impl Drop for Installing {
+    fn drop(&mut self) {
+        INSTALLING.store(false, Ordering::Release);
+    }
 }
 
 // ---- lib/headroom/detect.js ----
@@ -98,7 +133,8 @@ fn path_env() -> String {
 }
 
 fn find_binary() -> Option<String> {
-    which("headroom", &path_env())
+    let own = Some(own_program("headroom")).filter(|p| is_executable(p)).map(|p| p.to_string_lossy().into_owned());
+    own.or_else(|| which("headroom", &path_env()))
 }
 
 /// Next to the headroom program first: its Python is the one that has it.
@@ -325,6 +361,7 @@ pub async fn status() -> Response {
             "extras": extras.at("extras"),
             "url": url,
             "managedPid": managed_pid(),
+            "installing": INSTALLING.load(Ordering::Acquire),
         }))
     };
     reply(status.await.map_err(|e: Failure| e.message))
@@ -344,7 +381,7 @@ pub async fn extras(RawQuery(query): RawQuery) -> Response {
     let query = query.unwrap_or_default();
     let log = form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "log");
     if log.is_some_and(|(_, v)| v == "1") {
-        return json(StatusCode::OK, &json!({"log": log_tail()}));
+        return json(StatusCode::OK, &json!({"log": log_tail(), "installing": INSTALLING.load(Ordering::Acquire)}));
     }
     let python = find_python().await;
     let status = installed_extras(python.as_deref()).await;
@@ -364,7 +401,8 @@ pub async fn extras(RawQuery(query): RawQuery) -> Response {
 async fn pip(python: &str, verb: &str, args: &[&str], code: &'static str, mut result: Value) -> Result<Value> {
     let [out, err] = open_log(&install_log(), false).map_err(|e| e.to_string())?;
     let mut c = command(python);
-    c.args(["-m", "pip", verb]).args(args).stdin(Stdio::null()).stdout(out).stderr(err);
+    // A bar that redraws itself fills the log.
+    c.args(["-m", "pip", verb]).args(args).env("PIP_PROGRESS_BAR", "off").stdin(Stdio::null()).stdout(out).stderr(err);
     let status = c.status().await.map_err(|e| format!("spawn {python}: {e}"))?;
     if !status.success() {
         let exit = status.code().map_or("null".into(), |c| c.to_string());
@@ -384,27 +422,42 @@ fn requested(body: &Bytes) -> Vec<&'static str> {
     body.at("extras").items().iter().filter_map(known).collect()
 }
 
+/// Makes [`own_env`] with the Python `from`; its own Python.
+async fn make_env(from: &str) -> Result<String> {
+    let [out, err] = open_log(&install_log(), false).map_err(|e| e.to_string())?;
+    let mut c = python(from, &["-m", "venv", "--clear"]);
+    c.arg(own_env()).stdout(out).stderr(err);
+    let made = c.status().await.map_err(|e| format!("spawn {from}: {e}"))?.success();
+    if !made {
+        // Debian and Ubuntu leave this part of Python out.
+        return Err(failure("INSTALL_FAILED", "Python could not make an environment for Headroom. On Debian or Ubuntu install the package python3-venv, then try again."));
+    }
+    Ok(own_program("python").to_string_lossy().into_owned())
+}
+
 fn no_python() -> Failure {
     failure("NO_PYTHON", "Python >= 3.10 not found")
 }
 
+/// Installs Headroom if it is not there, and the extras. The JS only does the latter.
 pub async fn install(body: Bytes) -> Response {
     let work = async move {
+        let _busy = Installing::begin()?;
         let extras = requested(&body);
-        let python = find_python().await.ok_or_else(no_python)?;
+        let mut python = find_python().await.ok_or_else(no_python)?;
         if find_binary().is_none() {
-            let message = "headroom-ai not installed (run `pip install headroom-ai[proxy]` first)";
-            return Err(failure("NOT_INSTALLED", message));
+            python = make_env(&python).await?;
         }
         let spec = format!("headroom-ai[{}]", [&["proxy"], extras.as_slice()].concat().join(","));
         let result = json!({"success": true, "code": 0, "spec": spec, "extras": null});
         pip(&python, "install", &["--upgrade", &spec], "INSTALL_FAILED", result).await
     };
-    answer(to_the_end(work).await, &["NOT_INSTALLED", "NO_PYTHON"])
+    answer(to_the_end(work).await, &["NO_PYTHON"])
 }
 
 pub async fn uninstall(body: Bytes) -> Response {
     let work = async move {
+        let _busy = Installing::begin()?;
         let extras = requested(&body);
         let python = find_python().await.ok_or_else(no_python)?;
         let packages: Vec<&str> =

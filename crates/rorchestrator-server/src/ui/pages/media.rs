@@ -584,7 +584,7 @@ async fn run(c: &Context, fields: &Form, mime: &str, data: Body) -> Result<Respo
     } else {
         let _ = write!(html, "<pre>{}</pre>", esc(&String::from_utf8_lossy(&bytes)));
     }
-    Ok(c.page("Test provider", "terminal", "", section("terminal", "Response", &html)))
+    Ok(c.page("Test provider", "", section("terminal", "Response", &html)))
 }
 
 #[test]

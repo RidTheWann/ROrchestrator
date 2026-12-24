@@ -1,4 +1,4 @@
-//! Route and method checks against the 9Router checkout.
+//! The routes and methods that clients of 9Router v0.6.5 rely on are still there.
 use super::*;
 
 #[tokio::test]

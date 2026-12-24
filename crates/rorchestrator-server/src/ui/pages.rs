@@ -12,6 +12,8 @@ pub(super) mod profile;
 pub(super) mod provider;
 pub(super) mod providers;
 pub(super) mod quota;
+mod ready;
+mod start;
 pub(super) mod reports;
 pub(super) mod skills;
 pub(super) mod token_saver;
@@ -180,7 +182,7 @@ fn tile(provider: &str, name: &str, subtitle: &str, url: &str) -> String {
 pub(super) fn landing(c: &Context) -> Response {
     data_page(
         "ROrchestrator",
-        include_str!("../../ui/landing.html"),
+        include_str!("../../ui/html/landing.html"),
         c.dark,
     )
 }
@@ -259,66 +261,65 @@ pub(super) async fn submit(c: &Context, action: &str, f: &Form) -> Result<Option
 
 pub(super) async fn render(c: &Context) -> Result<Response> {
     let parts: Vec<_> = c.path.trim_start_matches('/').split('/').skip(1).collect();
-    let (title, symbol, subtitle, content) = match parts.as_slice() {
-        [] | ["endpoint"] => ("Endpoint", "api", "API endpoint configuration", endpoint::endpoint(c).await?),
-        ["combos"] => ("Combos", "layers", "Model combos with fallback", combos::combos(c, None).await?),
-        ["providers"] => ("Providers", "dns", "Manage your AI provider connections", providers::providers(c, None).await?),
+    let (title, subtitle, content) = match parts.as_slice() {
+        // Work starts in the chat. What is set once is in the settings.
+        [] => return Ok(Redirect::to("/dashboard/agent").into_response()),
+        ["endpoint"] => ("Address and keys", "Your apps reach every connected model through this address, with a key.", endpoint::endpoint(c).await?),
+        ["combos"] => ("Combos", "Several models under one name. When one fails or runs out, the next one answers.", combos::combos(c, None).await?),
+        ["providers"] => ("AI accounts", "Connect the AI services you use. One is enough to start.", providers::providers(c, None).await?),
         ["providers", "new"] => {
             let kind = c.query.get("type").map_or("openai-compatible", String::as_str);
-            ("Add provider", "dns", "", section("extension", "Custom Providers", &providers::node_form(kind)))
+            ("Add provider", "", section("extension", "Custom Providers", &providers::node_form(kind)))
         }
         ["providers", key] => {
             let body = connections::connections(c, Some(key)).await?;
-            return Ok(c.page(&provider::name(key), "dns", "", body));
+            return Ok(c.page(&provider::name(key), "", body));
         }
         ["media-providers"] => return Ok(Redirect::to("/dashboard/media-providers/embedding").into_response()),
         ["media-providers", "webSearch" | "webFetch"] => return Ok(Redirect::to("/dashboard/media-providers/web").into_response()),
-        ["media-providers", "web"] => ("Web Fetch & Search", "travel_explore", "Manage your Web Fetch & Search providers", media::web(c).await?),
-        ["media-providers", "combo", key] => ("Combos", "layers", "", media::combo(c, key).await?),
+        ["media-providers", "web"] => ("Web Fetch & Search", "Manage your Web Fetch & Search providers", media::web(c).await?),
+        ["media-providers", "combo", key] => ("Combos", "", media::combo(c, key).await?),
         ["media-providers", kind, key] => match media::detail(c, kind, key).await? {
-            Some((title, body)) => return Ok(c.page(&title, "perm_media", "", body)),
+            Some((title, body)) => return Ok(c.page(&title, "", body)),
             None => return Ok(StatusCode::NOT_FOUND.into_response()),
         },
         ["media-providers", kind] => {
-            let Some((_, title, icon, _)) = MEDIA.iter().find(|m| m.0 == *kind) else {
+            let Some((_, title, ..)) = MEDIA.iter().find(|m| m.0 == *kind) else {
                 return Ok(StatusCode::NOT_FOUND.into_response());
             };
-            (*title, *icon, "", media::kind(c, kind).await?)
+            (*title, "", media::kind(c, kind).await?)
         }
-        ["profile"] => ("Settings", "settings", "Manage your preferences", profile::profile(c).await?),
-        ["quota"] => ("Quota Tracker", "data_usage", "Track and manage your API quota limits", quota::render(c).await?),
+        ["profile"] => ("Settings", "", profile::profile(c).await?),
+        ["quota"] => ("Limits", "How much of the allowance of each account is left, and when it comes back.", quota::render(c).await?),
         ["cli-tools"] | ["cli-tools", _] => {
-            ("CLI Tools", "terminal", "Configure CLI tools", tools::tools(c, parts.get(1).copied()).await?)
+            ("Apps", "Let the coding apps on this computer use your models.", tools::tools(c, parts.get(1).copied()).await?)
         }
-        ["mitm"] => ("MITM", "shield", "Route IDE tools to your models", mitm::render(c).await?),
-        ["proxy-pools"] => ("Proxy Pools", "lan", "Manage your proxy pool configurations", pools::pools(c).await?),
+        ["mitm"] => ("MITM", "Route IDE tools to your models", mitm::render(c).await?),
+        ["proxy-pools"] => ("Proxy Pools", "Send requests through other internet addresses.", pools::pools(c).await?),
         ["skills"] => (
             "Agent Skills",
-            "extension",
             "Copy a link and paste to your AI to use ROrchestrator — no install needed",
             skills::skills(),
         ),
         ["agent"] => return agent::render(c).await,
-        ["basic-chat"] => ("Basic Chat", "chat", "", chat::chat("", "", "")),
-        ["pxpipe"] => ("PXPIPE", "image", "Context compression", reports::pxpipe(c).await?),
+        ["basic-chat"] => ("Basic Chat", "", chat::chat("", "", "")),
+        ["pxpipe"] => ("PXPIPE", "Context compression", reports::pxpipe(c).await?),
         ["token-saver"] => {
-            ("Token Saver", "savings", "Compress prompts and outputs to save tokens", token_saver::render(c).await?)
+            ("Token Saver", "Send less text to the models, so that your limits last longer.", token_saver::render(c).await?)
         }
         ["settings", "pricing"] => (
             "Pricing Settings",
-            "payments",
             "Configure pricing rates for cost tracking and calculations",
             reports::pricing(c).await?,
         ),
-        ["translator"] => ("Translator", "translate", "Debug translation flow between formats", translator::render(c)),
+        ["translator"] => ("Translator", "Debug translation flow between formats", translator::render(c)),
         ["usage"] => (
-            "Usage & Analytics",
-            "bar_chart",
-            "Monitor your API usage, token consumption, and request logs",
+            "Usage",
+            "What was sent, to which model, and what it would have cost.",
             reports::usage(c).await?,
         ),
-        ["console-log"] => ("Console Log", "terminal", "Live server console output", console::render()),
+        ["console-log"] => ("Console Log", "What the server is doing right now.", console::render()),
         _ => return Ok(StatusCode::NOT_FOUND.into_response()),
     };
-    Ok(c.page(title, symbol, subtitle, content))
+    Ok(c.page(title, subtitle, content))
 }

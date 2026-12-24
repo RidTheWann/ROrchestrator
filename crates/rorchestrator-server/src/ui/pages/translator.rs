@@ -189,5 +189,5 @@ pub(in crate::ui) async fn submit(c: &Context, action: &str, f: &Form) -> Result
         _ => return Err("Unknown action".into()),
     }
     state.detect(c).await;
-    Ok(Some(c.page("Translator", "translate", "Debug translation flow between formats", page(&state))))
+    Ok(Some(c.page("Translator", "Debug translation flow between formats", page(&state))))
 }

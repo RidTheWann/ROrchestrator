@@ -9,7 +9,7 @@ fn button_class(variant: &str, size: &str) -> String {
         "outline" => "bg-transparent border border-border text-text-main hover:bg-black/[0.03] dark:hover:bg-white/[0.05]",
         "ghost" => "text-text-muted hover:bg-black/[0.04] dark:hover:bg-white/[0.06] hover:text-text-main",
         "danger" => "bg-red-600 hover:bg-red-700 text-white",
-        _ => "bg-[#e56a4a] hover:bg-[#c24a2f] text-white",
+        _ => "bg-action",
     };
     let size = if size == "sm" { "h-7 px-3 text-xs" } else { "h-9 px-4 text-sm" };
     format!(

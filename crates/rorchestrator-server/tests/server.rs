@@ -112,7 +112,7 @@ async fn sigterm_ends_the_server_even_with_an_open_stream() {
     assert_eq!(sse.status(),200);
     assert!(sse.headers()["content-type"].to_str().unwrap().starts_with("text/event-stream"));
     Command::new("kill").arg(s.child.id().to_string()).status().unwrap();
-    let start = Instant::now();
+    let start = std::time::Instant::now();
     let status = loop {
         if let Some(status) = s.child.try_wait().unwrap() {
             break status;
@@ -427,7 +427,10 @@ async fn native_dashboard_login_provision_and_oauth_callback() {
         assert_eq!(reply.status(), 303);
         token = reply.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
     }
-    let page = http.get(s.url("/dashboard")).header("cookie", &token).send().await.unwrap();
+    // The first page is the chat.
+    let first = http.get(s.url("/dashboard")).header("cookie", &token).send().await.unwrap();
+    assert_eq!((first.status().as_u16(), first.headers()["location"].to_str().unwrap()), (303, "/dashboard/agent"));
+    let page = http.get(s.url("/dashboard/endpoint")).header("cookie", &token).send().await.unwrap();
     assert_eq!(page.status(), 200);
     assert!(page.headers()["content-security-policy"].to_str().unwrap().contains("default-src 'none'"));
     let html = page.text().await.unwrap();
@@ -584,6 +587,152 @@ async fn provider_detail_persists_models_routing_and_account_edits() {
 }
 
 #[tokio::test]
+async fn token_saver_presets_and_views() {
+    let s = start(None, &[("INITIAL_PASSWORD", "test-only"), ("PATH", "")]).await;
+    let http = client(None);
+    let (_, session, _) = login(&http, &s, r#"{"password":"test-only"}"#).await;
+    let cookie = session["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let path = "/dashboard/token-saver";
+    let post = async |body: &str| {
+        http.post(s.url(path)).header("cookie", &cookie).header("origin", s.url(""))
+            .header("content-type", "application/x-www-form-urlencoded").body(body.to_owned()).send().await.unwrap()
+    };
+    let page = async |view: &str| {
+        let res = http.get(s.url(path)).header("cookie", format!("{cookie}{view}")).send().await.unwrap();
+        res.error_for_status().unwrap().text().await.unwrap()
+    };
+    let settings = async || {
+        let res = http.get(s.url("/api/settings")).header("cookie", &cookie).send().await.unwrap();
+        jsval::parse(&res.text().await.unwrap()).unwrap()
+    };
+    let chosen = |html: &str| -> Vec<String> {
+        html.split(r#"name="value" value=""#).skip(1).filter(|part| part.split('>').next().unwrap().contains(r#"aria-pressed="true""#))
+            .map(|part| part.split('"').next().unwrap().to_owned()).collect()
+    };
+
+    // The simple view comes first: presets, without the switch of every saver.
+    let basic = page("").await;
+    assert_eq!(chosen(&basic), ["basic", "essential"], "a fresh installation only has RTK");
+    for preset in ["off", "essential", "balanced", "strong", "maximum"] {
+        assert!(basic.contains(&format!(r#"name="value" value="{preset}""#)), "{preset}");
+    }
+    assert!(!basic.contains(r#"value="rtkEnabled""#) && !basic.contains("data-headroom"));
+
+    // The choice of the view is remembered.
+    let res = post("action=saver-view&value=advanced").await;
+    assert_eq!(res.status(), 303);
+    let view = res.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let advanced = page(&format!("; {view}")).await;
+    assert_eq!(chosen(&advanced), ["advanced"]);
+    assert!(advanced.contains(r#"value="rtkEnabled""#) && advanced.contains("data-headroom-extras"));
+    assert_eq!(post("action=saver-view&value=other").await.status(), 400);
+
+    // A preset sets every saver, and nothing else.
+    let other = json!({"reaAllowEnabled": true, "cavemanLevel": "wenyan"});
+    http.patch(s.url("/api/settings")).header("cookie", &cookie).body(other.to_string()).send().await.unwrap();
+    assert_eq!(chosen(&page("").await), ["basic", "essential"], "the level of a saver that is off does not count");
+    assert_eq!(post("action=saver-preset&value=maximum").await.status(), 303);
+    let now = settings().await;
+    for key in ["rtkEnabled", "headroomEnabled", "cavemanEnabled", "ponytailEnabled", "pxpipeEnabled", "reaAllowEnabled"] {
+        assert_eq!(now.at(key), &json!(true), "{key}");
+    }
+    assert_eq!((now.at("cavemanLevel"), now.at("ponytailLevel")), (&json!("ultra"), &json!("ultra")));
+    let html = page("").await;
+    assert_eq!(chosen(&html), ["basic", "maximum"]);
+    assert!(html.contains("data-headroom-setup"), "Headroom may still need its installation");
+    assert!(html.contains("REA allow"), "what else changes requests is named");
+
+    assert_eq!(post("action=saver-preset&value=off").await.status(), 303);
+    let now = settings().await;
+    for key in ["rtkEnabled", "headroomEnabled", "cavemanEnabled", "ponytailEnabled", "pxpipeEnabled"] {
+        assert_eq!(now.at(key), &json!(false), "{key}");
+    }
+    assert_eq!(now.at("cavemanLevel"), &json!("ultra"), "a saver that is off keeps its level");
+    assert_eq!(post("action=saver-preset&value=other").await.status(), 400);
+
+    // A mix of one's own belongs to no preset, and the page says so.
+    http.patch(s.url("/api/settings")).header("cookie", &cookie).body(r#"{"ponytailEnabled":true}"#).send().await.unwrap();
+    let html = page("").await;
+    assert_eq!(chosen(&html), ["basic"]);
+    assert!(html.contains("data-saver-custom") && html.contains("<b>Ponytail Ultra</b>"), "{html}");
+}
+
+#[tokio::test]
+async fn ready_made_combos_take_what_is_connected() {
+    let s = start(None, &[("INITIAL_PASSWORD", "test-only"), ("PATH", ""), ("RORCHESTRATOR_OFFLINE", "1")]).await;
+    let http = client(None);
+    let (_, session, _) = login(&http, &s, r#"{"password":"test-only"}"#).await;
+    let cookie = session["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let post = async |path: &str, body: &str| {
+        http.post(s.url(path)).header("cookie", &cookie).header("origin", s.url(""))
+            .header("content-type", "application/x-www-form-urlencoded").body(body.to_owned()).send().await.unwrap().status().as_u16()
+    };
+    let get = async |path: &str| http.get(s.url(path)).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+    let page = "/dashboard/combos";
+    let html = get(page).await;
+    assert!(html.contains("LMArena") && html.contains("https://swe-rebench.com/") && html.contains("2026-12-24"), "the sources are named");
+    assert_eq!(post(page, "action=combo-ready&id=coding").await, 400, "nothing is connected");
+
+    assert_eq!(post("/dashboard/providers/openai", "action=account&id=openai&name=Test&apiKey=synthetic-key").await, 303);
+    assert_eq!(post(page, "action=combo-ready&id=coding").await, 303);
+    let combo = async || {
+        let all = jsval::parse(&get("/api/combos").await).unwrap();
+        let found: Vec<Value> = all.at("combos").items().iter().filter(|c| c.at("name").eq_str("best-coding")).cloned().collect();
+        assert_eq!(found.len(), 1, "{all}");
+        found[0].at("models").items().iter().map(|m| m.text().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(combo().await, ["openai/gpt-6.3-astra"]);
+    // Again: the same combo with what is there now, not a second one.
+    assert_eq!(post("/dashboard/providers/gemini", "action=account&id=gemini&name=Test&apiKey=synthetic-key").await, 303);
+    assert_eq!(post(page, "action=combo-ready&id=coding").await, 303);
+    assert_eq!(combo().await.first().map(String::as_str), Some("openai/gpt-6.3-astra"));
+    assert_eq!(post(page, "action=combo-ready&id=nonsense").await, 400);
+}
+
+#[tokio::test]
+async fn looks_are_plain_until_chosen_and_the_wallpaper_is_private() {
+    let s = start(None, &[("INITIAL_PASSWORD", "test-only"), ("PATH", "")]).await;
+    let http = client(None);
+    let (_, session, _) = login(&http, &s, r#"{"password":"test-only"}"#).await;
+    let cookie = session["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let page = async |path: &str| http.get(s.url(path)).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+    let choose = async |body: &str| {
+        http.post(s.url("/dashboard/usage")).header("cookie", &cookie).header("origin", s.url(""))
+            .header("content-type", "application/x-www-form-urlencoded").body(format!("action=look&{body}")).send().await.unwrap()
+    };
+    let html = page("/dashboard/usage").await;
+    assert!(html.contains(r#"data-look="plain""#) && !html.contains(r#"class="scene"#) && !html.contains(r#"class="pet""#), "{html}");
+
+    let res = choose("theme=forest&pet=cat&mode=dark").await;
+    assert_eq!(res.status(), 303);
+    assert!(res.headers()["set-cookie"].to_str().unwrap().starts_with("dashboard_theme=dark"));
+    let html = page("/dashboard/usage").await;
+    assert!(html.contains(r#"data-look="forest""#) && html.contains(r#"class="scene""#) && html.contains(r#"data-pet="cat""#));
+    for wrong in ["theme=%22%3E%3Cscript%3E", "pet=dragon", "effects=none", "wallpaper=..%2Fsecret"] {
+        assert_eq!(choose(wrong).await.status(), 400, "{wrong}");
+    }
+
+    // Only pictures, only for somebody who is signed in, and never on the sign-in page.
+    let send = async |cookie: &str, body: &'static [u8]| {
+        http.put(s.url("/api/wallpaper")).header("cookie", cookie).body(body).send().await.unwrap().status().as_u16()
+    };
+    const PICTURE: &[u8] = b"RIFF\x04\0\0\0WEBPVP8 synthetic";
+    assert_eq!(send("", PICTURE).await, 401);
+    assert_eq!(send(&cookie, b"<svg onload=alert(1)>").await, 400);
+    assert_eq!(send(&cookie, PICTURE).await, 200);
+    assert_eq!(http.get(s.url("/api/wallpaper")).send().await.unwrap().status(), 401);
+    let got = http.get(s.url("/api/wallpaper")).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!((got.headers()["content-type"].to_str().unwrap(), got.headers()["x-content-type-options"].to_str().unwrap()), ("image/webp", "nosniff"));
+    assert_eq!(choose("wallpaper=own").await.status(), 303);
+    assert!(page("/dashboard/usage").await.contains("/api/wallpaper?part=soft"));
+    let gate = http.get(s.url("/login")).send().await.unwrap().text().await.unwrap();
+    assert!(gate.contains(r#"data-look="forest""#) && !gate.contains("/api/wallpaper"));
+    let gone = http.delete(s.url("/api/wallpaper")).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(gone.status(), 200);
+    assert!(!page("/dashboard/usage").await.contains("/api/wallpaper"));
+}
+
+#[tokio::test]
 async fn cli_tool_form_offers_keys_by_name() {
     let s = start_with(None, |c, dir| {
         c.env("INITIAL_PASSWORD", "native-test").env("HOME", dir).env("USERPROFILE", dir).env("PATH", "");
@@ -692,6 +841,7 @@ async fn reference_pages_and_media_forms() {
         let html = res.text().await.unwrap();
         match template {
             "/" => assert_eq!(status, 307),
+            "/dashboard" => assert_eq!(status, 303),
             "/callback" => assert!(status == 400 && html.contains("Missing OAuth state")),
             _ => assert_eq!(status, 200, "{path}"),
         }
@@ -771,7 +921,7 @@ async fn reference_pages_and_media_forms() {
     assert!(!html.contains("provider-only") && !html.contains(secret));
     let restrict = format!("action=edit-key&id={key_id}&name=test&access=Restricted&allow=&limit=&expiresAt=");
     assert_eq!(form("/dashboard", restrict).await.status(), 303);
-    assert!(get("/dashboard").await.text().await.unwrap().contains("No models"));
+    assert!(get("/dashboard/endpoint").await.text().await.unwrap().contains("No models"));
     let denied = form(&path, test).await;
     assert_eq!(denied.status(), 400);
     assert!(denied.text().await.unwrap().contains("not allowed"));

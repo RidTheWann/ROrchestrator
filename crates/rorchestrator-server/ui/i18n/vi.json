@@ -398,5 +398,13 @@
   "Restart failed": "Khởi động lại thất bại",
   "Install failed": "Cài đặt thất bại",
   "Failed to start proxy": "Khởi động proxy thất bại",
-  "extras status failed": "Lấy trạng thái gói bổ trợ thất bại"
+  "extras status failed": "Lấy trạng thái gói bổ trợ thất bại",
+  "Chat": "Trò chuyện",
+  "Connect": "Kết nối",
+  "Tools": "Công cụ",
+  "AI accounts": "Tài khoản AI",
+  "Address and keys": "Địa chỉ và khóa",
+  "Apps": "Ứng dụng",
+  "Limits": "Hạn mức",
+  "Appearance": "Giao diện"
 }
