@@ -45,7 +45,6 @@ ROrchestrator is a fork of [9Router](https://github.com/decolua/9router) by deco
 - **MITM** requests of Antigravity that are mapped to another provider get an answer instead of error 501.
 - Custom providers appear under their name and prefix instead of their internal ID.
 - Healthy connections come first on provider cards. An API key with an empty restricted model list now shows “No models”. Editing a key sends only the changed settings.
-- Reserved the web-login path for capability discovery. Browser sessions remain unavailable in this build.
 - **Claude Code** settings keep the Exa MCP server and the auto-compact window when they are saved from the dashboard.
 - **Windows** builds send the Codex instructions with the same line endings as on Linux.
 - **Tests** stay on this computer with `RORCHESTRATOR_OFFLINE=1` in debug builds.
