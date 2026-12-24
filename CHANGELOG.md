@@ -2,6 +2,7 @@
 
 ## Features
 - **Chats** can be deleted from the list at the side, with the button that appears on each one.
+- **Agent Chat** knows the computer it works on, with [RGEcosystem](https://github.com/RidTheWann/RGEcosystem) built in: the model is told the system, the shell, the tools and the kind of project. A command that cannot work in that shell goes back to it before you are asked, and errors that come from the computer are explained. It never permits a command, and can be switched off under **Extensions → Plugins**.
 - **Effort**: the page of a service offers the levels that its models really have, up to **max** and **ultra**, instead of stopping at high. GPT-6 on Codex has the levels that OpenAI lists. "Ultra" is sent as the highest effort, as Codex does it.
 - **Sign-in** goes on by itself when the service has answered. An address or a code can be pasted, for example when the dashboard is open on another computer.
 - **Accounts** show how they are doing: working, having a break, or what is wrong. **Sign in again** renews an account in place.
@@ -75,6 +76,8 @@
 - `HOSTNAME` only sets the address to listen on when it is an IP address or `localhost`. Many Linux systems put the name of the computer there.
 - `rorchestrator connect` accepts `host:20128` and a copied dashboard link, uses the model that the server has for each tool, and keeps a copy of every file as it was before (`.bak-rorchestrator`).
 - **MITM** names the program that uses port 443 and can end it after a question.
+- `/v1/models/info` names the address that works for web fetch, `/v1/web/fetch`.
+- The documents and the skills for other agents match the program again: menu names, services, example models, and what a sign-in, Docker and transcription need.
 - The menu in the terminal tells when there is a new version. **Hide to Tray** no longer needs `--host 127.0.0.1`: it asks first when other devices would lose the connection. When the desktop program is missing, it says where to get it.
 
 # ROrchestrator 1.0.1 (2026-12-24)

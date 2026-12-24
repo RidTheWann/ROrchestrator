@@ -1,0 +1,35 @@
+# id	scope	needs	on	match	unless	message
+ps-chain	ps51	-	code	&&|\|\|	-	Windows PowerShell 5.1 has no && or ||. Chain with: A; if ($LASTEXITCODE -eq 0) { B }
+ps-env-prefix	ps	-	code	@S[A-Z_][A-Z0-9_]*=[^ \t\n;|&{(]*[ \t]+[a-z./]	@[{]	PowerShell has no NAME=value prefix. Use: $env:NAME='value'; command; Remove-Item Env:NAME. With cargo: cargo --config "env.NAME='value'" run
+ps-export	ps	-	code	@S(export|unset)[ \t]+[A-Za-z_]	-	PowerShell has no export/unset. Use: $env:NAME='value' to set, Remove-Item Env:NAME to clear
+ps-devnull	pswin	-	code	>[ \t]*/dev/null	-	/dev/null does not exist in PowerShell on Windows. Use: command *> $null (everything) or command 2>$null (errors only)
+ps-heredoc	ps	-	code	<<-?[ \t]*['"A-Za-z_]	-	PowerShell has no << heredoc. Create the file with your file-writing tool, or use a here-string: @' on its own line, the text, then '@ at the start of a line
+ps-rm-rf	pswin	-	code	@C(rm|rmdir|del|ri)[ \t]+([^;|&\n]*[ \t])?-(rf|fr|Rf|fR|rfv)@E	-	rm is Remove-Item here and rejects bundled flags. Use: Remove-Item PATH -Recurse -Force. For Rust build output: cargo clean
+ps-ls-flags	pswin	-	code	@C(ls|dir)[ \t]+([^;|&\n]*[ \t])?-(l|la|al|lah|lha|alh|ltr|lt|lh)@E	-	ls is Get-ChildItem here and rejects these flags. Use: Get-ChildItem PATH -Force
+ps-source	ps	-	code	@Ssource[ \t]	-	PowerShell has no source. Use: . .\script.ps1. For cargo after a fresh install: $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path". For a Python venv call .venv\Scripts\python.exe directly
+ps-sh-syntax	ps	-	code	@C(if|while|elif)[ \t]+!?[ \t]*\[|@Cfor[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in[ \t]	-	This is sh syntax. PowerShell uses: if (Test-Path f) { ... } and foreach ($x in $list) { ... }
+ps51-web	ps51	-	code	@C(curl|wget|iwr|Invoke-WebRequest|invoke-webrequest)[ \t]	-[Uu]se[Bb]	In Windows PowerShell 5.1 curl and wget are Invoke-WebRequest, which rejects curl options and can stop at a confirmation prompt. Use: curl.exe -fsSL URL -o FILE, or Invoke-WebRequest URL -UseBasicParsing -OutFile FILE
+ps51-lost-quotes	ps51	-	raw	(^|[;|\n{][ \t]*)(git|gh)[ \t][^;|\n']*(-m|-b|-t|--message|--body|--title)[ \t=]*'([^'\n]*[^'\\\n])?"	-	Windows PowerShell 5.1 drops double quotes inside an argument to a program, so the text would be saved without them. Write the text to a file with your file-writing tool and use: git commit -F FILE (gh: --body-file FILE)
+ps7-extra-backslash	ps7	-	raw	(^|[;|&\n{][ \t]*)(git|gh)[ \t][^;|\n']*(-m|-b|-t|--message|--body|--title)[ \t=]*'[^'\n]*\\"	-	PowerShell 7 passes double quotes through unchanged, so the backslashes would end up in the text. Write plain " inside the single quotes
+sh-nul	posix	-	code	>[ \t]*(nul|NUL)@E	-	In this shell > nul creates a real file named nul (on Windows it then breaks git add). Use: > /dev/null
+gb-slash-switch	gitbash	pathconv	code	@C(taskkill|tasklist|findstr|icacls|schtasks|reg|robocopy|xcopy|attrib|ipconfig|shutdown|netsh)(\.exe)?[ \t]+([^;|&\n]*[ \t])?/[A-Za-z?]+@E	MSYS_NO_PATHCONV=|MSYS2_ARG_CONV_EXCL=	Git Bash rewrites /switch into a Windows path. Double the slash: taskkill //PID 123 //F. Or prefix the command with MSYS_NO_PATHCONV=1, or use the PowerShell tool if you have one
+gb-cmd-c	gitbash	pathconv	code	@Ccmd(\.exe)?[ \t]+/[A-Za-z]@E	MSYS_NO_PATHCONV=|MSYS2_ARG_CONV_EXCL=	Git Bash rewrites /c into a drive path, so cmd opens without running anything. Use: cmd //c "..."
+sh-cmdlet	posix	-	code	@C(Get|Set|New|Remove|Select|Start|Stop|Test|Copy|Move|Write|Out|Measure|Where|ForEach|Invoke|Expand|Compress|Join|Split|Resolve|Import|Export|ConvertFrom|ConvertTo)-[A-Z][A-Za-z]+@E	-	This tool runs a Unix-style shell, not PowerShell, so cmdlets do not exist here. Use the Unix form, or the PowerShell tool if you have one
+sh-psenv	posix	-	code	@S\$env:[A-Za-z_]	-	This tool runs a Unix-style shell, not PowerShell. Use: NAME=value command
+zsh-option-glob	zsh	-	code	[ \t]--?[A-Za-z][A-Za-z-]*=[^ \t\n;|&'"\\]*[*?]	-	zsh expands this unquoted pattern itself and aborts with 'no matches found'. Quote it: --include='*.rs'
+zsh-find-glob	zsh	-	code	@Cfind[ \t][^;|&\n]*-i?(name|path|wholename)[ \t]+[^ \t\n;|&'"\\]*[*?]	-	zsh expands this unquoted pattern before find sees it. Quote it: find . -name '*.rs'
+zsh-equals	zsheq	-	code	@Cecho[ \t]+([^;|&\n]*[ \t])?=[^ \t\n;|&)]	-	zsh treats a word starting with = as a command lookup and aborts the rest of the line. Quote it: echo '====='
+zsh-test-eq	zsheq	-	code	(^|[^[])\[[ \t]+[^]\n]*[ \t]==[ \t]	-	In zsh == inside [ ] fails with '= not found'. Use a single =: [ "$a" = "$b" ]
+zsh-status	zsh	-	code	@Sstatus=	-	status is read-only in zsh. Use another name: rc=$(command)
+zsh-path	zsh	-	code	@Cfor[ \t]+path[ \t]+in[ \t]|@Spath=[^(]|@Cread[ \t]+(-r[ \t]+)?path@E	-	In zsh the variable path is tied to PATH, so later commands stop being found. Use another name, for example p or file
+no-mapfile	zsh,bash32	-	code	@C(mapfile|readarray)@E	-	mapfile/readarray does not exist in this shell. Use: while IFS= read -r line; do ...; done < file
+no-case-mod	zsh,bash32	-	code	\$[{][A-Za-z_][A-Za-z0-9_]*(,,|\^\^)[}]	-	${v,,} and ${v^^} do not exist in this shell. Use: printf '%s' "$v" | tr '[:upper:]' '[:lower:]'
+zsh-pipestatus	zsh	-	code	\$[{]?PIPESTATUS	-	PIPESTATUS is empty in zsh. Put set -o pipefail; before the pipeline, or use $pipestatus[1]
+bsd-sed-i	bsd	-	code	@Csed[ \t]+([^;|&\n]*[ \t])?-i(''|"")?[ \t]+(-[A-Za-z]|'Q|"Q|[^ \t\n'"-])	-	macOS sed needs a backup suffix after -i; without it sed fails or leaves a stray copy. Use: sed -i.bak 's/a/b/' FILE && rm FILE.bak, or your edit tool
+bsd-date-d	bsd	-	raw	(^|[;&|({`\n][ \t]*)date[ \t]+(-u[ \t]+)?(-d|--date)	-	macOS date has no -d. Use: date -v-1d +%F (relative), date -r EPOCH, or date -j -f FORMAT VALUE +FORMAT
+bsd-stat-c	bsd	-	raw	(^|[;&|({`\n][ \t]*)stat[ \t]+([^;|&)\n]*[ \t])?(-c|--format|--printf)	-	macOS stat has no -c. Use: stat -f %z FILE (size), stat -f %m FILE (mtime), or wc -c < FILE
+bsd-head-neg	bsd	-	code	head[ \t]+-[nc][ \t]*-[0-9]	-	macOS head has no negative counts. To drop the last line use: sed '$d'
+bsd-find-printf	bsd	-	code	@Cfind[ \t][^;|&\n]*-printf	-	macOS find has no -printf. Use: find . -type f -exec stat -f '%z %N' {} +
+bsd-xargs-d	bsd	-	code	xargs[ \t]+(-[0-9A-Zrt]+[ \t]+)*-d	-	macOS xargs has no -d. Use: tr '\n' '\0' | xargs -0 command
+no-nproc	posix	missing:nproc	raw	\$\(nproc|`nproc	-	nproc does not exist here, so -j$(nproc) becomes -j with no limit. Use: $(getconf _NPROCESSORS_ONLN)
+no-timeout	posix	missing:timeout	code	@Ctimeout[ \t]+(-[^ \t]+[ \t]+)*[0-9]	-	timeout does not exist here, so the wrapped command would never run. Run the command directly and use your shell tool's own timeout setting

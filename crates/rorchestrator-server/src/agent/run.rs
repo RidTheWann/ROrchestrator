@@ -3,6 +3,7 @@
 use super::chats::{Answer, Chat, Input, Undo};
 use super::extensions::{self, Catalog};
 use super::mcp::{self, Connection};
+use super::rgecosystem::Help;
 use super::tools::{self, Done, Permit};
 use super::{enhance, files};
 use crate::api::system::process::{command, output, which};
@@ -144,7 +145,7 @@ fn take(reply: &mut Reply, delta: &Value, finish: &Value, usage: &Value, show: &
 }
 
 /// What the model is told before the conversation.
-async fn system(folder: Option<&Path>, mode: &str, catalog: &Catalog, local: bool) -> String {
+async fn system(folder: Option<&Path>, mode: &str, catalog: &Catalog, help: Option<&Help>, local: bool) -> String {
     let mut out = SYSTEM.to_string();
     out += "\n# Where you are\n\n";
     out += &format!("- Date: {}\n", jsval::date::now_iso().chars().take(10).collect::<String>());
@@ -157,6 +158,9 @@ async fn system(folder: Option<&Path>, mode: &str, catalog: &Catalog, local: boo
                 if let Some(branch) = output(c, Duration::from_secs(3)).await {
                     out += &format!("- Git branch: {}\n", branch.trim());
                 }
+            }
+            if let Some(help) = help {
+                out += &format!("\n# This computer\n\n{}", help.card);
             }
             let mut used = 0;
             for name in enhance::GUIDES {
@@ -353,7 +357,15 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
         return Err(format!("The working folder is not there any more: {}", f.display()));
     }
     let key = key(&key_id)?;
-    let catalog = if local { extensions::scan(folder.clone()).await } else { Catalog::default() };
+    let mut catalog = if local { extensions::scan(folder.clone()).await } else { Catalog::default() };
+    let help = match &folder {
+        Some(f) if catalog.helps_with_shell() => Some(Help::new(f, catalog.skills.iter().any(|s| s.on && s.is_built_in())).await),
+        _ => None,
+    };
+    if folder.is_none() {
+        // It is about commands, and there are none.
+        catalog.skills.retain(|s| !s.is_built_in());
+    }
     let wanted: Vec<_> = catalog.servers.iter().filter(|s| s.on).collect();
     let servers: Vec<Arc<Connection>> = join_all(wanted.iter().map(|s| async move { (s, mcp::connect(s, false).await) }))
         .await
@@ -364,7 +376,7 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
     for _ in 0..MAX_STEPS {
         take_queue(chat);
         let mode = chat.with(|l| l.thread.mode.clone());
-        let intro = system(folder.as_deref(), &mode, &catalog, local).await;
+        let intro = system(folder.as_deref(), &mode, &catalog, help.as_ref(), local).await;
         let (list, remote) = tools::list(folder.is_some(), &mode, &catalog, &servers);
         let extra = intro.len() + stringify(&Value::Array(list.clone())).len();
         compact(chat, &model, key.as_deref(), extra, false).await?;
@@ -427,7 +439,7 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
 
         let mut pictures = Vec::new();
         for (id, name, args) in &calls {
-            let done = call(chat, folder.as_deref(), &mode, &catalog, &remote, id, name, args).await;
+            let done = call(chat, folder.as_deref(), &mode, &catalog, help.as_ref(), &remote, id, name, args).await;
             pictures.extend(done.images.iter().map(|i| json!({"type": "image_url", "image_url": {"url": i}})));
             chat.with(|l| l.thread.messages.push(json!({"role": "tool", "tool_call_id": id, "content": tools::shorten(&done.text, 60_000)})));
         }
@@ -499,7 +511,7 @@ fn shown(name: &str, args: &Value) -> Value {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog, remote: &tools::Remote, id: &str, name: &str, args: &str) -> Done {
+async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog, help: Option<&Help>, remote: &tools::Remote, id: &str, name: &str, args: &str) -> Done {
     let mut started = now_ms();
     let parsed = if args.trim().is_empty() { Some(json!({})) } else { jsval::parse(args).filter(Value::is_object) };
     let Some(args) = parsed else {
@@ -549,6 +561,13 @@ async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog,
         chat.push(item);
         return Done::error(why);
     }
+    // It would only fail, so nobody has to be asked.
+    if let Some(why) = help.filter(|_| name == "run_command").and_then(|h| h.refusal(args.at("command").text())) {
+        item.set("state", "denied");
+        item.set("output", why.clone());
+        chat.push(item);
+        return Done::error(why);
+    }
     let i = if let Permit::Ask { key, why } = permit {
         item.set("state", "waiting");
         item.set("why", why);
@@ -587,7 +606,7 @@ async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog,
     let mut seen = chat.with(|l| std::mem::take(&mut l.seen));
     let roots = chat.with(|l| l.roots.clone());
     let none = || Done::error("Choose a working folder first");
-    let done = match (name, folder) {
+    let mut done = match (name, folder) {
         ("read_file", _) => tools::read_file(folder, &roots, &args, &mut seen),
         ("find_files", Some(f)) => tools::find_files(f, &args).await,
         ("search", Some(f)) => tools::search(f, &args).await,
@@ -623,6 +642,14 @@ async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog,
             None => Done::error(format!("There is no tool {name}")),
         },
     };
+    let broke = match name {
+        "run_command" => done.failed,
+        "command_output" => re!(r"\(Ended with exit code (?!0\))").test(&done.text),
+        _ => false,
+    };
+    if let Some(why) = help.filter(|_| broke).and_then(|h| h.explain(&done.text)) {
+        done.text += &format!("\n\n{why}");
+    }
     chat.with(|l| {
         l.seen = seen;
         if let Some((path, before)) = &done.before {

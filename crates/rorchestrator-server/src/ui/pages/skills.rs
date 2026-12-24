@@ -9,9 +9,9 @@ const RAW: &str = "https://raw.githubusercontent.com/RidTheWann/ROrchestrator/re
 const SKILLS: [(&str, &str, &str, &str, &str); 9] = [
     ("rorchestrator", "ROrchestrator (Entry)", "Setup + index of all capabilities. Start here — covers base URL, auth, model discovery, and links to every capability skill.", "", "hub"),
     ("rorchestrator-chat", "Chat", "Chat / code-gen via OpenAI or Anthropic format with streaming.", "/v1/chat/completions", "chat"),
-    ("rorchestrator-image", "Image Generation", "Text-to-image via DALL-E, Imagen, FLUX, MiniMax, SDWebUI…", "/v1/images/generations", "image"),
+    ("rorchestrator-image", "Image Generation", "Text-to-image via GPT Image, Gemini, FLUX, MiniMax, SDWebUI…", "/v1/images/generations", "image"),
     ("rorchestrator-video", "Video Generation", "Text-to-video and image-to-video, with jobs that run in the background.", "/v1/videos/generations", "movie"),
-    ("rorchestrator-tts", "Text-to-Speech", "OpenAI / ElevenLabs / Edge / Google / Deepgram voices.", "/v1/audio/speech", "record_voice_over"),
+    ("rorchestrator-tts", "Text-to-Speech", "OpenAI / ElevenLabs / Gemini / Edge / Google / MiniMax voices.", "/v1/audio/speech", "record_voice_over"),
     ("rorchestrator-stt", "Speech-to-Text", "Transcribe audio via OpenAI Whisper, Groq, Gemini, Deepgram, AssemblyAI…", "/v1/audio/transcriptions", "mic"),
     ("rorchestrator-embeddings", "Embeddings", "Vectors for RAG / semantic search via OpenAI, Gemini, Mistral…", "/v1/embeddings", "scatter_plot"),
     ("rorchestrator-web-search", "Web Search", "Web and X search via Tavily / Exa / Brave / Serper / SearXNG / Google PSE / You.com / Xquik.", "/v1/search", "search"),
@@ -55,6 +55,10 @@ pub(in crate::ui) fn skills() -> String {
     html += "</div>";
     html += &card(&format!(
         r#"<div class="flex items-center justify-between gap-3 flex-wrap"><div><h2 class="text-sm font-semibold text-text-main">More on GitHub</h2><p class="text-xs text-text-muted mt-0.5">Browse source, README, and examples.</p></div><a href="{REPO}/tree/main/skills" target="_blank" rel="noopener noreferrer" class="text-sm text-primary hover:underline inline-flex items-center gap-1">{}<span>View on GitHub</span></a></div>"#,
+        symbol("open_in_new", "text-[16px]")
+    ));
+    html += &card(&format!(
+        r#"<div class="flex items-center justify-between gap-3 flex-wrap"><div class="min-w-0 flex-1"><h2 class="text-sm font-semibold text-text-main">For other agents</h2><p class="text-xs text-text-muted mt-0.5">RGEcosystem makes Claude Code, Codex and others use the commands that work on your computer. Agent Chat has it built in.</p></div><a href="https://github.com/RidTheWann/RGEcosystem#install" target="_blank" rel="noopener noreferrer" class="text-sm text-primary hover:underline inline-flex items-center gap-1">{}<span>View on GitHub</span></a></div>"#,
         symbol("open_in_new", "text-[16px]")
     ));
     html + "</div>"

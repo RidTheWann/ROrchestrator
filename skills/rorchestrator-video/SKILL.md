@@ -1,13 +1,13 @@
 ---
 name: rorchestrator-video
-description: Generate videos via ROrchestrator /v1/videos/generations using xAI Grok Imagine (grok-imagine-video). Async job flow - submit, poll request_id until done, download MP4. Use when the user wants to create, generate, or render a video, text-to-video (txt2vid), or image-to-video.
+description: Generate videos via ROrchestrator /v1/videos/generations using xAI Grok Imagine, Google Veo on Vertex, or video models of OpenRouter. Async job flow - submit, poll request_id until done, download MP4. Use when the user wants to create, generate, or render a video, text-to-video (txt2vid), or image-to-video.
 ---
 
-# ROrchestrator — Video Generation (xAI Grok Imagine)
+# ROrchestrator — Video Generation
 
 Requires `RORCHESTRATOR_URL` (and `RORCHESTRATOR_KEY` if auth enabled). See https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/skills/rorchestrator/SKILL.md for setup.
 
-Requires a connected **xAI account** in the ROrchestrator dashboard — either **Grok Build OAuth** (SuperGrok / X Premium+ subscription sign-in) or a direct **xAI API key** from console.x.ai. The two are separate auth types with separate billing; the dashboard shows which one each connection uses.
+The examples use xAI Grok Imagine; [other services](#other-services) are listed below. They need a connected **xAI account** in the ROrchestrator dashboard — either **Grok Build OAuth** (SuperGrok / X Premium+ subscription sign-in) or a direct **xAI API key** from console.x.ai. The two are separate auth types with separate billing; the dashboard shows which one each connection uses.
 
 ## Endpoints (async job flow)
 
@@ -56,6 +56,16 @@ curl "$RORCHESTRATOR_URL/v1/videos/abc123" \
 ```
 
 Download: fetch `video.url` from the `done` response.
+
+## Other services
+
+| `model` | Notes |
+|---|---|
+| `openrouter/google/veo-3.1`, `openrouter/openai/sora-2-pro`, `openrouter/bytedance/seedance-2.0` | Needs an OpenRouter key |
+| `vertex/veo-3.1-generate-preview`, `vertex/veo-3.1-fast-generate-preview` | Also takes `negative_prompt`, `seed`, `storage_uri`, `generate_audio` |
+| Web sessions (`grok-web`, `muse-web`, `uc-web`) and `veoaifree-web` | No job: the answer comes with the finished video |
+
+`/v1/models/info?id=<model>` lists the fields of a model. `edits` and `extensions` are those of xAI. Combos cannot make videos.
 
 ## CLI one-shot
 

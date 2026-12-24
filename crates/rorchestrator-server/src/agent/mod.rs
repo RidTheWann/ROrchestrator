@@ -11,6 +11,7 @@ mod enhance;
 mod extensions;
 mod files;
 mod mcp;
+mod rgecosystem;
 mod run;
 mod tools;
 

@@ -187,7 +187,7 @@ const AgentPanels = (() => {
     };
     function row(kind, e) {
       const about = [];
-      if (e.description) about.push(el("p", skip, e.description));
+      if (e.description) about.push(el("p", e.builtIn ? {} : skip, e.description));
       if (kind === "servers") {
         about.push(el("p", skip, el("code", {}, e.what)));
         const s = e.status;

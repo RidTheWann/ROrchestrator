@@ -1,0 +1,1 @@
+- A pipe such as `cargo test | tail` reports the exit code of `tail`. Start with `set -o pipefail;` to keep the real one.

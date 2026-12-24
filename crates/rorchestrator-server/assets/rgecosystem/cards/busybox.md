@@ -1,0 +1,3 @@
+- `grep` has no `-P`, `--include` or `--exclude-dir`; combine `find . -name '*.rs' -exec grep -n PATTERN {} +`.
+- `find` has no `-printf`; `date -d` accepts only fixed formats such as `@EPOCH` or `YYYY-MM-DD hh:mm`.
+- Packages: `apk add`. Programs built for glibc usually do not start on Alpine (musl).

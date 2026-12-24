@@ -1,6 +1,6 @@
 ---
 name: rorchestrator-web-fetch
-description: Fetch URL → markdown / text / HTML via ROrchestrator /v1/web/fetch using Ollama Cloud / Firecrawl / Jina Reader / Tavily Extract / Exa Contents. Use when the user wants to scrape a webpage, extract URL content, read article, or convert a URL to markdown.
+description: Fetch URL → markdown / text / HTML via ROrchestrator /v1/web/fetch using Ollama Cloud / Firecrawl / Jina Reader / Tavily Extract / Exa Contents / TinyFish. Use when the user wants to scrape a webpage, extract URL content, read article, or convert a URL to markdown.
 ---
 
 # ROrchestrator — Web Fetch
@@ -15,7 +15,7 @@ curl $RORCHESTRATOR_URL/v1/models/web | jq '.data[] | select(.kind=="webFetch") 
 curl "$RORCHESTRATOR_URL/v1/models/info?id=firecrawl/fetch"
 ```
 
-IDs end in `/fetch` (e.g. `firecrawl/fetch`, `jina/fetch`). `fetch-combo` chains providers with auto-fallback.
+IDs end in `/fetch` (e.g. `firecrawl/fetch`, `jina-reader/fetch`). A combo for web fetch chains providers with auto-fallback; use its name as `model`.
 
 ## Endpoint
 
@@ -73,7 +73,6 @@ curl -X POST $RORCHESTRATOR_URL/v1/web/fetch \
   -d '{"model":"ollama","url":"https://example.com","format":"markdown"}'
 ```
 
-
 JS:
 
 ```js
@@ -82,8 +81,8 @@ const r = await fetch(`${process.env.RORCHESTRATOR_URL}/v1/web/fetch`, {
   headers: { "Authorization": `Bearer ${process.env.RORCHESTRATOR_KEY}`, "Content-Type": "application/json" },
   body: JSON.stringify({ model: "fetch-combo", url: "https://example.com", format: "markdown", max_characters: 5000 }),
 });
-const { data } = await r.json();
-console.log(data.title, data.content.length);
+const page = await r.json();
+console.log(page.title, page.content.text.length);
 ```
 
 ## Response shape
@@ -101,7 +100,7 @@ console.log(data.title, data.content.length);
 }
 ```
 
-`links` is included when the upstream provider returns discovered page links (currently Ollama Cloud).
+`links` is included when the upstream provider returns discovered page links (currently Ollama Cloud and TinyFish).
 
 ## Provider quirks
 
@@ -112,3 +111,4 @@ console.log(data.title, data.content.length);
 | `tavily` | Bearer | Bulk extract; returns `raw_content` |
 | `exa` | `x-api-key` | Pre-indexed pages; fast text extraction |
 | `ollama` | Bearer | Markdown plus page title and discovered links; uses the Ollama Cloud key |
+| `tinyfish` | `X-API-Key` | Author, date and language of the page, and its links |

@@ -1,0 +1,5 @@
+- See errors: `cargo check -q --message-format short`. Test: `cargo test -q`, one crate with `-p NAME`. Lint: `cargo clippy`. Format: `cargo fmt`.
+- Run: `cargo run --bin NAME -- ARGS` instead of a path under `target`.
+- Clean: `cargo clean`. Dependencies: `cargo add NAME`, `cargo remove NAME`.
+- Environment variable in any shell: `cargo --config "env.RUST_LOG='debug'" run`
+- Run cargo without a pipe when you need to know whether it passed.

@@ -479,7 +479,8 @@ fn model_info(alias: &str, provider: &str, model: &Value, kind: &str) -> Value {
         "stt" => Some("/v1/audio/transcriptions"),
         "embedding" => Some("/v1/embeddings"),
         "webSearch" => Some("/v1/search"),
-        "webFetch" => Some("/v1/fetch"),
+        // `/v1/fetch` in the JS, where there is no such route.
+        "webFetch" => Some("/v1/web/fetch"),
         _ => None,
     };
     let mut out = jsval::json!({
