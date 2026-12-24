@@ -57,13 +57,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
-      # The Tauri program and the compiled dependencies take most of the time.
+      # The Tauri program and the compiled dependencies take most of the time. `!` only leaves out
+      # what another line names itself, so `release/*` is needed to keep old installers out.
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/bin/cargo-tauri*
             ~/.cargo/registry
-            desktop/target
+            desktop/target/release/*
             !desktop/target/release/bundle
           key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.TAURI_CLI }}-${{ hashFiles('desktop/Cargo.lock') }}
           restore-keys: desktop-${{ runner.os }}-${{ runner.arch }}-${{ env.TAURI_CLI }}-
@@ -108,10 +109,21 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
           path: files
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "ROrchestrator ${GITHUB_REF_NAME#v}" --generate-notes $(find files -type f)
+      # The notes are the part of CHANGELOG.md under "# ROrchestrator <version>".
+      - name: Draft release
+        run: |
+          title="ROrchestrator ${GITHUB_REF_NAME#v}"
+          awk -v title="# $title" '/^# / { found = $0 == title || index($0, title " ") == 1; next } found' CHANGELOG.md > notes.md
+          notes=(--notes-file notes.md)
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::warning::CHANGELOG.md has no part for $title. GitHub writes the notes of this draft."
+            notes=(--generate-notes)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$title" "${notes[@]}" $(find files -type f)
         env:
           GH_TOKEN: ${{ github.token }}

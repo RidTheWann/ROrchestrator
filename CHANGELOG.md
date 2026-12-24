@@ -1,3 +1,8 @@
+# Unreleased
+
+## Fixes
+- The page of a release has only the installers of its own version, and tells what is new.
+
 # ROrchestrator 1.0.0 (2026-12-24)
 
 ROrchestrator is a fork of [9Router](https://github.com/decolua/9router) by decolua and contributors, used under the MIT license. The entries from v0.6.5 down are the change log of 9Router.
