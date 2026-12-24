@@ -1,4 +1,7 @@
 FROM rust:1-slim-bookworm AS builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nasm cmake perl libclang-dev clang \
+    && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=bind,target=/build \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/tmp/target \

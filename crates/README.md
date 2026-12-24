@@ -3,9 +3,10 @@
 ## Build and run
 
 The [root README](../README.md#run-the-server) covers startup, passwords, relative
-`DATA_DIR` upgrades and backups. Run `cargo build --release --locked -p rorchestrator-server`.
+`DATA_DIR` upgrades, backups and BoringSSL build prerequisites (`cmake`, `perl`, `nasm`,
+`libclang`/`clang`). Run `cargo build --release --locked -p rorchestrator-server`.
 The Rust executable contains the HTML templates, scripts, localization dictionaries,
-CSS and icons. No npm build is needed for the default runtime.
+CSS and icons. Neither Node.js nor npm is needed for the default runtime.
 
 ## Coverage
 
@@ -21,12 +22,12 @@ ROrchestrator retains its own desktop and combo strategy.
 | Auth | Password, OIDC, SAML and supported provider sign-ins. Use a trusted base URL and verify the identity provider configuration before enabling SSO. SAML signature verification has automated tests but still needs independent review. |
 | Tools | CLI settings, quota checks, tunnel control, Headroom and MCP bridge routes run in Rust. External tools have their own prerequisites. The optional BrowserMCP bridge expects a trusted stdio executable named browsermcp on PATH. It never downloads packages. Remote relay deployment templates target the original JavaScript hosting platforms. |
 | PXPIPE | The Anthropic part of pxpipe-proxy 0.18.4 for Claude models: system prompt, tool descriptions, older turns, tool results, fact sheets and pins. Tests replay 33 requests made with the original package. Its profiles for GPT, Gemini and Grok, and its own proxy, are not ported. Off by default. |
-| Subscription chat | Claude, Codex, ChatGPT, Copilot, CodeBuddy CN and international, Grok CLI, Google AI plan, Kiro, Antigravity, Cursor, Qoder, Qoder CN, Zed, and the Xiaomi MiMo models that run on the quota of a signed-in session. See the account requirements below. |
+| Subscription chat | Claude, Codex, ChatGPT, Copilot, CodeBuddy CN and international, Grok CLI, Google AI plan, Kiro, Antigravity, Cursor, Qoder, Qoder CN, Zed, Trae, Windsurf, Devin CLI (local CLI with built-in `--internal-devin-mcp` stdio bridge), and the Xiaomi MiMo models that run on the quota of a signed-in session. Claude, Grok and OpenCode use native BoringSSL TLS/HTTP2 fingerprinting (`wreq`). Keep the server on loopback (`127.0.0.1`) or behind API-key auth when enabling `devin-cli`, as it invokes `devin` with `DEVIN_PERMISSION_MODE=bypass`. See the account requirements below. |
 | MITM | Antigravity, GitHub Copilot and Kiro. Off until a signed-in user on this computer starts it. It adds a certificate made on this computer and entries in the hosts file, and takes both back. |
-| Web sessions | ChatGPT, DeepSeek, Gemini, Grok, Muse, Perplexity and UC with a session of your own. Gemini, Muse and ChatGPT use the installed Chrome or Edge where required. Sites may change or refuse this at any time, and their terms apply to your account. |
-| Free / keyless | OpenCode, MiMo Free and Veo AI Free Web (image and video via `/v1/images/generations` and `/v1/videos/generations`). On 2026-12-24 OpenCode refused requests that do not come from its own program (error 429); what 9Router added to look more like that program is not taken over. |
+| Web sessions | ChatGPT, DeepSeek, Gemini, Grok, Muse, Perplexity and UC with a session of your own. Gemini, Muse and ChatGPT use the installed Chrome or Edge over CDP where required, and headless Linux spawns `Xvfb` automatically for headed login windows. Sites may change or refuse this at any time, and their terms apply to your account. |
+| Free / keyless | OpenCode (with native BoringSSL TLS cipher list and client fingerprint in Rust), MiMo Free and Veo AI Free Web (image and video via `/v1/images/generations` and `/v1/videos/generations`). Upstream sites may change their checks at any time, and their terms apply to your account. |
 | Client names | For services such as Claude, Codex, Copilot, Antigravity, Grok CLI, CodeBuddy and OpenCode, requests carry the client name that the service expects, as in 9Router. The terms of each service apply to your account. |
-| Left out | Trae, Windsurf and Devin CLI are switched off in 9Router itself. An Amazon Polly account can be saved, but speech with it is not implemented, as in 9Router. |
+| Left out | An Amazon Polly account can be saved, but speech synthesis with it is not implemented, as in 9Router. |
 
 ### Amazon Bedrock
 
@@ -91,16 +92,19 @@ Base64 image, video and audio results can be downloaded. Remote links open separ
 
 ### Code of 9Router
 
-`rorchestrator-exec/open-sse-bridge` has the code of 9Router, and its `build.mjs` makes one file of it, `assets/open-sse-bridge.mjs`.
-`js_bridge.rs` unpacks that into the data folder, starts it with Node.js 20.18 or newer and speaks with it on 127.0.0.1, with a
-secret that is new each time. It gets the models and efforts of ROrchestrator at the start, so both sides know the same.
+Native Rust is the default for all requests, sign-ins and renewals — no Node.js is required.
 
-| What | Who does it |
+`rorchestrator-exec/open-sse-bridge` still ships the bundled code of 9Router (`assets/open-sse-bridge.mjs`, built by `build.mjs`
+and embedded gzip-compressed into the binary). When you opt in with `RO_JS_BRIDGE=1`, `js_bridge.rs` unpacks it into
+`<DATA_DIR>/runtime/bridge-<version>/`, starts it with Node.js 20.18 or newer and speaks with it on `127.0.0.1` using a
+per-process random secret. It receives ROrchestrator's models and effort levels at startup so both sides stay in sync.
+
+| Mode / What | Who does it |
 |---|---|
-| Requests | the bridge, except for the services in `assets/9router/own.json`, which gives the reasons: CodeBuddy, Grok CLI, Kiro, Google AI, Claude-compatible addresses, AWS Bedrock, MiniMax Code and most web sessions |
-| Sign-ins and renewals | the bridge, except for Antigravity, Google AI, Kiro, ChatGPT, Cursor, Trae and Windsurf |
-| Addresses on this computer, such as Ollama | the Rust code |
-| Everything, without Node.js or with `RO_JS_BRIDGE=0` | the Rust code. A service that came after it says that it needs Node.js |
+| Default (`RO_JS_BRIDGE` unset or `0`) | Native Rust for all requests, sign-ins, renewals and local addresses |
+| Opt-in (`RO_JS_BRIDGE=1`) — Requests | The JS bridge for `BRIDGED_PROVIDERS` and services not listed in `assets/9router/own.json` (CodeBuddy, Grok CLI, Kiro, Google AI, Claude-compatible addresses, AWS Bedrock, MiniMax Code and most web sessions stay in Rust) |
+| Opt-in (`RO_JS_BRIDGE=1`) — Sign-ins and renewals | The JS bridge, except for Antigravity, Google AI, Kiro, ChatGPT, Cursor, Trae and Windsurf (which stay in Rust) |
+| Addresses on this computer, such as Ollama | Native Rust (unless `RO_JS_BRIDGE=1` is set in tests) |
 
 - A request never goes on to another address when a service redirects it, a certificate has to fit, and a renewal uses the proxy of
   its account, as in the Rust code.

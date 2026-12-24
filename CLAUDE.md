@@ -23,7 +23,7 @@ Sources of 9Router are in two folders only, `crates/rorchestrator-exec/open-sse-
 | `crates/rorchestrator-server/src/agent` | Agent Chat: `run.rs` the loop, `tools.rs` tools and permissions, `extensions.rs` installed agent extensions, `mcp.rs` MCP client, `rgecosystem.rs` host shell guidance, `enhance.md` prompt rules |
 | `crates/rorchestrator-server/assets/rgecosystem` | Rules, cards, and guides of RGEcosystem (a feature of Agent Chat, not a plugin). Every rule needs a case in `tests/` |
 | `crates/rorchestrator-server/src/mitm` | Optional MITM service; `system.rs` is the only file that changes the computer |
-| `crates/rorchestrator-exec` | `js_bridge.rs` runs the JavaScript of 9Router; `assets/9router/own.json` names the services that the Rust code sends for. Upstream calls, executors, TLS/HTTP clients, CDP browser automation, token refresh, quota, and usage |
+| `crates/rorchestrator-exec` | Native Rust upstream calls, executors (including `trae`, `windsurf`, `devin_cli`), BoringSSL TLS clients (`wreq`), CDP + `Xvfb` browser automation, token refresh, quota, and usage; `js_bridge.rs` + `assets/9router/own.json` provide the opt-in 9Router JS sidecar (`RO_JS_BRIDGE=1`) |
 | `crates/rorchestrator-translator` | Request/response translation across client and provider formats, session & signature helpers |
 | `crates/rorchestrator-stream` | Streaming SSE/chunk translation, restoration, and robustness against malformed upstream streams |
 | `crates/rorchestrator-rtk` | Pre-translate RTK token savers that compress `tool_result` content in place |
@@ -44,6 +44,7 @@ cargo check --locked -p rorchestrator-server            # fastest feedback
 cargo build --locked -p rorchestrator-server
 cargo run --locked -p rorchestrator-server
 ```
+- Building from source requires `cmake`, `perl`, `nasm`, and `libclang`/LLVM for BoringSSL (`wreq`). On Windows with Strawberry Perl, exclude `C:\Strawberry\c\bin` from `PATH` and set `LIBCLANG_PATH=C:\Program Files\LLVM\bin`.
 - Default runtime address is `HOSTNAME=127.0.0.1`, `PORT=20128` (dashboard at `/dashboard`, API at `/v1`).
 - Keep `Cargo.lock` unchanged unless explicitly adding/updating dependencies; always pass `--locked`.
 - On Windows, a running `rorchestrator.exe` blocks the build: stop it or copy it elsewhere first.
@@ -59,7 +60,7 @@ cargo test --locked --workspace
 - `cargo test --locked -p rorchestrator-exec --test web_pages` drives installed Chrome or Edge against local test pages. Set `RORCHESTRATOR_WEB_WINDOW=1` to also test the sign-in window.
 - Parity/wire suites (`crates/parity`, `cargo test --locked -p rorchestrator-exec --test parity --test wire`) replay recorded 9Router cases against the Rust implementation.
 - `node tools/check-pxpipe-atlas.mjs <unpacked pxpipe-proxy 0.18.4>` checks the PXPIPE font and the requests that `api/pxpipe/tests.rs` replays; `--write` regenerates them.
-- `RO_JS_BRIDGE=0` leaves the JavaScript of 9Router out, `1` uses it in tests too, also for addresses on this computer. It does not know `RORCHESTRATOR_OFFLINE`, so give it a relay or a proxy of the test. `RO_NO_NODE=1` (debug builds) plays a computer without Node.js. Tests that replay recordings begin with `parity::as_recorded()`.
+- Native Rust is the default (`RO_JS_BRIDGE` unset or `0`). Set `RO_JS_BRIDGE=1` to opt into the 9Router JavaScript bridge (also in tests and for loopback addresses); it does not know `RORCHESTRATOR_OFFLINE`, so give it a relay or test proxy. `RO_NO_NODE=1` (debug builds) simulates a host without Node.js. Tests that replay recordings begin with `parity::as_recorded()`.
 - `RORCHESTRATOR_MITM_FAKE=1` (debug builds) shows the full MITM page without changing the computer. Never start the real MITM service in a test.
 
 ## Architecture
@@ -99,6 +100,7 @@ Pre-translate hooks that compress `tool_result` content in place to reduce token
 - Only trust forwarding headers from a loopback reverse proxy (`crates/rorchestrator-server/src/client_ip.rs`).
 - The JavaScript of 9Router runs with the rights of the user: it can read files and sees the environment. Read what a sync brings before it is merged. The workflow that makes the bundles runs foreign code and must not get a token that can write.
 - Security-sensitive env vars: `JWT_SECRET` (session signing; generated in `DATA_DIR` if empty), `INITIAL_PASSWORD` (default `123456` — must override), `API_KEY_SECRET`, `MACHINE_ID_SALT`, `HOSTNAME` (`127.0.0.1` for local-only), `AUTH_COOKIE_SECURE`. Full contract in `.env.example`.
+- `devin-cli` (`executors/devin_cli.rs`) spawns the local `devin` CLI with `DEVIN_PERMISSION_MODE=bypass` for non-interactive headless execution; keep the server bound to loopback (`127.0.0.1`) or protected by strong API-key authentication when enabled.
 - Web sessions (`executors/{gemini,muse,perplexity}_web.rs`) use the user's account as it is. Do not solve/bypass CAPTCHAs or bot challenges.
 - Agent Chat: files, commands, skills, and MCP servers are only for a local user (`agent::is_here`). Every new tool needs a rule in `tools::permit`; `rgecosystem.rs` may only reject a command, never permit one. Untrusted working directories must never execute programs without explicit user approval.
 - Dashboard/UI:

@@ -11,9 +11,12 @@ to the OS. This is opt-in. Uncheck the same item before moving or uninstalling
 the application. ROrchestrator is a fork of [9Router](https://github.com/decolua/9router)
 by decolua and contributors, distributed under the [MIT license](../LICENSE).
 
-Install current stable Rust and the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/).
+Install current stable Rust, the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/), and the
+BoringSSL build tools (`nasm`, `cmake`, `perl` and `libclang`/LLVM).
 On Debian and Ubuntu these include `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`,
-`librsvg2-dev` and `libxdo-dev`.
+`librsvg2-dev`, `libxdo-dev`, `nasm`, `cmake`, `perl`, `libclang-dev` and `clang`.
+On Windows, install `nasm`, `cmake`, Strawberry Perl (keep `C:\Strawberry\c\bin` off `PATH` so MSVC `cl.exe` is used)
+and LLVM (`LIBCLANG_PATH=C:\Program Files\LLVM\bin`).
 
 ```bash
 cargo install tauri-cli --locked --version 2.13.1
@@ -22,8 +25,9 @@ cargo tauri build -- --locked
 ```
 
 Installers are written under `desktop/target/release/bundle/`.
-The [workflow](../.github/workflows/desktop.yml) builds for Linux and Windows. macOS is only built when the workflow
-is started by hand, so releases have no files for it; build it yourself with the commands above.
+The [workflow](../.github/workflows/desktop.yml) builds for Linux and Windows and publishes `v*` tag releases directly
+as Latest. macOS is only built when the workflow is started by hand, so releases have no files for it; build it yourself
+with the commands above.
 Those builds use ad-hoc signing. Distribution still requires a developer certificate
 and notarization. Windows installers do not have a publisher signature.
 

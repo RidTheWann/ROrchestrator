@@ -52,6 +52,9 @@ jobs:
           key: test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: test-${{ runner.os }}-
       - if: steps.sync.outputs.version
+        name: BoringSSL build tools
+        run: sudo apt-get update && sudo apt-get install -y nasm cmake perl libclang-dev clang
+      - if: steps.sync.outputs.version
         run: cargo test --locked --workspace --no-run || true
       # A failure belongs into the pull request: often the Rust code has to follow.
       - if: steps.sync.outputs.version

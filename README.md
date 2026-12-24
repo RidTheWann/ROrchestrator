@@ -11,8 +11,9 @@
 - **Agent Chat** is a coding agent for any of these models, with the skills, plugins and MCP servers you already use.
 - **Token Saver** sends less text to the models. It builds on [the work of others](#thanks).
 - **One program**: server, dashboard, scheduler and command line are a single Rust executable, also as a desktop program with a
-  tray icon. Your accounts, keys and history stay on your computer. With Node.js on it, most sign-ins and requests run on the
-  [code of 9Router](#new-versions-of-9router) itself; without it, on code of our own that does the same.
+  tray icon. Your accounts, keys and history stay on your computer. All requests, sign-ins and renewals run natively in Rust by
+  default (with BoringSSL TLS fingerprinting for Claude, Grok and OpenCode) and need no Node.js; the bundled
+  [code of 9Router](#new-versions-of-9router) remains available as opt-in (`RO_JS_BRIDGE=1`).
 
 > **ROrchestrator is a fork of [9Router](https://github.com/decolua/9router)** by [decolua and contributors](https://github.com/decolua/9router/graphs/contributors), used under the MIT license.
 > It began with [v0.6.5](https://github.com/decolua/9router/tree/e6214d74) and has its own dashboard, agent and combos. Services, models and sign-ins follow [new versions of 9Router](#new-versions-of-9router). Thank you to everyone who built 9Router.
@@ -47,8 +48,9 @@ The page of a service also has its models, which you can test, and **Thinking**:
 
 ## New versions of 9Router
 
-Sign-ins, renewals and the requests of most services run on the JavaScript of 9Router, which is part of the program. That needs
-Node.js 20.18 or newer. Without it, code in Rust does the same, except for services that came later.
+All requests, sign-ins and renewals run natively in Rust by default — no Node.js is required. Set `RO_JS_BRIDGE=1` (with
+Node.js 20.18 or newer) to opt into the bundled JavaScript bridge of 9Router, for example to use newly synced services before
+they are ported to Rust.
 
 Every day a [workflow](.github/workflows/sync-9router.yml) looks for a new version of 9Router and opens a pull request with its
 services, models, prices, logos and code. What was changed here stays. Read the pull request before you merge it: the code runs
@@ -126,7 +128,10 @@ on each one in the list.
 
 ## Run the server
 
-Use a current stable Rust toolchain. The examples use Bash.
+Use a current stable Rust toolchain together with the BoringSSL build tools (`cmake`, `perl`, `nasm` and `libclang`/LLVM).
+On Debian/Ubuntu: `sudo apt-get install -y nasm cmake perl libclang-dev clang`. On Windows: Visual Studio C++ Build Tools,
+`cmake`, `nasm`, Strawberry Perl (keep `C:\Strawberry\c\bin` off `PATH` so MSVC `cl.exe` is used) and LLVM (`LIBCLANG_PATH=C:\Program Files\LLVM\bin`).
+The examples use Bash.
 
 **Upgrading with a relative `DATA_DIR`?** Stop both processes before rebuilding. For example,
 with `DATA_DIR=./data`, check both `./data` and `.next/standalone/data`. Back up both directories

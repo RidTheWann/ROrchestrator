@@ -48,9 +48,11 @@ For a standalone image build, run `docker build -t rorchestrator:local .`.
 When running it directly, supply your own `INITIAL_PASSWORD`, publish
 `127.0.0.1:20128:20128`, and mount persistent storage at `/app/data`.
 The minimal image omits host CLI tools, desktop features and optional
-helper executables: `ffmpeg`, which [transcription with Codex](docs/CODEX_STT.md)
-and with the live models of Gemini needs, and Node.js, which runs the
-[code of 9Router](crates/README.md#code-of-9router). Code in Rust does its work. See [coverage](crates/README.md) for provider limitations.
+helper executables: `ffmpeg` (needed for [transcription with Codex](docs/CODEX_STT.md)
+and Gemini live models), `Xvfb` (for headed Linux browser sign-ins), and Node.js
+(only needed when opting into the 9Router JS sidecar with `RO_JS_BRIDGE=1`;
+native Rust with BoringSSL TLS fingerprinting is the default). See [coverage](crates/README.md)
+for provider details.
 
 ## Networks with a private certificate authority
 
