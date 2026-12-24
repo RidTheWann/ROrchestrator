@@ -121,7 +121,7 @@ jobs:
             desktop/target/release/bundle/*/*.msi
             desktop/target/release/bundle/*/*.dmg
 
-  # Updates come from the latest published release. This one stays a draft until someone publishes it.
+  # Updates come from the latest published release.
   release:
     if: github.ref_type == 'tag'
     needs: [test, desktop]
@@ -135,15 +135,15 @@ jobs:
           path: files
           merge-multiple: true
       # The notes are the part of CHANGELOG.md under "# ROrchestrator <version>".
-      - name: Draft release
+      - name: Publish release
         run: |
           title="ROrchestrator ${GITHUB_REF_NAME#v}"
           awk -v title="# $title" '/^# / { found = $0 == title || index($0, title " ") == 1; next } found' CHANGELOG.md > notes.md
           notes=(--notes-file notes.md)
           if ! grep -q '[^[:space:]]' notes.md; then
-            echo "::warning::CHANGELOG.md has no part for $title. GitHub writes the notes of this draft."
+            echo "::warning::CHANGELOG.md has no part for $title. GitHub writes the notes of this release."
             notes=(--generate-notes)
           fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$title" "${notes[@]}" $(find files -type f)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --latest --title "$title" "${notes[@]}" $(find files -type f)
         env:
           GH_TOKEN: ${{ github.token }}
