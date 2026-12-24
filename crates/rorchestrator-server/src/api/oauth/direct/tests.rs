@@ -14,7 +14,8 @@ fn answer(req: &Request) -> (u16, Value) {
         json!({"clientId":"id","clientSecret":"hidden-client-secret"})
     } else if path == "/device_authorization" {
         assert_eq!(body["clientSecret"], "hidden-client-secret");
-        json!({"deviceCode":"mock-device","userCode":"1234","verificationUri":"https://device.example/login"})
+        // Waiting sign-ins are kept by this code, for all tests at once.
+        json!({"deviceCode":flow::random_token(8),"userCode":"1234","verificationUri":"https://device.example/login"})
     } else if path == "/token" && u.host_str().unwrap().contains("amazonaws.com") {
         assert_eq!(body["clientSecret"], "hidden-client-secret");
         json!({"accessToken":"issued","refreshToken":"new","profileArn":"arn:test"})
