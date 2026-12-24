@@ -86,6 +86,7 @@ fn sorted(v: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn same_answers_as_js() {
+    parity::as_recorded();
     let seen = Seen::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let server = format!("http://{}", listener.local_addr().expect("address"));
@@ -215,6 +216,7 @@ fn probe(req: rorchestrator_exec::http::Request) -> Value {
 
 #[test]
 fn recorded_helpers() {
+    parity::as_recorded();
     parity::Suite::new()
         .module("src/shared/utils/selectableModels.js", |c| match c.f.as_str() {
             "supportsLiveCatalog" => c.ret(catalog::supports_live_catalog(c.arg(0))),
@@ -255,6 +257,7 @@ fn recorded_helpers() {
 
 #[test]
 fn repeated_key_header() {
+    parity::as_recorded();
     let mut headers = http::HeaderMap::new();
     headers.append("x-api-key", http::HeaderValue::from_static(" sk-restricted "));
     headers.append("x-api-key", http::HeaderValue::from_static("sk-made-up"));

@@ -13,6 +13,12 @@ pub async fn read(provider: &str, connection: &Value, proxy: &Value) -> Value {
     let mut h = json!({"Authorization":format!("Bearer {token}"),"User-Agent":"ROrchestrator","Accept":"application/json","Content-Type":"application/json"});
     let requests = match provider {
         "kiro" => {
+            let (user_agent, x_amz_user_agent) = crate::executors::kiro::build_kiro_identity_headers(
+                connection,
+                rorchestrator_providers::kiro::KiroSdkClient::Runtime,
+            );
+            h.set("User-Agent", user_agent);
+            h.set("x-amz-user-agent", x_amz_user_agent);
             if connection.at("apiKey").truthy() || extra.at("authMethod").eq_str("api_key") {
                 h["tokentype"] = "API_KEY".into();
             } else if extra.at("authMethod").eq_str("external_idp") {

@@ -126,7 +126,7 @@ async fn everything() {
     let (status, text) = ask(request("perplexity-web", "pplx-auto", "token", hello, false)).await;
     assert!(status == 200 && text.contains("From the web"), "{status} {text}");
     let asked = seen.lock().unwrap().iter().find(|r| r.contains("perplexity_ask")).cloned().unwrap().to_lowercase();
-    assert!(asked.contains("user-agent: rorchestrator") && asked.contains("cookie: __secure-next-auth.session-token=token"), "{asked}");
+    assert!(asked.contains("chrome/130.0.0.0") && asked.contains("cookie: __secure-next-auth.session-token=token"), "{asked}");
 
     // A window opens for a moment. The page signs in by itself.
     if std::env::var_os("RORCHESTRATOR_WEB_WINDOW").is_some() {

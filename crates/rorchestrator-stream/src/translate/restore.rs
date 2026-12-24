@@ -2,15 +2,42 @@
 //! `utils/opencodeFingerprint.js`).
 
 use jsval::{Js, JsMut, Value};
+use rorchestrator_providers::app_constants::{CLAUDE_TOOL_SUFFIX, is_cc_default_tool};
 use std::collections::HashMap;
 
 type Names = HashMap<String, String>;
 
+fn strip_claude_cloak_suffix(name: &str) -> Option<&str> {
+    if is_cc_default_tool(name) {
+        return None;
+    }
+    let orig = name.strip_suffix(CLAUDE_TOOL_SUFFIX)?;
+    (!orig.is_empty()).then_some(orig)
+}
+
 fn rename(holder: &mut Value, names: &Names) -> bool {
-    let Some(new) = holder.at("name").as_str().and_then(|n| names.get(n)) else {
+    let Some(current) = holder.at("name").as_str().map(str::to_string) else {
         return false;
     };
-    holder.set("name", new.as_str());
+    let Some(new) = names.get(&current).cloned() else {
+        return false;
+    };
+    holder.set("name", new);
+    true
+}
+
+fn rename_claude_tool_use(holder: &mut Value, names: &Names) -> bool {
+    let Some(current) = holder.at("name").as_str().map(str::to_string) else {
+        return false;
+    };
+    let restored = names
+        .get(&current)
+        .cloned()
+        .or_else(|| strip_claude_cloak_suffix(&current).map(str::to_string));
+    let Some(new) = restored else {
+        return false;
+    };
+    holder.set("name", new);
     true
 }
 
@@ -26,13 +53,13 @@ fn rename_item(item: &mut Value, names: &Names) -> bool {
     true
 }
 
-/// `restoreToolNames(payload, map)`. True when JS would have built a new
-/// object, which makes the passthrough re-serialize the chunk.
+/// `restoreToolNames(payload, map)` plus Claude `decloakToolNames`/`decloakStreamChunk`
+/// fallback stripping `_ide` on `tool_use` blocks when the map misses a name.
 pub fn restore_tool_names(payload: &mut Value, names: &Names) -> bool {
-    if names.is_empty() {
-        return false;
-    }
     if let Value::Array(items) = payload {
+        if names.is_empty() {
+            return false;
+        }
         items.iter_mut().for_each(|p| {
             restore_tool_names(p, names);
         });
@@ -45,13 +72,18 @@ pub fn restore_tool_names(payload: &mut Value, names: &Names) -> bool {
     if payload.at("type").eq_str("content_block_start")
         && payload.at("content_block").at("type").eq_str("tool_use")
     {
-        changed |= rename(payload.slot("content_block"), names);
+        changed |= rename_claude_tool_use(payload.slot("content_block"), names);
     }
     if let Some(blocks) = payload.get_mut("content").and_then(Value::as_array_mut) {
-        changed = true;
         for b in blocks.iter_mut().filter(|b| b.at("type").eq_str("tool_use")) {
-            rename(b, names);
+            changed |= rename_claude_tool_use(b, names);
         }
+        if !names.is_empty() {
+            changed = true;
+        }
+    }
+    if names.is_empty() {
+        return changed;
     }
     if let Some(choices) = payload.get_mut("choices").and_then(Value::as_array_mut) {
         changed = true;

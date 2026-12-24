@@ -35,6 +35,11 @@ sha2.workspace = true
 tokio.workspace = true
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 tracing.workspace = true
+wreq = { version = "0.16", default-features = false, features = ["webpki-roots", "tokio-rt", "gzip", "brotli", "deflate", "zstd", "socks", "stream"] }
+wreq-util = { version = "0.2", default-features = false, features = ["emulation", "tokio-rt"] }
+
+[build-dependencies]
+flate2 = "1"
 
 [dev-dependencies]
 h2 = "0.4"

@@ -1,0 +1,127 @@
+name: 9Router
+
+# Looks for a new version of 9Router every day and opens a pull request with what ROrchestrator
+# takes from it, see `tools/9router/sync.mjs`. Nothing reaches `main` without a person.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-9router
+
+jobs:
+  # Runs code of 9Router, so it may only read. What it makes is looked at in the next job.
+  make:
+    if: github.repository == 'RidTheWann/ROrchestrator'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.sync.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: |
+          for dir in tools/9router crates/rorchestrator-exec/open-sse-bridge crates/rorchestrator-server/connect-ui; do
+            (cd "$dir" && npm ci --ignore-scripts)
+          done
+      - id: sync
+        run: |
+          mkdir out
+          node tools/9router/sync.mjs --summary out/summary.md
+          if [ -z "$(git status --porcelain -- crates)" ]; then exit 0; fi
+          git add -- crates && git diff --cached --binary > out/change.patch
+          version=$(node -p "require('./crates/rorchestrator-exec/assets/9router/version.json').version")
+          printf '%s' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - if: steps.sync.outputs.version
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: steps.sync.outputs.version
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: test-${{ runner.os }}-
+      - if: steps.sync.outputs.version
+        run: cargo test --locked --workspace --no-run || true
+      # A failure belongs into the pull request: often the Rust code has to follow.
+      - if: steps.sync.outputs.version
+        env:
+          RORCHESTRATOR_OFFLINE: 1
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          if cargo test --locked --workspace --no-fail-fast > test.log 2>&1; then
+            printf '\n**Tests**: all passed\n' >> out/summary.md
+          else
+            { printf '\n**Tests that fail**\n'; grep -E '^test .* FAILED$|^error' test.log | sort -u | head -40 | sed 's/`//g; s/.*/- `&`/'; } >> out/summary.md
+          fi
+          tail -c 20000 test.log
+      - if: steps.sync.outputs.version
+        uses: actions/upload-artifact@v4
+        with:
+          name: change
+          path: out
+          if-no-files-found: error
+
+  open:
+    needs: make
+    if: needs.make.outputs.version
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: sync/9router
+      TITLE: "feat: take over 9Router ${{ needs.make.outputs.version }}"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: change
+          path: out
+      # Tables, logos, the copies of the code of 9Router and the bundles made of them. Anything
+      # else has no place in such a change.
+      - name: Check what it changes
+        run: |
+          git apply --numstat out/change.patch | cut -f3- > files.txt
+          test -s files.txt
+          tables='rorchestrator-providers/assets/(registry|providers|capabilities|pricing|codebuddy)\.json'
+          logos='rorchestrator-server/ui/providers/[A-Za-z0-9._-]+\.(png|webp|jpe?g|svg)'
+          copies='(rorchestrator-exec/open-sse-bridge/(open-sse|src)|rorchestrator-server/connect-ui/vendor/(open-sse|src))/[^"]+\.(js|jsx|mjs|cjs|json|css|md)'
+          bundles='rorchestrator-exec/assets/(9router/version\.json|open-sse-bridge\.mjs|deepseek-pow-worker\.mjs)|rorchestrator-server/ui/connect\.(js|css)'
+          if grep -vE "^crates/($tables|$logos|$copies|$bundles)\$" files.txt || grep -F '/../' files.txt; then
+            echo "::error::The change has files that it must not touch."; exit 1
+          fi
+          if grep -qE '^(new file mode|new mode) (120000|160000|100755)' out/change.patch; then echo "::error::The change has a link or a program."; exit 1; fi
+      - name: Open the pull request
+        run: |
+          # Somebody has said no to this version.
+          if [ "$(gh pr list --head "$BRANCH" --state closed --json title,mergedAt --jq "[.[] | select(.mergedAt == null and .title == env.TITLE)] | length")" != 0 ]; then
+            echo "A pull request for this version was closed."; exit 0
+          fi
+          git switch -c "$BRANCH" && git apply --index out/change.patch
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --quiet -m "$TITLE" \
+            -m "Co-Authored-By: Ridwan Gatro <50233698+RidTheWann@users.noreply.github.com>"
+          git push --force origin "$BRANCH"
+          open=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh pr edit "$open" --title "$TITLE" --body-file out/summary.md
+          elif ! gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file out/summary.md; then
+            # The repository does not let workflows open pull requests: Settings, Actions, General.
+            { echo "Open the pull request here: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"; echo; cat out/summary.md; } > out/issue.md
+            old=$(gh issue list --state open --search "in:title \"take over 9Router\"" --json number --jq '.[0].number // empty')
+            if [ -n "$old" ]; then gh issue edit "$old" --title "$TITLE" --body-file out/issue.md; else gh issue create --title "$TITLE" --body-file out/issue.md; fi
+          fi

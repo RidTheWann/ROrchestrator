@@ -11,6 +11,7 @@ mod glm;
 mod google_ai_plan;
 mod iflow_cookie;
 mod imports;
+mod js;
 mod kiro;
 mod lease;
 mod mimo;

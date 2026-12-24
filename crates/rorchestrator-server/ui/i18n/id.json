@@ -2116,5 +2116,6 @@
   "This command cannot work in the shell of this computer. The agent was told how to write it, and nothing was run.": "Perintah ini tidak bisa berjalan di shell komputer ini. Agen sudah diberi tahu penulisan yang benar, dan tidak ada yang dijalankan.",
   "Not run": "Tidak dijalankan",
   "Looking up commands": "Mencari perintah",
-  "Looked up commands": "Perintah dicari"
+  "Looked up commands": "Perintah dicari",
+  "This service needs Node.js 20.18 or newer on this computer.": "Layanan ini memerlukan Node.js 20.18 atau lebih baru di komputer ini."
 }

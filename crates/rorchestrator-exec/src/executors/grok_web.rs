@@ -6,8 +6,9 @@ use super::grok_web_tools::{
 };
 use super::web::{Chunks, Failed, Media, answer, completion, new_id};
 use super::{ExecRequest, ExecResponse};
-use crate::http::{Request, Response, fetch};
-use crate::web_identity::{GROK_TLS_USER_AGENT, build_grok_cookie_header, is_cloudflare_challenge};
+use crate::grok_tls_client::{DEFAULT_TIMEOUT_MS, GROK_TLS_USER_AGENT, grok_tls_fetch, is_cloudflare_challenge};
+use crate::http::Response;
+use crate::web_identity::build_grok_cookie_header;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt;
@@ -158,7 +159,15 @@ async fn run(req: &ExecRequest) -> Result<Response, Failed> {
         headers.set("Cookie", cookie);
     }
 
-    let resp = fetch(Request::post(GROK_CHAT_API, headers, to_bytes(&payload)), &req.proxy).await?;
+    let resp = grok_tls_fetch(
+        GROK_CHAT_API,
+        "POST",
+        &headers,
+        Some(to_bytes(&payload).into()),
+        DEFAULT_TIMEOUT_MS,
+        &req.proxy,
+    )
+    .await?;
     if !resp.ok() {
         let status = resp.status;
         let text = resp.text().await.unwrap_or_default();
@@ -311,7 +320,15 @@ async fn grok_media_call(credentials: &Value, payload: &Value, cookie: &str) -> 
         "Cookie": cookie,
     });
     let _ = credentials;
-    let res = fetch(Request::post(GROK_CHAT_API, headers, to_bytes(payload)), &Value::Null).await?;
+    let res = grok_tls_fetch(
+        GROK_CHAT_API,
+        "POST",
+        &headers,
+        Some(to_bytes(payload).into()),
+        DEFAULT_TIMEOUT_MS,
+        &Value::Null,
+    )
+    .await?;
     let status = res.status;
     let text = res.text().await.unwrap_or_default();
     if !(200..300).contains(&status) || is_cloudflare_challenge(&text) {
@@ -362,7 +379,15 @@ pub async fn images(credentials: &Value, prompt: &str, size: &str, count: u64) -
             return Err(Failed(502, "grok returned no completed image chunk — prompt may have been moderated or image generation is unavailable for this account".into()));
         };
         let dl_headers = json!({ "User-Agent": GROK_TLS_USER_AGENT, "Referer": "https://grok.com/", "Cookie": cookie });
-        let dl = fetch(Request::get(format!("https://assets.grok.com/{img_url}"), dl_headers), &Value::Null).await?;
+        let dl = grok_tls_fetch(
+            &format!("https://assets.grok.com/{img_url}"),
+            "GET",
+            &dl_headers,
+            None,
+            DEFAULT_TIMEOUT_MS,
+            &Value::Null,
+        )
+        .await?;
         if !dl.ok() { return Err(Failed(dl.status, format!("image download failed: HTTP {}", dl.status))); }
         let bytes = dl.bytes().await.map_err(|e| Failed(502, e))?;
         out.push(Media { data: STANDARD.encode(bytes), mime, size: (0, 0) });
@@ -382,7 +407,7 @@ pub async fn video(credentials: &Value, prompt: &str, size: &str, duration: Opti
     };
     let full = if video_url.starts_with("http") { video_url } else { format!("https://assets.grok.com/{video_url}") };
     let dl_headers = json!({ "User-Agent": GROK_TLS_USER_AGENT, "Referer": "https://grok.com/", "Cookie": cookie });
-    let dl = fetch(Request::get(full, dl_headers), &Value::Null).await?;
+    let dl = grok_tls_fetch(&full, "GET", &dl_headers, None, DEFAULT_TIMEOUT_MS, &Value::Null).await?;
     if !dl.ok() { return Err(Failed(dl.status, format!("video download failed: HTTP {}", dl.status))); }
     let bytes = dl.bytes().await.map_err(|e| Failed(502, e))?;
     Ok(Media { data: STANDARD.encode(bytes), mime: "video/mp4".into(), size: (0, 0) })

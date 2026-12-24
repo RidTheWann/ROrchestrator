@@ -27,6 +27,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+      # For the JavaScript of 9Router, see `crates/rorchestrator-exec/tests/js_bridge.rs`.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: actions/cache@v4
         with:
@@ -35,6 +39,8 @@ jobs:
             target
           key: test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: test-${{ runner.os }}-
+      - name: BoringSSL build tools
+        run: sudo apt-get update && sudo apt-get install -y nasm cmake perl libclang-dev clang
       - run: cargo test --locked --workspace --no-run
       - run: cargo test --locked --workspace --no-fail-fast
         env:
@@ -53,11 +59,24 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Webview libraries
+      - name: Webview and BoringSSL libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev nasm cmake perl libclang-dev clang
+      - name: BoringSSL build tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm strawberryperl -y --no-progress
+          echo "C:\Strawberry\perl\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          if (Test-Path "$env:LOCALAPPDATA\bin\NASM") {
+            echo "$env:LOCALAPPDATA\bin\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
       # The Tauri program and the compiled dependencies take most of the time. `!` only leaves out
       # what another line names itself, so `release/*` is needed to keep old installers out.
       - uses: actions/cache@v4

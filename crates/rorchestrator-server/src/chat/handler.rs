@@ -221,7 +221,9 @@ async fn accounts_loop(ctx: &Arc<Ctx>, body: Value, provider: &str, model: &str,
                         Fault::Other => {}
                     }
                 }
-                if !accounts::failed(&credentials, f.status, &f.error, provider, model, f.resets_at).await {
+                if f.request_scoped
+                    || !accounts::failed(&credentials, f.status, &f.error, provider, model, f.resets_at).await
+                {
                     return Ok(f.into_reply());
                 }
                 log::warn("FALLBACK", &format!("⇄ ACC:{} UNAVAILABLE ({}) → NEXT ACCOUNT", f.account, f.status));

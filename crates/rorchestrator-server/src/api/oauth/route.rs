@@ -292,8 +292,10 @@ async fn device_code(provider: &str, query: &Query) -> Result<Response> {
         return bad("Provider does not support device code flow");
     }
     let verifier = flow::random_token(32);
+    let options = json!({"authMethod":query.value("authMethod"),"region":query.value("region"),"startUrl":query.value("startUrl")});
     let device = match key {
-        "kiro"|"codebuddy-cn"|"codebuddy-intl"|"qoder"|"qoder-cn" => super::direct::begin(key,&flow::sha256_base64url(&verifier),&json!({"authMethod":query.value("authMethod"),"region":query.value("region"),"startUrl":query.value("startUrl")})).await?,
+        key if rorchestrator_exec::js_bridge::makes_sign_in(key).await.map_err(|e| Fail::from(e.message))? => super::js::device(key, &flow::sha256_base64url(&verifier), &options).await?,
+        "kiro"|"codebuddy-cn"|"codebuddy-intl"|"qoder"|"qoder-cn" => super::direct::begin(key,&flow::sha256_base64url(&verifier),&options).await?,
         "glm" => glm::request().await?,
         key => devices::request(key, &flow::sha256_base64url(&verifier)).await?,
     };

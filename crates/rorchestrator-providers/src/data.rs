@@ -6,7 +6,10 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 fn load(name: &str, text: &str) -> Value {
-    serde_json::from_str(text).unwrap_or_else(|e| panic!("embedded {name} is invalid: {e}"))
+    // Tests that replay recordings need the tables of then, see `parity::as_recorded`.
+    let other = std::env::var_os("RORCHESTRATOR_TABLES").filter(|d| cfg!(debug_assertions) && !d.is_empty());
+    let other = other.map(|dir| std::fs::read_to_string(std::path::Path::new(&dir).join(name)).unwrap_or_else(|e| panic!("{name}: {e}")));
+    serde_json::from_str(other.as_deref().unwrap_or(text)).unwrap_or_else(|e| panic!("embedded {name} is invalid: {e}"))
 }
 
 static REGISTRY: LazyLock<Value> = LazyLock::new(|| {

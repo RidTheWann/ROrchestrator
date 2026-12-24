@@ -1,56 +1,110 @@
 # CLAUDE.md
 
-Guidance for Claude Code (claude.ai/code) in this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## What this is
 
-ROrchestrator is a fork of [9Router](https://github.com/decolua/9router) (MIT, decolua and contributors), rewritten in Rust with its own
-dashboard, desktop program and brand. It began with the behaviour of 9Router v0.6.5 and is developed on its own since then: nothing is taken over from newer versions of 9Router, and the dashboard has its own design.
+ROrchestrator — a Rust fork and rewrite of [9Router](https://github.com/decolua/9router) (MIT, decolua and contributors). It is a local AI routing gateway with its own server-rendered dashboard, desktop app, and brand. It exposes one OpenAI-compatible endpoint (`/v1/*`) and routes traffic across 40+ upstream providers with format translation, model-combo fallback, multi-account fallback, OAuth/API-key credential management, token refresh, quota/usage tracking, Agent Chat, and optional MITM interception.
 
-The sources of 9Router are **not** in this repository. Never copy them into it.
-`LICENSE` keeps the copyright line of 9Router, and README, the Settings page and `/ui/license.txt` name it as the origin: keep that.
+Two main artifacts live in this repo:
+- The **dashboard + gateway server** (`crates/rorchestrator-server`, binary `rorchestrator`) — the Axum/Rust server that performs all routing and serves `/dashboard` and `/v1`.
+- The **desktop application** (`desktop/`) — a separate Tauri app with its own `Cargo.toml` and `Cargo.lock`.
+
+Sources of 9Router are in two folders only, `crates/rorchestrator-exec/open-sse-bridge/{open-sse,src}` and `crates/rorchestrator-server/connect-ui/vendor`. They stay as 9Router wrote them, so that the daily sync (`tools/9router/sync.mjs`) can replace them: put what has to be different into the `build.mjs` beside them, and run it. Never edit the bundles that it makes.
+`LICENSE` keeps the copyright line of 9Router, and `README.md`, the Settings page, and `/ui/license.txt` name it as the origin: keep that.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `crates/rorchestrator-server` | server, API, dashboard, CLI; the executable is `rorchestrator` |
-| `crates/rorchestrator-server/src/ui`, `crates/rorchestrator-server/ui` | server-rendered dashboard: one Rust module, script and style sheet per page. `ui/css/00-tokens.css` holds the colours and themes, `shell.css` the menu, `look.rs` and `look.js` what a person can choose. `build.rs` takes only the used rules of `ui/source.css`, joins and compresses everything |
-| `crates/rorchestrator-server/assets/benchmarks.json` | places of models on public leaderboards, for the ready-made combos (`ui/pages/ready.rs`). Every number needs a source and a day |
-| `crates/rorchestrator-server/src/agent` | Agent Chat: `run.rs` the loop, `tools.rs` tools and permissions, `extensions.rs` what other agents have installed, `mcp.rs` MCP client, `rgecosystem.rs` what the model learns about the shell of this computer, `enhance.md` the rules for prompts |
-| `crates/rorchestrator-server/assets/rgecosystem` | rules, cards and guides of RGEcosystem, a feature of Agent Chat and not a plugin. Every rule needs a case in `tests/` |
-| `crates/rorchestrator-server/src/mitm` | optional MITM service; `system.rs` is the only file that changes the computer |
-| `crates/rorchestrator-exec` | upstream calls, token refresh, quota |
-| `crates/rorchestrator-translator`, `rorchestrator-stream`, `rorchestrator-rtk` | request translation, streaming, token savers |
-| `crates/rorchestrator-providers` | provider, model and price tables |
-| `crates/rorchestrator-db` | SQLite |
-| `crates/parity` | replays calls recorded from 9Router (`cases/`) against the Rust code |
-| `desktop` | Tauri program with its own lockfile |
+| `crates/rorchestrator-server` | Axum server, API routes, dashboard, CLI; the executable is `rorchestrator` |
+| `crates/rorchestrator-server/src/ui`, `crates/rorchestrator-server/ui` | Server-rendered dashboard: one Rust module, script, and style sheet per page. `ui/css/00-tokens.css` holds colors and themes, `shell.css` the menu, `look.rs` and `look.js` user preferences. `build.rs` selects only used rules from `ui/source.css`, joins, and compresses everything |
+| `crates/rorchestrator-server/assets/benchmarks.json` | Model rankings on public leaderboards for ready-made combos (`ui/pages/ready.rs`). Every number needs a source and a date |
+| `crates/rorchestrator-server/src/agent` | Agent Chat: `run.rs` the loop, `tools.rs` tools and permissions, `extensions.rs` installed agent extensions, `mcp.rs` MCP client, `rgecosystem.rs` host shell guidance, `enhance.md` prompt rules |
+| `crates/rorchestrator-server/assets/rgecosystem` | Rules, cards, and guides of RGEcosystem (a feature of Agent Chat, not a plugin). Every rule needs a case in `tests/` |
+| `crates/rorchestrator-server/src/mitm` | Optional MITM service; `system.rs` is the only file that changes the computer |
+| `crates/rorchestrator-exec` | `js_bridge.rs` runs the JavaScript of 9Router; `assets/9router/own.json` names the services that the Rust code sends for. Upstream calls, executors, TLS/HTTP clients, CDP browser automation, token refresh, quota, and usage |
+| `crates/rorchestrator-translator` | Request/response translation across client and provider formats, session & signature helpers |
+| `crates/rorchestrator-stream` | Streaming SSE/chunk translation, restoration, and robustness against malformed upstream streams |
+| `crates/rorchestrator-rtk` | Pre-translate RTK token savers that compress `tool_result` content in place |
+| `crates/rorchestrator-providers` | Provider, model, capability, and pricing tables (`assets/*.json`) plus Rust helpers |
+| `crates/rorchestrator-db` | SQLite persistence layer (`driver.rs`, `schema.rs`, `migrate.rs`, per-entity repos) |
+| `crates/jsval` | Lightweight JSON/JS-semantics helper crate used across the workspace |
+| `crates/parity` | Replays recorded reference cases (`cases/`) against the Rust code |
+| `desktop/` | Tauri desktop program with its own `Cargo.toml` and `Cargo.lock` |
+| `skills/` | Agent skill definitions for ROrchestrator endpoints and workflows |
+| `tools/` | Maintainer helper scripts: `tools/check-pxpipe-atlas.mjs`, and `tools/9router`, which takes over a version of 9Router (`crates/README.md`) |
 
 ## Commands
 
+Setup and gateway server (run from repo root):
 ```bash
+cp .env.example .env
 cargo check --locked -p rorchestrator-server            # fastest feedback
 cargo build --locked -p rorchestrator-server
+cargo run --locked -p rorchestrator-server
+```
+- Default runtime address is `HOSTNAME=127.0.0.1`, `PORT=20128` (dashboard at `/dashboard`, API at `/v1`).
+- Keep `Cargo.lock` unchanged unless explicitly adding/updating dependencies; always pass `--locked`.
+- On Windows, a running `rorchestrator.exe` blocks the build: stop it or copy it elsewhere first.
+
+Tests:
+```bash
 cargo test --locked -p rorchestrator-server --test server name_of_test
+cargo test --locked -p rorchestrator-providers -p rorchestrator-stream -p rorchestrator-exec
 cargo test --locked --workspace
 ```
+- Tests use temporary directories and local mock servers. Set `RORCHESTRATOR_OFFLINE=1` (debug builds) and `HTTPS_PROXY=http://127.0.0.1:9` so nothing reaches a real provider; a dead proxy alone falls back to a direct connection.
+- On Windows, compiling all `rorchestrator-server` test binaries in parallel can trigger `os error 1455` (paging file too small). Prefer `-j 2` for `rorchestrator-providers`/`rorchestrator-stream`/`rorchestrator-exec` and `-j 1` for `rorchestrator-server`.
+- `cargo test --locked -p rorchestrator-exec --test web_pages` drives installed Chrome or Edge against local test pages. Set `RORCHESTRATOR_WEB_WINDOW=1` to also test the sign-in window.
+- Parity/wire suites (`crates/parity`, `cargo test --locked -p rorchestrator-exec --test parity --test wire`) replay recorded 9Router cases against the Rust implementation.
+- `node tools/check-pxpipe-atlas.mjs <unpacked pxpipe-proxy 0.18.4>` checks the PXPIPE font and the requests that `api/pxpipe/tests.rs` replays; `--write` regenerates them.
+- `RO_JS_BRIDGE=0` leaves the JavaScript of 9Router out, `1` uses it in tests too, also for addresses on this computer. It does not know `RORCHESTRATOR_OFFLINE`, so give it a relay or a proxy of the test. `RO_NO_NODE=1` (debug builds) plays a computer without Node.js. Tests that replay recordings begin with `parity::as_recorded()`.
+- `RORCHESTRATOR_MITM_FAKE=1` (debug builds) shows the full MITM page without changing the computer. Never start the real MITM service in a test.
 
-- Tests use temporary directories and local mock servers. Set `RORCHESTRATOR_OFFLINE=1` (debug builds) and `HTTPS_PROXY=http://127.0.0.1:9` so that nothing reaches a provider; a dead proxy alone falls back to a direct connection.
-- `cargo test -p rorchestrator-exec --test web_pages` drives the installed Chrome or Edge against pages made in the test. `RORCHESTRATOR_WEB_WINDOW=1` also opens the sign-in window.
-- `node tools/check-pxpipe-atlas.mjs <unpacked pxpipe-proxy 0.18.4>` checks the PXPIPE font and the requests that `api/pxpipe/tests.rs` replays; `--write` makes them again.
-- `RORCHESTRATOR_MITM_FAKE=1` (debug builds) shows the whole MITM page without changing the computer. Never start the real service in a test.
-- On Windows a running `rorchestrator.exe` blocks the build: stop it or copy it elsewhere first.
+## Architecture
 
-## Rules
+### Request flow (the thing to understand first)
+`/v1/*` request
+→ `crates/rorchestrator-server/src/lib.rs` (`entry` + `guard.rs`, rewriting `/v1/*` → `/api/v1/*`)
+→ `crates/rorchestrator-server/src/chat/handler.rs` (parse, `chat/combo.rs` combo expansion, `chat/accounts.rs` account selection, `chat/fallback.rs` fallback loop)
+→ `crates/rorchestrator-server/src/chat/core.rs` (format detection, `rorchestrator-rtk` token savers, `rorchestrator-translator` request translation, dispatch to `rorchestrator-exec`, retry/refresh)
+→ `crates/rorchestrator-exec/src/executors/*` (per-provider upstream call; `default.rs` handles OpenAI/Anthropic-compatible providers)
+→ `crates/rorchestrator-stream` (stream translation, tool-name restoration, resilience)
+→ SSE/JSON back to client.
 
-- Security comes first: sessions and origin checks, no secrets in HTML, URLs or logs, SSRF checks, `guard.rs`. Audit these before functional logic and mention risks in reviews.
-- Only trust forwarding headers from a loopback reverse proxy (`client_ip.rs`).
-- Token savers fail open: an error leaves the request as it was.
-- Web sessions (`executors/{gemini,muse,perplexity}_web.rs`) use the account of the user as it is. No solving of challenges, no hiding of automation, no made-up browser identity.
-- Agent Chat: files, commands, skills and MCP servers only for a user on this computer (`agent::is_here`). Every new tool needs a rule in `tools::permit`; `rgecosystem.rs` may only turn a command back, never permit one. A working folder may come from a stranger: its settings must not start a program without a yes.
-- `esc()` every value in HTML; `lit()` is for text of the dashboard, which gets translated.
-- The dashboard is for people who are not programmers: plain words, one main action, details behind **Advanced** or a dialog. Without a choice of the user it is plain: no theme, wallpaper or pet.
-- Keep it light: blur only on the menu and only over a wallpaper, animate only `translate`, `scale`, `rotate` and `opacity`, no timer per frame, and nothing that moves without `prefers-reduced-motion` and Effects: Off.
-- Icons come from `ui/icons.svg` (Lucide, ISC). `ui/logo.svg` is the mark; the desktop icons in `desktop/icons` are drawn from it, with heavier lines below 64 px.
-- Never show the name of another product as ours. Conventional Commits; changes go in `CHANGELOG.md`.
+`crates/rorchestrator-server/src/chat/` is the server-side orchestration layer; `rorchestrator-exec`, `rorchestrator-translator`, and `rorchestrator-stream` hold the provider-agnostic engine. Cross that boundary consciously.
+
+### Translator & stream engine (`rorchestrator-translator`, `rorchestrator-stream`)
+- Pivots through **OpenAI as the intermediate format**. Fragile pairs (thinking blocks, thought signatures, tool IDs, non-base64 images, `is_error`) use direct routes to avoid lossy double-hops.
+- Binary or custom-protocol upstreams (Kiro EventStream, Cursor protobuf, Qoder, CommandCode, CDP-backed web executors) are handled inside their own executors under `crates/rorchestrator-exec/src/executors/`, not in the generic translator.
+- Reuse shared constants and helpers from `rorchestrator-providers` and `rorchestrator-translator/src/default_signatures.rs` rather than hardcoding provider/model strings.
+
+### Provider registry & executors (`rorchestrator-providers`, `rorchestrator-exec`)
+- Provider, model, capability, pricing, and CodeBuddy metadata live in `crates/rorchestrator-providers/assets/{providers,registry,capabilities,pricing,codebuddy}.json`, paired with Rust helpers in `crates/rorchestrator-providers/src/`.
+- Wire-ordered TLS clients (`claude_tls_client.rs`, `grok_tls_client.rs`, `opencode_tls_client.rs`) use native **BoringSSL** via `wreq` + `wreq-util` (`Chrome146` macOS emulation for Grok, captured Claude Code 2.1.337 TLS options + `OrigHeaderMap` wire header ordering/casing for Claude, verbatim cipher list for OpenCode), with proxy support, certificate-error fallback, and the `RORCHESTRATOR_OFFLINE=1` gate. Building from source requires `cmake`, `perl`, `nasm`, and `libclang`/LLVM (on Windows with Strawberry Perl, exclude `C:\Strawberry\c\bin` from `PATH` so MSVC `cl.exe` is used).
+- Native Rust is the default for all requests, sign-ins, and refreshes, including `trae`, `windsurf`, and `devin-cli` (with a pure-Rust `--internal-devin-mcp` stdio bridge). The optional JS sidecar (`js_bridge.rs`) is opt-in only via `RO_JS_BRIDGE=1`.
+- Web executors use `crates/rorchestrator-exec/src/browser.rs`, which drives local Chrome/Edge directly over CDP and automatically spawns `Xvfb` on headless Linux for headed login windows.
+
+### Persistence (`rorchestrator-db`)
+State is stored in SQLite under `crates/rorchestrator-db/src/` (`driver.rs`, `schema.rs`, `migrate.rs`, and per-entity modules such as `connections.rs`, `combos.rs`, `api_keys.rs`, `settings.rs`, `usage.rs`, `request_details.rs`, `proxy_pools.rs`, `nodes.rs`).
+- Data directory resolves via `crates/rorchestrator-db/src/data_dir.rs` (`DATA_DIR`, else `~/.rorchestrator`, or `%APPDATA%\rorchestrator` on Windows).
+
+### RTK token saver (`rorchestrator-rtk`)
+Pre-translate hooks that compress `tool_result` content in place to reduce token usage. **Fail-open**: any error leaves the request body untouched — never abort a request from a token saver. Skip error results to preserve traces.
+
+## Conventions, security & rules
+
+- **Security comes first**: on reviews, changes, and PRs, audit authentication, sessions and origin checks, credential/token storage and leaks (no secrets in HTML, URLs, or logs), header manipulation (`X-Forwarded-For`), SSRF checks, and `guard.rs` before functional logic. Always include explicit security warnings/notes when reporting reviews or risky changes.
+- Only trust forwarding headers from a loopback reverse proxy (`crates/rorchestrator-server/src/client_ip.rs`).
+- The JavaScript of 9Router runs with the rights of the user: it can read files and sees the environment. Read what a sync brings before it is merged. The workflow that makes the bundles runs foreign code and must not get a token that can write.
+- Security-sensitive env vars: `JWT_SECRET` (session signing; generated in `DATA_DIR` if empty), `INITIAL_PASSWORD` (default `123456` — must override), `API_KEY_SECRET`, `MACHINE_ID_SALT`, `HOSTNAME` (`127.0.0.1` for local-only), `AUTH_COOKIE_SECURE`. Full contract in `.env.example`.
+- Web sessions (`executors/{gemini,muse,perplexity}_web.rs`) use the user's account as it is. Do not solve/bypass CAPTCHAs or bot challenges.
+- Agent Chat: files, commands, skills, and MCP servers are only for a local user (`agent::is_here`). Every new tool needs a rule in `tools::permit`; `rgecosystem.rs` may only reject a command, never permit one. Untrusted working directories must never execute programs without explicit user approval.
+- Dashboard/UI:
+  - `esc()` every value in HTML; `lit()` is for dashboard text that gets translated.
+  - Design for non-programmers: plain words, one main action, details behind **Advanced** or a dialog. Default appearance is plain (no wallpaper, theme, or pet unless chosen by the user).
+  - Keep it light: blur only on the menu and only over a wallpaper; animate only `translate`, `scale`, `rotate`, and `opacity`; no per-frame timers; respect `prefers-reduced-motion` and Effects: Off.
+  - Icons come from `ui/icons.svg` (Lucide, ISC). `ui/logo.svg` is the mark; desktop icons in `desktop/icons` derive from it with heavier lines below 64 px.
+- Never show the name of another product as ours.
+- Versioning & commits: use Conventional Commits (`fix(translator): …`, `feat(...)`), and record notable changes in `CHANGELOG.md`.

@@ -179,10 +179,15 @@ fn document(title: &str, body: &str, theme: &str, lang: &str) -> Response {
     let scheme = if theme == "dark" { "dark" } else { "" };
     let look = look::Look::load().attributes();
     let desktop = if crate::ON_CALLBACK.get().is_some() { " data-desktop" } else { "" };
+    let connect = if body.contains(r#"id="connect-root""#) {
+        format!(r#"<link rel="stylesheet" href="/ui/connect.css?v={v}"><script src="/ui/connect.js?v={v}" defer></script>"#, v = env!("UI_VERSION"))
+    } else {
+        String::new()
+    };
     let body = icons(body);
     let mut r=Html(format!(r#"<!doctype html><html lang="{lang}" class="{scheme}" data-theme="{theme}"{look}{desktop}><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{} | ROrchestrator</title><link rel="icon" href="/ui/logo.svg?v={v}"><script src="/ui/first.js?v={v}"></script><link rel="stylesheet" href="/ui/app.css?v={v}"><script src="/ui/app.js?v={v}" defer></script>
+<title>{} | ROrchestrator</title><link rel="icon" href="/ui/logo.svg?v={v}"><script src="/ui/first.js?v={v}"></script><link rel="stylesheet" href="/ui/app.css?v={v}">{connect}<script src="/ui/app.js?v={v}" defer></script>
 </head><body class="lg-stage antialiased">{body}</body></html>"#,esc(title),v=env!("UI_VERSION")).replace(DATA, "")).into_response();
     let h = r.headers_mut();
     h.insert(

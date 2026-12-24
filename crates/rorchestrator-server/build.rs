@@ -159,12 +159,15 @@ fn minify_js(js: &str) -> String {
 }
 
 fn styles() -> String {
-    let sources: String = [("src/ui", "rs"), ("ui/js", "js")]
+    let mut sources: String = [("src/ui", "rs"), ("ui/js", "js")]
         .iter()
         .flat_map(|(dir, kind)| files(dir, &[kind]))
         .chain(files("ui/html", &["html", "svg"]))
         .map(|p| read(p) + "\n")
         .collect();
+    println!("cargo:rerun-if-changed=ui/connect.js");
+    sources += &read("ui/connect.js");
+    sources.push('\n');
     let mut words: HashSet<&str> =
         sources.split(|c: char| c.is_whitespace() || "\"'`<>={}\\".contains(c)).filter(|w| !w.is_empty()).collect();
     words.insert("dark");
@@ -217,6 +220,8 @@ fn main() {
     let texts = [
         ("/ui/app.css", "text/css", styles()),
         ("/ui/app.js", "text/javascript", script),
+        ("/ui/connect.css", "text/css", read("ui/connect.css")),
+        ("/ui/connect.js", "text/javascript", read("ui/connect.js")),
         ("/ui/first.js", "text/javascript", minify_js(&read("ui/first.js"))),
         ("/ui/icons.svg", "image/svg+xml", read("ui/icons.svg")),
         ("/ui/logo.svg", "image/svg+xml", read("ui/logo.svg")),
@@ -228,7 +233,7 @@ fn main() {
             ["LICENSE", "LICENSE-Spleen", "LICENSE-Unifont"].map(|n| read(format!("assets/pxpipe/{n}"))).join("\n"),
         ),
     ];
-    for file in ["ui/first.js", "ui/icons.svg", "ui/logo.svg", "../../CHANGELOG.md", "../../LICENSE", "assets/pxpipe"] {
+    for file in ["ui/connect.css", "ui/connect.js", "ui/first.js", "ui/icons.svg", "ui/logo.svg", "../../CHANGELOG.md", "../../LICENSE", "assets/pxpipe"] {
         println!("cargo:rerun-if-changed={file}");
     }
     for (route, mime, text) in texts {

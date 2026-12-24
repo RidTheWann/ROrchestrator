@@ -212,6 +212,7 @@ async fn replay(case: &Value, dir: &Path, sent: &Script, asked: &Script) -> Opti
 
 #[test]
 fn same_streams_as_the_js() {
+    parity::as_recorded();
     let key = rcgen::generate_simple_self_signed(HOSTS.map(String::from)).unwrap();
     let ca = ca_file("streams", &key.cert.pem());
     // Socket paths have to be short.
@@ -237,6 +238,7 @@ fn same_streams_as_the_js() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "child process of same_streams_as_the_js"]
 async fn streams_child() {
+    parity::as_recorded();
     let dir = PathBuf::from(std::env::var("T_DIR").unwrap());
     let proxy = std::env::var("HTTPS_PROXY").unwrap();
     let read = |name: &str| std::fs::read(dir.join(name)).unwrap();

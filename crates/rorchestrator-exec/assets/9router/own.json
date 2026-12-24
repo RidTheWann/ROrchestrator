@@ -1,0 +1,14 @@
+{
+ "codebuddy-cn": "9Router replaces system prompts there and presents itself as the CodeBuddy program",
+ "codebuddy-intl": "9Router replaces system prompts there and presents itself as the CodeBuddy program",
+ "grok-cli": "9Router presents itself as the Grok program",
+ "kiro": "9Router presents itself as the Kiro program, and the request is translated here",
+ "google-ai-plan": "9Router presents itself as the OpenCode program",
+ "anthropic-compatible-*": "9Router marks requests as those of Claude Code",
+ "*-web": "9Router solves checks against robots; here the session of the user is used as it is",
+ "veo-free": "a web session",
+ "bedrock": "needs the AWS profiles of the user, which are read here",
+ "bedrock-xai": "needs the AWS profiles of the user, which are read here",
+ "minimax-code": "needs the sign-in of the MiniMax app, which is read here",
+ "minimax-code-global": "needs the sign-in of the MiniMax app, which is read here"
+}

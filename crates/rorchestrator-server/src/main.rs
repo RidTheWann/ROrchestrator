@@ -13,6 +13,9 @@ fn main() -> ExitCode {
     if let Some(code) = rorchestrator_server::mitm::helper::main() {
         return code;
     }
+    if let Some(code) = rorchestrator_exec::executors::devin_cli::maybe_run_mcp_stdio() {
+        return code;
+    }
     // Load only the launch directory's file, before Tokio starts any threads.
     // Existing process variables take precedence.
     match std::fs::read(".env") {

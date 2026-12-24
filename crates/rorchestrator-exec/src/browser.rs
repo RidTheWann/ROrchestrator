@@ -47,7 +47,9 @@ pub(crate) fn address(url: &str) -> String {
 
 /// `resolveSystemChromeExecutable()`
 pub fn executable() -> Option<PathBuf> {
-    let own = std::env::var_os("CHROME_PATH").filter(|p| !p.is_empty()).map(PathBuf::from);
+    let custom = ["NINEROUTER_BROWSER_BIN", "CHROME_PATH"]
+        .into_iter()
+        .filter_map(|v| std::env::var_os(v).filter(|p| !p.is_empty()).map(PathBuf::from));
     let fixed = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
@@ -60,7 +62,31 @@ pub fn executable() -> Option<PathBuf> {
     let windows = ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"].into_iter().flat_map(|file| {
         ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"].into_iter().filter_map(move |var| Some(PathBuf::from(std::env::var_os(var)?).join(file)))
     });
-    own.into_iter().chain(fixed.map(PathBuf::from)).chain(windows).find(|p| p.is_file())
+    custom.chain(fixed.map(PathBuf::from)).chain(windows).find(|p| p.is_file())
+}
+
+/// Match `isMissingBrowserExecutable` from `executors/browserExecutableCheck.js`.
+pub fn is_missing_browser_executable(message: &str) -> bool {
+    if message.is_empty() {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("executable doesn't exist")
+        || lower.contains("executablenotfound")
+        || lower.contains("playwright install")
+        || (lower.contains("chromium") && lower.contains("download"))
+}
+
+/// Match `isMissingDisplay` from `executors/browserExecutableCheck.js`.
+pub fn is_missing_display(message: &str) -> bool {
+    if message.is_empty() {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("xserver")
+        || lower.contains("x server")
+        || lower.contains("headed browser without")
+        || lower.contains("$display")
 }
 
 pub struct Browser {
@@ -71,6 +97,59 @@ pub struct Browser {
     child: Mutex<Option<tokio::process::Child>>,
     /// Removed with the browser; the window for signing in keeps its own.
     temporary: Option<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+const MISSING_DISPLAY_MESSAGE: &str =
+    "Missing X server or $DISPLAY: a headed browser needs a display. Install Xvfb (apt-get install xvfb) or run with xvfb-run.";
+
+#[cfg(target_os = "linux")]
+static XVFB: LazyLock<tokio::sync::Mutex<Option<(tokio::process::Child, String)>>> =
+    LazyLock::new(Default::default);
+
+#[cfg(target_os = "linux")]
+async fn ensure_virtual_display() -> Result<Option<String>> {
+    let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    if has_display {
+        return Ok(None);
+    }
+    let mut guard = XVFB.lock().await;
+    if let Some((child, display)) = guard.as_mut()
+        && matches!(child.try_wait(), Ok(None))
+    {
+        return Ok(Some(display.clone()));
+    }
+    let mut cmd = tokio::process::Command::new("Xvfb");
+    cmd.args(["-screen", "0", "1280x1024x24", "-nolisten", "tcp", ":99"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ExecError::new(format!("{MISSING_DISPLAY_MESSAGE} ({e})")))?;
+    let probe = tokio::time::Instant::now();
+    while probe.elapsed() < Duration::from_secs(5) {
+        if let Ok(Some(_)) = child.try_wait() {
+            return Err(ExecError::new(format!("{MISSING_DISPLAY_MESSAGE} (Xvfb exited)")));
+        }
+        if Path::new("/tmp/.X11-unix/X99").exists() {
+            let display = ":99".to_string();
+            *guard = Some((child, display.clone()));
+            return Ok(Some(display));
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    let _ = child.kill().await;
+    Err(ExecError::new(format!("{MISSING_DISPLAY_MESSAGE} (Xvfb start timeout)")))
+}
+
+#[cfg(target_os = "linux")]
+async fn stop_virtual_display() {
+    if let Some((mut child, _)) = XVFB.lock().await.take() {
+        let _ = child.kill().await;
+    }
 }
 
 impl Browser {
@@ -90,6 +169,11 @@ impl Browser {
         command.args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-component-update", "--disable-background-networking"]);
         if temporary.is_some() {
             command.args(["--headless=new", "--mute-audio"]);
+        } else {
+            #[cfg(target_os = "linux")]
+            if let Some(display) = ensure_virtual_display().await? {
+                command.env("DISPLAY", display);
+            }
         }
         command.arg("about:blank").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
         let child = command.spawn().map_err(failed)?;
@@ -246,6 +330,8 @@ pub async fn shutdown() {
     if let Some(browser) = SHARED.lock().await.take() {
         browser.close().await;
     }
+    #[cfg(target_os = "linux")]
+    stop_virtual_display().await;
 }
 
 /// One tab. Its cookies and data go with it.

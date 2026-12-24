@@ -143,8 +143,13 @@ fn parse(provider: &str, old: &str, body: &Value) -> Option<Value> {
 /// Not every sign-in names one, and Kiro refuses some accounts without it.
 pub fn kiro_profiles(access_token: &str) -> Request {
     let mut head = headers(JSON);
+    let (user_agent, x_amz_user_agent) = crate::executors::kiro::build_kiro_identity_headers(
+        &json!({"accessToken": access_token}),
+        rorchestrator_providers::kiro::KiroSdkClient::Runtime,
+    );
     head.set("Authorization", format!("Bearer {access_token}"));
-    head.set("User-Agent", "ROrchestrator");
+    head.set("User-Agent", user_agent);
+    head.set("x-amz-user-agent", x_amz_user_agent);
     let url = "https://codewhisperer.us-east-1.amazonaws.com/ListAvailableProfiles";
     let mut req = Request::post(url, head, r#"{"maxResults":10}"#);
     req.redirect = Redirect::Error;

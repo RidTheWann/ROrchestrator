@@ -542,12 +542,7 @@ fn client(
         b = b.add_root_certificate(cert.clone());
     }
     if let Some(p) = proxy {
-        // undici lets the SOCKS proxy resolve names.
-        let p = match p.split_once("://") {
-            Some(("socks5" | "socks", rest)) => format!("socks5h://{rest}"),
-            _ => p.to_string(),
-        };
-        let p = reqwest::Proxy::all(&p)
+        let p = reqwest::Proxy::all(normalize_socks(p))
             .map_err(|_| ExecError::fetch_failed(Some("UND_ERR_INVALID_ARG"), "Invalid proxy URL"))?;
         b = b.proxy(p);
     }
@@ -560,6 +555,22 @@ fn client(
     }
     clients.insert(key, c.clone());
     Ok(c)
+}
+
+#[allow(dead_code)]
+pub(crate) fn extra_ca() -> &'static [reqwest::Certificate] {
+    &EXTRA_CA
+}
+
+pub(crate) fn normalize_socks(p: &str) -> String {
+    match p.split_once("://") {
+        Some(("socks5" | "socks", rest)) => format!("socks5h://{rest}"),
+        _ => p.to_string(),
+    }
+}
+
+pub(crate) fn resolve_proxy_url(url: &Url, proxy: &Value) -> Option<String> {
+    connection_proxy_url(url, proxy).or_else(|| env_proxy_url(url))
 }
 
 /// `NODE_EXTRA_CA_CERTS`. The store of the system is trusted as well: an
@@ -703,6 +714,22 @@ fn bypassed(url: &Url, no_proxy: &str) -> bool {
 
 fn env(names: &[&str]) -> Option<String> {
     names.iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()))
+}
+
+/// The same for a program that we start: what it finds in its environment.
+pub(crate) fn proxy_env() -> Vec<(&'static str, String)> {
+    let settings = rorchestrator_db::settings::get_settings().unwrap_or_default();
+    let setting = |key: &str| {
+        let on = settings.at("outboundProxyEnabled").truthy();
+        Some(text_of(settings.at(key))).filter(|v| on && !v.is_empty())
+    };
+    let own = setting("outboundProxyUrl").filter(|u| is_proxy_url(u));
+    let pairs = [
+        ("HTTPS_PROXY", own.clone().or_else(|| env(&["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]))),
+        ("HTTP_PROXY", own.or_else(|| env(&["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]))),
+        ("NO_PROXY", setting("outboundNoProxy").or_else(|| env(&["NO_PROXY", "no_proxy"]))),
+    ];
+    pairs.into_iter().filter_map(|(name, value)| Some((name, value?))).collect()
 }
 
 /// The proxy from the settings, else from the environment. The JS copies the

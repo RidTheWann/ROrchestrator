@@ -21,9 +21,37 @@
 use jsval::Value;
 use serde_json::Map;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::Once;
+
+/// The recordings were made with 9Router 0.6.5. The tables in use go on with newer versions, so a
+/// test that replays them runs with those of then, and without newer JavaScript. Call it before
+/// anything reads a table.
+pub fn as_recorded() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let to = dir.join("../../target/recorded-tables");
+        std::fs::create_dir_all(&to).expect("a folder for the tables");
+        for name in ["registry.json", "providers.json", "capabilities.json", "pricing.json", "codebuddy.json"] {
+            let packed = std::fs::read(dir.join("tables").join(format!("{name}.gz"))).expect("a recorded table");
+            let mut table = Vec::new();
+            flate2::read::GzDecoder::new(&packed[..]).read_to_end(&mut table).expect("a whole table");
+            // Several tests do this at the same time.
+            let part = to.join(format!("{name}.{}", std::process::id()));
+            std::fs::write(&part, table).and_then(|()| std::fs::rename(&part, to.join(name))).expect("a table");
+        }
+        // Tests that share this process want the same.
+        unsafe {
+            std::env::set_var("RORCHESTRATOR_TABLES", &to);
+            if std::env::var_os("RO_JS_BRIDGE").is_none() {
+                std::env::set_var("RO_JS_BRIDGE", "0");
+            }
+        }
+    });
+}
 
 /// One recorded call.
 #[derive(Debug, Clone)]
@@ -306,6 +334,7 @@ pub struct Suite<'a> {
 
 impl<'a> Suite<'a> {
     pub fn new() -> Self {
+        as_recorded();
         Self::default()
     }
 

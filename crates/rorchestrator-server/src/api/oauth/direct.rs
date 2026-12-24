@@ -22,7 +22,7 @@ pub(super) use device::{begin, poll};
 // registration secrets stay here, including between device polls.
 static PENDING: LazyLock<Mutex<HashMap<String, (Instant, Value)>>> =
     LazyLock::new(Default::default);
-fn store(key: String, data: Value, ttl: u64) -> Result<()> {
+pub(super) fn store(key: String, data: Value, ttl: u64) -> Result<()> {
     let mut m = PENDING.lock().map_err(|_| "Sign-in unavailable")?;
     m.retain(|_, (expires, _)| *expires > Instant::now());
     if m.len() >= 256 {
@@ -34,7 +34,7 @@ fn store(key: String, data: Value, ttl: u64) -> Result<()> {
     );
     Ok(())
 }
-fn lookup(key: &str, take: bool) -> Result<Value> {
+pub(super) fn lookup(key: &str, take: bool) -> Result<Value> {
     let mut m = PENDING.lock().map_err(|_| "Sign-in unavailable")?;
     let item = if take {
         m.remove(key)

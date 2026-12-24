@@ -270,20 +270,38 @@ pub(super) async fn submit(c: &Context, action: &str, f: &Form) -> Result<Option
     }
 }
 
+fn connect_wrap(page: &str, attrs: &str, body: String) -> String {
+    format!(r#"<div id="connect-root" class="ref" data-connect-page="{page}"{attrs}>{body}</div>"#)
+}
+
 pub(super) async fn render(c: &Context) -> Result<Response> {
     let parts: Vec<_> = c.path.trim_start_matches('/').split('/').skip(1).collect();
+    let machine_id = crate::machine_id::machine_id();
+    let machine_attr = format!(r#" data-machine-id="{}""#, esc(&machine_id));
     let (title, subtitle, content) = match parts.as_slice() {
         // Work starts in the chat. What is set once is in the settings.
         [] => return Ok(Redirect::to("/dashboard/agent").into_response()),
-        ["endpoint"] => ("Address and keys", "Your apps reach every connected model through this address, with a key.", endpoint::endpoint(c).await?),
+        ["endpoint"] => (
+            "Address and keys",
+            "Your apps reach every connected model through this address, with a key.",
+            connect_wrap("endpoint", &machine_attr, endpoint::endpoint(c).await?),
+        ),
         ["combos"] => ("Combos", "Several models under one name. When one fails or runs out, the next one answers.", combos::combos(c, None).await?),
-        ["providers"] => ("AI accounts", "Connect the AI services you use. One is enough to start.", providers::providers(c, None).await?),
+        ["providers"] => (
+            "AI accounts",
+            "Connect the AI services you use. One is enough to start.",
+            connect_wrap("providers", "", providers::providers(c, None).await?),
+        ),
         ["providers", "new"] => {
             let kind = c.query.get("type").map_or("openai-compatible", String::as_str);
             ("Add provider", "", section("extension", "Custom Providers", &providers::node_form(kind)))
         }
         ["providers", key] => {
-            let body = connections::connections(c, Some(key)).await?;
+            let body = connect_wrap(
+                "provider-detail",
+                &format!(r#" data-provider-id="{}""#, esc(key)),
+                connections::connections(c, Some(key)).await?,
+            );
             return Ok(c.page(&provider::name(key), "", body));
         }
         ["media-providers"] => return Ok(Redirect::to("/dashboard/media-providers/embedding").into_response()),
@@ -302,10 +320,21 @@ pub(super) async fn render(c: &Context) -> Result<Response> {
         }
         ["profile"] => ("Settings", "", profile::profile(c).await?),
         ["quota"] => ("Limits", "How much of the allowance of each account is left, and when it comes back.", quota::render(c).await?),
-        ["cli-tools"] | ["cli-tools", _] => {
-            ("Apps", "Let the coding apps on this computer use your models.", tools::tools(c, parts.get(1).copied()).await?)
-        }
-        ["mitm"] => ("MITM", "Route IDE tools to your models", mitm::render(c).await?),
+        ["cli-tools"] => (
+            "Apps",
+            "Let the coding apps on this computer use your models.",
+            connect_wrap("cli-tools", &machine_attr, tools::tools(c, None).await?),
+        ),
+        ["cli-tools", tool] => (
+            "Apps",
+            "Let the coding apps on this computer use your models.",
+            connect_wrap(
+                "cli-tool-detail",
+                &format!(r#" data-tool-id="{}"{machine_attr}"#, esc(tool)),
+                tools::tools(c, Some(tool)).await?,
+            ),
+        ),
+        ["mitm"] => ("MITM", "Route IDE tools to your models", connect_wrap("mitm", &machine_attr, mitm::render(c).await?)),
         ["proxy-pools"] => ("Proxy Pools", "Send requests through other internet addresses.", pools::pools(c).await?),
         ["skills"] => (
             "Agent Skills",

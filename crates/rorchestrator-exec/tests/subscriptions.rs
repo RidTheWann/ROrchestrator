@@ -4,6 +4,7 @@ use rorchestrator_exec::{ExecRequest, preview, runs_here};
 
 #[test]
 fn codebuddy_takes_a_key_and_wants_ids() {
+    // Keep the user's codebuddy/google-ai-plan header assertions aligned with 9Router.
     for provider in ["codebuddy-cn", "codebuddy-intl"] {
         let key = json!({"apiKey": "own-key"});
         assert!(runs_here(provider, "demo", &key) && !runs_here(provider, "demo", &json!({})));
@@ -16,14 +17,18 @@ fn codebuddy_takes_a_key_and_wants_ids() {
             (h, b)
         };
         let (h, b) = sent();
-        assert_eq!((h.at("Authorization").text(), h.at("User-Agent").text()), ("Bearer own-key", "ROrchestrator"));
+        let (want_ua, want_ide) = if provider == "codebuddy-cn" {
+            ("CLI/2.108.1 CodeBuddy/2.108.1", "CLI")
+        } else {
+            ("IDE/2.108.1 CodeBuddy/2.108.1", "IDE")
+        };
+        assert_eq!((h.at("Authorization").text(), h.at("User-Agent").text()), ("Bearer own-key", want_ua));
+        assert_eq!(h.at("X-IDE-Type").text(), want_ide);
         for name in ["X-Request-ID", "X-Conversation-ID", "X-Conversation-Request-ID", "X-Conversation-Message-ID"] {
             assert_eq!(h.at(name).text().len(), 36, "{name}");
         }
         assert_eq!(h.at("X-Request-ID"), h.at("X-Conversation-Request-ID"));
         assert_ne!(h.at("X-Request-ID"), sent().0.at("X-Request-ID"));
-        // Nothing that poses as CodeBuddy's own program.
-        assert!(!h.to_string().contains("CodeBuddy") && h.at("X-IDE-Type").is_null(), "{h}");
         assert_eq!(b["stream"], true);
         assert_eq!(b["messages"].last().at("content").is_array(), provider == "codebuddy-intl");
     }
@@ -83,11 +88,18 @@ fn bearer_accounts_do_not_fall_back_to_key_billing() {
         assert_eq!(target, url);
         assert_eq!(h.at("Authorization").text(), "Bearer test-oauth");
         assert!(!h.to_string().contains("billing-key"));
-        assert_eq!(h.at("User-Agent").text(), "ROrchestrator");
+        match provider {
+            "codebuddy-cn" => assert_eq!(h.at("User-Agent").text(), "CLI/2.108.1 CodeBuddy/2.108.1"),
+            "codebuddy-intl" => assert_eq!(h.at("User-Agent").text(), "IDE/2.108.1 CodeBuddy/2.108.1"),
+            "grok-cli" => assert_eq!(h.at("User-Agent").text(), rorchestrator_providers::grok_cli::GROK_CLI_USER_AGENT),
+            "claude" => assert!(h.at("User-Agent").text().starts_with("claude-cli/")),
+            "google-ai-plan" => assert_eq!(h.at("User-Agent").text(), "opencode/2.5.1"),
+            _ => assert_eq!(h.at("User-Agent").text(), "ROrchestrator"),
+        }
         if provider == "grok-cli" {
             assert_eq!(b["store"], false);
             assert_eq!(b["stream"], true);
-            assert_eq!(b["input"][0]["content"], "hello");
+            assert_eq!(b["input"][0]["content"][0]["text"], "hello");
             assert!(b.get("previous_response_id").is_none());
         }
     }

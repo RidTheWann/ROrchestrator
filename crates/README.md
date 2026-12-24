@@ -89,6 +89,41 @@ The cURL example uses the shell variable `$API_KEY`. Loading a voice list can co
 For asynchronous video requests, use **Check status** to check the same job.
 Base64 image, video and audio results can be downloaded. Remote links open separately.
 
+### Code of 9Router
+
+`rorchestrator-exec/open-sse-bridge` has the code of 9Router, and its `build.mjs` makes one file of it, `assets/open-sse-bridge.mjs`.
+`js_bridge.rs` unpacks that into the data folder, starts it with Node.js 20.18 or newer and speaks with it on 127.0.0.1, with a
+secret that is new each time. It gets the models and efforts of ROrchestrator at the start, so both sides know the same.
+
+| What | Who does it |
+|---|---|
+| Requests | the bridge, except for the services in `assets/9router/own.json`, which gives the reasons: CodeBuddy, Grok CLI, Kiro, Google AI, Claude-compatible addresses, AWS Bedrock, MiniMax Code and most web sessions |
+| Sign-ins and renewals | the bridge, except for Antigravity, Google AI, Kiro, ChatGPT, Cursor, Trae and Windsurf |
+| Addresses on this computer, such as Ollama | the Rust code |
+| Everything, without Node.js or with `RO_JS_BRIDGE=0` | the Rust code. A service that came after it says that it needs Node.js |
+
+- A request never goes on to another address when a service redirects it, a certificate has to fit, and a renewal uses the proxy of
+  its account, as in the Rust code.
+- The bridge runs with the rights of the user. It can read files and sees the environment.
+- `tests/both_ways.rs` sends the same request both ways for each service that both can send and compares what arrives.
+- The Docker image has no Node.js and uses the Rust code.
+
+`tools/9router/sync.mjs` takes over a version of 9Router: the tables in `rorchestrator-providers/assets`, new logos, the copies of
+its code here and in `rorchestrator-server/connect-ui`, and both bundles.
+
+- Where 9Router and ROrchestrator changed the same thing, ROrchestrator stays as it is and the pull request says so.
+- Code that poses as another program or gets past checks is not taken over: that of Claude, Antigravity, OpenCode, MiMo Free and web
+  sessions. The pull request lists what changed there.
+- When the new code does not fit into the bundles, they stay as they are and only tables and logos are new.
+
+```bash
+for dir in tools/9router crates/rorchestrator-exec/open-sse-bridge crates/rorchestrator-server/connect-ui; do (cd $dir && npm ci --ignore-scripts); done
+node tools/9router/sync.mjs   # --source <clone> and --to <commit> choose another version
+```
+
+Look at the new addresses in the pull request before you merge it: accounts are sent there. Tests that replay recordings keep the
+tables of then (`crates/parity/tables`).
+
 ## Runtime boundary
 
 The Rust server owns the database, sessions, catalog synchronization, scheduled

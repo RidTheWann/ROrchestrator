@@ -287,13 +287,14 @@ async fn kiro_profiles(script: &Script) {
         if let Some(sent) = requests.get(1) {
             let sent = normalize(sent);
             assert!(sent.starts_with("POST /ListAvailableProfiles ") && sent.contains("host: codewhisperer.us-east-1.amazonaws.com"), "{sent}");
-            assert!(sent.contains("authorization: Bearer new") && sent.contains("user-agent: ROrchestrator"), "{sent}");
+            assert!(sent.contains("authorization: Bearer new") && sent.contains("user-agent: aws-sdk-js/1.0.0") && sent.contains("KiroIDE-1.4.154-") && sent.contains("api/codewhispererruntime#1.0.0"), "{sent}");
         }
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn same_refresh_as_the_js() {
+    parity::as_recorded();
     let key = rcgen::generate_simple_self_signed(HOSTS.map(String::from)).unwrap();
     let ca = ca_file("refresh", &key.cert.pem());
     let dir = std::env::temp_dir().join(format!("rorchestrator-exec-db-{}", std::process::id()));
@@ -319,6 +320,7 @@ async fn same_refresh_as_the_js() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "child process of same_refresh_as_the_js"]
 async fn refresh_child() {
+    parity::as_recorded();
     let dir = PathBuf::from(std::env::var("T_DIR").unwrap());
     let proxy = std::env::var("HTTPS_PROXY").unwrap();
     let read = |name: &str| std::fs::read(dir.join(name)).unwrap();

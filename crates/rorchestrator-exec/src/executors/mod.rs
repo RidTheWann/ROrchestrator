@@ -5,6 +5,8 @@ pub(crate) mod base;
 pub mod bedrock;
 pub mod chatgpt;
 pub mod chatgpt_web;
+pub mod codebuddy_cn;
+pub mod codebuddy_stream;
 mod claude;
 mod codebuddy;
 pub mod codex;
@@ -16,10 +18,13 @@ pub mod cursor_proto;
 pub mod cursor_session;
 pub mod deepseek_web;
 pub mod default;
+#[allow(dead_code)]
 mod delegated;
+pub mod devin_cli;
 pub mod gemini_web;
 pub mod github;
 pub mod google;
+pub mod grok_cli;
 pub mod grok_web;
 pub mod grok_web_tools;
 pub mod iflow;
@@ -41,10 +46,12 @@ pub mod qoder_queue;
 pub mod qoder_sign;
 pub mod qoder_sse;
 pub mod small;
+pub mod trae;
 pub mod uc_web;
 pub mod veoaifree_web;
 pub mod web;
 pub mod web_tools;
+pub mod windsurf;
 pub mod xiaomi_mimo;
 pub mod zed;
 
@@ -52,7 +59,7 @@ use crate::claude_beta::is_official_anthropic_base;
 use crate::error::UpstreamError;
 use crate::gemini_long_decode;
 use crate::http::{ExecError, Response};
-use jsval::{Js, JsMut};
+use jsval::{Js, JsMut, json};
 use rorchestrator_providers::provider::{is_anthropic_compatible, is_openai_compatible};
 use rorchestrator_translator::formats::claude::drop_refused_params;
 use rorchestrator_translator::thinking_store::Scope;
@@ -113,7 +120,7 @@ const NOT_HERE: &[&str] = &[];
 pub fn is_native(provider: &str) -> bool {
     is_openai_compatible(provider)
         || is_anthropic_compatible(provider)
-        || matches!(provider, "veoaifree-web" | "veo-free")
+        || matches!(provider, "veoaifree-web" | "veo-free" | "trae" | "windsurf" | "devin-cli")
         || (rorchestrator_providers::data::provider_config(provider).truthy()
             && (!provider.ends_with("-web") || web::SERVED.contains(&provider))
             && !NOT_HERE.contains(&provider))
@@ -135,6 +142,11 @@ pub fn runs_here(provider: &str, model: &str, credentials: &Value) -> bool {
         "antigravity" | "google-ai-plan" | "grok-cli" | "claude" | "cursor" => {
             credentials.at("accessToken").non_empty().is_some()
         }
+        "trae" | "windsurf" => {
+            credentials.at("accessToken").non_empty().is_some()
+                || credentials.at("apiKey").non_empty().is_some()
+        }
+        "devin-cli" => true,
         "opencode-zen" => opencode_zen::runs_here(model, credentials),
         _ => is_native(provider),
     }
@@ -146,11 +158,24 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
         let headers = std::mem::take(&mut req.client_headers);
         req.credentials.set("rawHeaders", headers);
     }
-    if !runs_here(&req.provider, &req.model, &req.credentials) {
+    if !crate::js_bridge::is_only_here(&req.provider) && !runs_here(&req.provider, &req.model, &req.credentials) {
         return Err(ExecError::new(format!(
             "Unsupported {} account or model",
             req.provider
         )));
+    }
+    if crate::js_bridge::should_use_for(&req) {
+        match crate::js_bridge::execute(&req).await {
+            Ok(sent) => return Ok(sent),
+            Err(err) if err.startup_failure && !crate::js_bridge::is_only_here(&req.provider) => {
+                tracing::warn!(
+                    provider = %req.provider,
+                    error = %err.error.message,
+                    "open-sse JS bridge unavailable, falling back to native Rust executor"
+                );
+            }
+            Err(err) => return Err(err.error),
+        }
     }
     match req.provider.as_str() {
         "kimi" => {
@@ -164,23 +189,35 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
                 &req.client_tool,
             );
         }
+        "opencode-zen" => {
+            req.credentials = opencode_zen::with_session(
+                &req.credentials,
+                &req.body,
+                &req.session_id,
+                &req.client_tool,
+            );
+        }
         "antigravity" => return antigravity::execute(req).await,
         "bedrock" | "bedrock-xai" => return bedrock::execute(req).await,
         "chatgpt" => return chatgpt::execute(req).await,
         "chatgpt-web" => return Ok(chatgpt_web::execute(req).await),
-        "claude" => return claude::execute(req).await,
+        "codebuddy-cn" => return codebuddy_cn::execute(&mut req).await,
         "codex" => return codex::execute(req).await,
         "commandcode" => return commandcode::execute(req).await,
         "cursor" => return cursor::execute(req).await,
         "deepseek-web" => return Ok(deepseek_web::execute(req).await),
+        "devin-cli" => return devin_cli::execute(req).await,
         "gemini-web" => return Ok(gemini_web::execute(req).await),
+        "grok-cli" => return grok_cli::execute(&mut req).await,
         "grok-web" => return Ok(grok_web::execute(req).await),
         "mimo-free" | "mmf" => return mimo_free::execute(req).await,
         "muse-web" => return Ok(muse_web::execute(req).await),
         "opencode" => return opencode::execute(req).await,
         "perplexity-web" => return Ok(perplexity_web::execute(req).await),
+        "trae" => return trae::execute(req).await,
         "uc-web" => return Ok(uc_web::execute(req).await),
         "veoaifree-web" | "veo-free" => return Ok(veoaifree_web::execute(req).await),
+        "windsurf" => return windsurf::execute(req).await,
         "github" => return github::execute(&req).await,
         "kiro" => return kiro::execute(req).await,
         "minimax-code" | "minimax-code-global" => return minimax_code::execute(req).await,
@@ -191,6 +228,17 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
         }
         "zed" => return zed::execute(req).await,
         _ => {}
+    }
+    if crate::claude_cloaking::needs_claude_identity(
+        &req.provider,
+        default::config(&req.provider).at("format").text(),
+        &req.credentials,
+    ) {
+        crate::claude_cloaking::ensure_claude_account_identity(&req.credentials, &req.proxy).await;
+        crate::claude_cli_version::ensure_claude_cli_version(&req.proxy).await;
+    }
+    if req.provider == "claude" {
+        return claude::execute(req).await;
     }
     let mut sent = base::execute(&mut req).await?;
     if req.provider == "google-ai-plan" {
@@ -273,6 +321,9 @@ fn build_url(req: &ExecRequest) -> Result<String, ExecError> {
         "gemini-cli" => google::gemini_cli_url(default::config("gemini-cli"), req.stream),
         "ollama-local" => small::ollama_local_url(&req.credentials),
         "xiaomi-tokenplan" => small::xiaomi_tokenplan_url(&req.credentials),
+        "trae" => trae::base_url(),
+        "windsurf" => windsurf::WS_CHAT_URL.to_string(),
+        "devin-cli" => devin_cli::DEVIN_ACP_URL.to_string(),
         p => {
             let own = match p {
                 "mimo-free" | "mmf" => Some(mimo_free::CHAT_URL.to_string()),
@@ -300,8 +351,12 @@ fn build_headers(req: &ExecRequest, body: &Value, url: &str) -> Value {
     let config = default::config(&req.provider);
     match req.provider.as_str() {
         "kiro" => kiro::headers(&req.credentials, url),
-        "antigravity" | "claude" | "google-ai-plan" | "grok-cli" | "codebuddy-cn"
-        | "codebuddy-intl" => delegated::headers(req, body),
+        "antigravity" => antigravity::build_headers(&req.credentials, req.stream),
+        "google-ai-plan" => interactions::build_headers(&req.credentials),
+        "trae" => trae::build_headers(&req.credentials, req.stream),
+        "windsurf" => windsurf::build_headers(&req.credentials),
+        "devin-cli" => jsval::json!({}),
+        "grok-cli" => grok_cli::build_headers(&req.credentials, req.stream, &req.model, body),
         "azure" => small::azure_headers(config, &req.credentials, req.stream),
         "codex" => codex::build_headers(
             &req.credentials,
@@ -330,6 +385,7 @@ fn build_headers(req: &ExecRequest, body: &Value, url: &str) -> Value {
             opencode_go::add_session_header(creds, &mut headers);
             headers
         }
+        "opencode-zen" => opencode_zen::build_headers(&req.credentials, req.stream, url, &req.model),
         "xiaomi-mimo" => xiaomi_mimo::account_headers(&req.model, &req.credentials, req.stream).unwrap_or_else(|| {
             default::build_headers("xiaomi-mimo", config, &req.credentials, req.stream, &req.model, body)
         }),
@@ -345,12 +401,13 @@ fn transform_request(req: &mut ExecRequest) -> Value {
     match provider {
         // Cursor's is binary and Qoder's needs the account's model list; a
         // preview shows what they are made of.
-        "azure" | "chatgpt" | "cursor" | "qoder" | "qoder-cn" => return req.body.clone(),
+        "azure" | "chatgpt" | "cursor" | "qoder" | "qoder-cn" | "trae" | "windsurf" | "devin-cli" => return req.body.clone(),
         "kiro" => return kiro::request(req),
         "antigravity" => return antigravity::transform_request(req),
+        "codebuddy-cn" => return codebuddy_cn::transform_request(req),
         "google-ai-plan" => return interactions::request(req),
-        "grok-cli" => return delegated::grok(req),
-        "codebuddy-cn" | "codebuddy-intl" => return codebuddy::transform_request(req),
+        "grok-cli" => return grok_cli::transform_request(req),
+        "codebuddy-intl" => return codebuddy::transform_request(req),
         "commandcode" => return commandcode::transform_request(req.body.clone()),
         "gemini-cli" => {
             return google::gemini_cli_request(&req.model, req.body.clone(), &req.credentials);
@@ -393,7 +450,7 @@ fn transform_request(req: &mut ExecRequest) -> Value {
 
 /// `executor.noAuth`: a 401 is final, there is nothing to refresh.
 pub fn no_auth(provider: &str) -> bool {
-    default::config(provider).at("noAuth").truthy()
+    provider == "devin-cli" || default::config(provider).at("noAuth").truthy()
 }
 
 /// `executor.refreshCredentials(credentials, log, proxyOptions)`. Only
@@ -404,6 +461,10 @@ pub async fn refresh_credentials(
     credentials: &Value,
     proxy: &Value,
 ) -> Option<Value> {
+    if crate::js_bridge::renews(provider).await {
+        let args = json!({"provider": provider, "credentials": credentials, "proxy": proxy});
+        return crate::js_bridge::call("rejected", args).await.ok().filter(Value::is_object);
+    }
     if matches!(provider, "gemini-cli" | "vertex" | "vertex-partner") {
         return google::after_unauthorized(provider, credentials).await;
     }
@@ -437,6 +498,11 @@ pub fn parse_error(provider: &str, status: u16, body: &str) -> UpstreamError {
     }
     if provider == "antigravity"
         && let Some(error) = antigravity::parse_error(status, body)
+    {
+        return error;
+    }
+    if provider == "grok-cli"
+        && let Some(error) = grok_cli::parse_error(status, body)
     {
         return error;
     }
