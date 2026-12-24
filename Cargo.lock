@@ -1860,7 +1860,7 @@ dependencies = [
 
 [[package]]
 name = "jsval"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "base64 0.22.1",
  "rand 0.9.5",
@@ -2170,7 +2170,7 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "parity"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "flate2",
  "jsval",
@@ -2627,7 +2627,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-db"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2647,7 +2647,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-exec"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "aes",
  "aws-config",
@@ -2687,7 +2687,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-providers"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "jsval",
  "parity",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-rtk"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "flate2",
  "indexmap",
@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-server"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-stream"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "jsval",
  "parity",
@@ -2779,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "rorchestrator-translator"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "base64 0.22.1",
  "hex",

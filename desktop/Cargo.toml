@@ -4,7 +4,7 @@
 [package]
 name = "rorchestrator-desktop"
 description = "ROrchestrator as a desktop program"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 license = "MIT"
 publish = false

@@ -1,9 +1,9 @@
-# ROrchestrator 1.0.2 (unreleased)
+# ROrchestrator 1.0.2 (2026-12-25)
 
 ## Features
+- **Native Rust runtime with real BoringSSL TLS fingerprinting**: requests run natively in Rust by default using `wreq` (BoringSSL) TLS/HTTP2 fingerprinting for Claude, Grok, and OpenCode, with native Rust executors for **Trae**, **Windsurf**, and **Devin CLI** (including an internal stdio MCP bridge) and Linux `Xvfb` virtual display support for headed browser sign-ins. The bundled 9Router JavaScript bridge remains available as opt-in via `RO_JS_BRIDGE=1` (requires Node.js 20.18+).
 - **Chats** can be deleted from the list at the side, with the button that appears on each one.
 - **RGEcosystem** is a part of Agent Chat: the agent knows the system, the shell, the tools and the kind of project it works with. A command that cannot work in that shell goes back to it before you are asked, and errors that come from the computer are explained. It never permits a command. The switch is under **Settings → Agent Chat**.
-- **Sign-ins, renewals and the requests of most services** run on the JavaScript of 9Router, which is part of the program. That needs Node.js 20.18 or newer; without it, the code in Rust does the same.
 - **New versions of 9Router** come in by themselves: every day a pull request brings its new services, models, prices, logos and code.
 - The pages for **accounts, address and keys, apps and MITM** are those of 9Router.
 - **Effort**: the page of a service offers the levels that its models really have, up to **max** and **ultra**, instead of stopping at high. GPT-6 on Codex has the levels that OpenAI lists. "Ultra" is sent as the highest effort, as Codex does it.
