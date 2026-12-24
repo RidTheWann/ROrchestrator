@@ -9,7 +9,12 @@ use super::{ExecRequest, ExecResponse, base, default};
 use crate::error::error_response;
 use crate::http::{Body, ExecError, Request, Response, fetch, once};
 use jsval::{Js, JsMut, Value, json, re, to_bytes, trim};
+use rorchestrator_providers::kiro::{
+    KIRO_AGENT_OS, KIRO_AGENT_OS_VERSION, KIRO_IDE_VERSION, KIRO_NODE_VERSION, KIRO_SDK_VERSION,
+    KiroSdkClient,
+};
 use rorchestrator_translator::kiro::{Prepared, openai_to_kiro};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::time::sleep;
@@ -57,15 +62,41 @@ pub fn token_type(data: &Value) -> Option<&'static str> {
     }
 }
 
+/// `buildKiroIdentityHeaders(credentials, client)` from `shared/kiroIdentity.js`.
+pub fn build_kiro_identity_headers(credentials: &Value, client: KiroSdkClient) -> (String, String) {
+    let data = credentials.at("providerSpecificData");
+    let seed = data
+        .at("clientId")
+        .non_empty()
+        .or_else(|| credentials.at("refreshToken").non_empty())
+        .or_else(|| data.at("profileArn").non_empty())
+        .or_else(|| credentials.at("apiKey").non_empty())
+        .or_else(|| credentials.at("accessToken").non_empty())
+        .unwrap_or("kiro-anonymous");
+    let machine_id: String = Sha256::digest(seed.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let (api, metrics) = client.api_and_metrics();
+    let identity = format!("KiroIDE-{KIRO_IDE_VERSION}-{machine_id}");
+    let user_agent = format!(
+        "aws-sdk-js/{KIRO_SDK_VERSION} ua/2.1 os/{KIRO_AGENT_OS}#{KIRO_AGENT_OS_VERSION} lang/js md/nodejs#{KIRO_NODE_VERSION} api/{api}#{KIRO_SDK_VERSION} m/{metrics} {identity}"
+    );
+    let x_amz_user_agent = format!("aws-sdk-js/{KIRO_SDK_VERSION} {identity}");
+    (user_agent, x_amz_user_agent)
+}
+
 /// The headers for one of the addresses.
 pub fn headers(credentials: &Value, url: &str) -> Value {
     let data = credentials.at("providerSpecificData");
     let (token, key) = (credentials.at("accessToken"), credentials.at("apiKey"));
     let own = if data.at("authMethod").eq_str("api_key") || !token.truthy() { jsval::or(key, token) } else { token };
+    let (user_agent, x_amz_user_agent) = build_kiro_identity_headers(credentials, KiroSdkClient::Streaming);
     let mut out = json!({
         "Content-Type": "application/json",
         "Accept": "application/vnd.amazon.eventstream",
-        "User-Agent": "ROrchestrator",
+        "User-Agent": user_agent,
+        "x-amz-user-agent": x_amz_user_agent,
         "Authorization": format!("Bearer {}", own.text()),
         "x-amzn-kiro-agent-mode": "spec",
     });

@@ -13,6 +13,8 @@ use tokio::time::{Instant, sleep};
 
 const SITE: &str = "https://muse.ai";
 const THREAD: &str = "https://muse.ai/thread/new";
+const MUSE_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
 type Result<T> = std::result::Result<T, Failed>;
 
@@ -143,7 +145,7 @@ pub async fn renew(credentials: &Value) -> Result<String> {
         return Err(Failed(401, "Missing muse.ai cookie hatch_sess".into()));
     }
     let header = |jar: &[(String, String)]| jar.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ");
-    let headers = |jar: &[(String, String)]| json!({"User-Agent": "ROrchestrator", "Origin": SITE, "Referer": THREAD, "Accept": "application/json", "Cookie": header(jar)});
+    let headers = |jar: &[(String, String)]| json!({"User-Agent": MUSE_USER_AGENT, "Origin": SITE, "Referer": THREAD, "Accept": "application/json", "Cookie": header(jar)});
     let asked = fetch(Request::get(browser::address("https://muse.ai/api/session"), headers(&jar)), &Value::Null).await?;
     match asked.status {
         401 | 403 => return Err(Failed(401, format!("muse.ai session rejected (HTTP {}); sign in again", asked.status))),

@@ -87,16 +87,17 @@ pub fn request(body: &Value, credentials: &Value, model: &str) -> Value {
     out
 }
 
-/// `buildKiroCreateResponseHeaders`, under our own name.
+/// `buildKiroCreateResponseHeaders`.
 pub fn headers(credentials: &Value, body: &Value) -> Value {
     let data = credentials.at("providerSpecificData");
     let token = or(credentials.at("accessToken"), credentials.at("apiKey")).text();
     let mut out = json!({
         "Content-Type": "application/json",
         "Authorization": format!("Bearer {token}"),
-        "User-Agent": "ROrchestrator",
+        "User-Agent": rorchestrator_providers::kiro::KIRO_IDE_ACP_USER_AGENT,
         "x-amzn-kiro-origin": "AI_EDITOR",
         "x-amzn-codewhisperer-optout": "true",
+        "x-amzn-kiro-attempt": "1;max=3",
     });
     let profile = or(data.at("profileArn"), body.at("profileArn"));
     out.set_opt("x-amzn-kiro-profile", Some(profile.clone()).filter(Value::truthy));

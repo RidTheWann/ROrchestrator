@@ -113,7 +113,7 @@ async fn a_refused_request_is_not_repeated() {
         let error = parse_upstream_error(sent.response, "antigravity").await;
         // Not the fault of the account: it stays in use, for other requests.
         assert_eq!(error.status, 400, "{}", error.message);
-        assert!(error.message.contains("not your quota") || error.message.contains("is not sent again"), "{}", error.message);
+        assert!(error.message.contains("not your quota") || error.message.contains(antigravity::ANTIGRAVITY_REFUSAL_REPLAY_MARKER), "{}", error.message);
     }
     let calls = calls.lock().unwrap();
     // First send tries original + 1 retry with systemInstruction moved into user contents;

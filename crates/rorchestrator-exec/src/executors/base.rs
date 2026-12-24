@@ -60,7 +60,13 @@ pub(super) async fn execute_with_limit(req: &mut ExecRequest, limited: &mut usiz
     loop {
         let body = transform_request(req);
         let mut headers = build_headers(req, &body, &url);
-        default::assign(&mut headers, req.overrides.at("headers"));
+        let override_headers = req.overrides.at("headers");
+        if req.provider == "google-ai-plan" {
+            let safe = interactions::filter_override_headers(override_headers);
+            default::assign(&mut headers, &safe);
+        } else {
+            default::assign(&mut headers, override_headers);
+        }
 
         let request = Request::post(url.clone(), headers.clone(), to_bytes(&body));
         let use_claude_tls = req.provider == "claude"

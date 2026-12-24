@@ -75,7 +75,16 @@ pub const CLAUDE_CODE_HEADER_ORDER: &[&str] = &[
 ];
 
 const TRANSPORTS_MAX: usize = 8;
-const POOL_IDLE_TIMEOUT_SECS: u64 = 30;
+const POOL_IDLE_TIMEOUT_MS: u64 = 30_000;
+
+fn pool_idle_timeout() -> Duration {
+    let ms = std::env::var("CLAUDE_TLS_POOL_IDLE_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(POOL_IDLE_TIMEOUT_MS);
+    Duration::from_millis(ms)
+}
 
 static DISABLED: AtomicBool = AtomicBool::new(false);
 static TRANSPORTS: LazyLock<Mutex<IndexMap<String, Client>>> = LazyLock::new(Default::default);
@@ -166,7 +175,7 @@ fn load_transport(proxy_url: &str, fresh: bool) -> Result<Client, ExecError> {
         .pool_idle_timeout(if fresh {
             Duration::ZERO
         } else {
-            Duration::from_secs(POOL_IDLE_TIMEOUT_SECS)
+            pool_idle_timeout()
         });
     if fresh {
         builder = builder.pool_max_idle_per_host(0);

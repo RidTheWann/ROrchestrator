@@ -35,7 +35,7 @@ async fn kiro_is_asked_in_three_ways() {
     assert!(calls[1].head.starts_with("post ") && calls[1].head.contains("x-amz-target: amazoncodewhispererservice.getusagelimits"));
     assert!(calls[1].head.contains("content-type: application/x-amz-json-1.0"));
     assert_eq!(calls[1].body, json!({"origin": "AI_EDITOR", "resourceType": "AGENTIC_REQUEST", "profileArn": own}));
-    assert!(calls.iter().all(|c| c.head.contains("authorization: bearer token") && c.head.contains("user-agent: rorchestrator")));
+    assert!(calls.iter().all(|c| c.head.contains("authorization: bearer token") && c.head.contains("user-agent: aws-sdk-js/1.0.0") && c.head.contains("api/codewhispererruntime#1.0.0") && c.head.contains("x-amz-user-agent: aws-sdk-js/1.0.0 kiroide-1.4.154-")));
 }
 
 #[tokio::test]

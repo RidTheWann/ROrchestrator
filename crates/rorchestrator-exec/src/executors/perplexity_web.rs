@@ -12,6 +12,8 @@ use std::sync::{LazyLock, Mutex};
 
 const VERSION: &str = "2.18";
 const COOKIE: &str = "__Secure-next-auth.session-token";
+const PPLX_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 const HOUR_MS: i64 = 3_600_000;
 
 type Result<T> = std::result::Result<T, Failed>;
@@ -121,7 +123,7 @@ fn query(asked: &Asked, follows: bool, tools: &Value) -> String {
 pub fn headers(credentials: &Value) -> Value {
     let mut headers = json!({
         "Content-Type": "application/json", "Accept": "text/event-stream", "Origin": "https://www.perplexity.ai",
-        "Referer": "https://www.perplexity.ai/", "User-Agent": "ROrchestrator",
+        "Referer": "https://www.perplexity.ai/", "User-Agent": PPLX_USER_AGENT,
         "X-App-ApiClient": "default", "X-App-ApiVersion": VERSION,
     });
     if let Some(token) = credentials.at("accessToken").non_empty() {

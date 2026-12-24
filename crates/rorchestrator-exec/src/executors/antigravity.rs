@@ -513,7 +513,7 @@ pub fn is_refusal(status: u16, body: &str) -> bool {
         && error.at("details").items().is_empty()
 }
 
-const REPLAYED: &str = "is not sent again";
+pub const ANTIGRAVITY_REFUSAL_REPLAY_MARKER: &str = "9router is not resending it to Antigravity";
 
 /// `parseError(response, bodyText)`; `None` for an error that says it all.
 pub fn parse_error(status: u16, body: &str) -> Option<UpstreamError> {
@@ -526,7 +526,7 @@ pub fn parse_error(status: u16, body: &str) -> Option<UpstreamError> {
         });
     }
     let error = jsval::parse(body).unwrap_or_default().at("error").clone();
-    if status == 429 && error.at("message").text().contains(REPLAYED) {
+    if status == 429 && error.at("message").text().contains(ANTIGRAVITY_REFUSAL_REPLAY_MARKER) {
         return Some(UpstreamError { status: 400, message: error.at("message").text().into(), resets_at_ms: None });
     }
     if !matches!(status, 409 | 429) {
@@ -645,11 +645,16 @@ fn remember(key: String, hint: Option<f64>) {
 
 /// The answer to a request that was refused a moment ago.
 fn refused_before(key: &str) -> Option<Response> {
-    let left = refusals().get(key).map(|r| r.until - now_ms()).filter(|ms| *ms > 0)?;
+    let (left, strikes) = refusals()
+        .get(key)
+        .map(|r| (r.until - now_ms(), r.strikes))
+        .filter(|(ms, _)| *ms > 0)?;
     let seconds = (left + 999) / 1000;
     let message = format!(
-        "Antigravity refused this very request a moment ago. It {REPLAYED} for another {seconds}s. \
-         If the account has quota left, it is the content that is refused: change the request or use another provider."
+        "Antigravity refused this exact request with 429 RESOURCE_EXHAUSTED and {ANTIGRAVITY_REFUSAL_REPLAY_MARKER} \
+         for another {seconds}s (repeat {strikes}), to avoid hammering the upstream. If the account still has quota, \
+         the upstream is refusing the request content itself (for example a third-party agent identity in the system prompt); \
+         change the request or use another provider."
     );
     let error = json!({"error": {"code": 429, "message": message, "status": "RESOURCE_EXHAUSTED"}});
     let mut out = Response::local(429, "application/json", stringify(&error));

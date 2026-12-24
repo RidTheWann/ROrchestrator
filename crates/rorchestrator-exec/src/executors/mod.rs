@@ -18,6 +18,7 @@ pub mod cursor_proto;
 pub mod cursor_session;
 pub mod deepseek_web;
 pub mod default;
+#[allow(dead_code)]
 mod delegated;
 pub mod gemini_web;
 pub mod github;
@@ -337,7 +338,7 @@ fn build_headers(req: &ExecRequest, body: &Value, url: &str) -> Value {
     match req.provider.as_str() {
         "kiro" => kiro::headers(&req.credentials, url),
         "antigravity" => antigravity::build_headers(&req.credentials, req.stream),
-        "google-ai-plan" | "codebuddy-intl" => delegated::headers(req, body),
+        "google-ai-plan" => interactions::build_headers(&req.credentials),
         "grok-cli" => grok_cli::build_headers(&req.credentials, req.stream, &req.model, body),
         "azure" => small::azure_headers(config, &req.credentials, req.stream),
         "codex" => codex::build_headers(

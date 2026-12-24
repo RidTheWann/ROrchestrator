@@ -5,6 +5,28 @@ use jsval::re;
 pub const AGENTIC_SUFFIX: &str = "-agentic";
 pub const THINKING_SUFFIX: &str = "-thinking";
 
+pub const KIRO_IDE_VERSION: &str = "1.4.154";
+pub const KIRO_SDK_VERSION: &str = "1.0.0";
+pub const KIRO_AGENT_OS: &str = "windows";
+pub const KIRO_AGENT_OS_VERSION: &str = "10.0.26200";
+pub const KIRO_NODE_VERSION: &str = "22.21.1";
+pub const KIRO_IDE_ACP_USER_AGENT: &str = "KiroIDE-1.4.154-KiroIDE/acp-client";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KiroSdkClient {
+    Streaming,
+    Runtime,
+}
+
+impl KiroSdkClient {
+    pub fn api_and_metrics(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Streaming => ("codewhispererstreaming", "E"),
+            Self::Runtime => ("codewhispererruntime", "N,E"),
+        }
+    }
+}
+
 /// Folds an Anthropic-style id onto the alias Kiro's data plane accepts.
 /// Unknown ids pass through.
 pub fn normalize_upstream_model_id(model: &str) -> String {

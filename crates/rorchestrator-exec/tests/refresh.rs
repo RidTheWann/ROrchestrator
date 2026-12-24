@@ -287,7 +287,7 @@ async fn kiro_profiles(script: &Script) {
         if let Some(sent) = requests.get(1) {
             let sent = normalize(sent);
             assert!(sent.starts_with("POST /ListAvailableProfiles ") && sent.contains("host: codewhisperer.us-east-1.amazonaws.com"), "{sent}");
-            assert!(sent.contains("authorization: Bearer new") && sent.contains("user-agent: ROrchestrator"), "{sent}");
+            assert!(sent.contains("authorization: Bearer new") && sent.contains("user-agent: aws-sdk-js/1.0.0") && sent.contains("KiroIDE-1.4.154-") && sent.contains("api/codewhispererruntime#1.0.0"), "{sent}");
         }
     }
 }
