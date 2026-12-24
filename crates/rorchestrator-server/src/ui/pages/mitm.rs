@@ -46,6 +46,9 @@ pub(in crate::ui) async fn render(c: &Context) -> Result<String> {
     let mut html = String::from(
         r#"<p class="notice">MITM intercepts HTTPS traffic of IDE tools (Antigravity, GitHub Copilot, Kiro) via local CA to redirect requests to your providers. May violate ToS → account ban. Use at your own risk.</p>"#,
     );
+    if auth::session(&c.headers).is_none() {
+        html += r#"<p>Changes on this page need a sign-in, even with the login switched off. <a class="action" href="/login?next=/dashboard/mitm">Sign in</a></p>"#;
+    }
     let tag = |label: &str, on: bool| format!(r#"<span class="tag{}">{}</span>"#, if on { " on" } else { "" }, lit(label));
     let mut server = format!(
         "<p>{} {}</p>",
@@ -102,6 +105,38 @@ pub(in crate::ui) async fn render(c: &Context) -> Result<String> {
     Ok(html)
 }
 
+/// Starts MITM, or asks what to do about the program that has its port.
+async fn start(c: &Context, fields: &Form, body: Value) -> Result<Response> {
+    let res = c.call("POST", API, body).await;
+    let done = res.status().is_success();
+    let bytes = to_bytes(res.into_body(), 1 << 20).await.map_err(|_| "Response too large")?;
+    let answer = jsval::parse_body(&bytes).unwrap_or_default();
+    if done {
+        return Ok(Redirect::to(&c.path).into_response());
+    }
+    let owner = answer.at("portOwner");
+    let Some(pid) = owner.at("pid").as_u64() else {
+        return Err(answer.at("error").non_empty().unwrap_or("MITM could not be started").into());
+    };
+    let name = owner.at("name").non_empty().unwrap_or("?");
+    let mut html = format!(
+        r#"<p>{}</p><p class="subject">{}</p><p>{}</p>"#,
+        lit("MITM needs port 443 of this computer, but this program uses it:"),
+        esc(&format!("{name} (PID {pid})")),
+        lit("Close it yourself and start MITM again, or let ROrchestrator end it now. What is not saved in that program gets lost, and a web server or VPN stops working.")
+    );
+    // Windows itself has the port then, and cannot be ended.
+    if pid > 4 {
+        let get = |key: &str| fields.get(key).map(String::as_str).unwrap_or_default();
+        let again = hidden("keyId", get("keyId")) + &hidden("router", get("router")) + &hidden("endPid", &pid.to_string()) + &hidden("confirmed", "yes");
+        html += &form("mitm-start", "", &again, "End this program and start MITM").replace("<button ", r#"<button class="danger" "#);
+    } else {
+        html += &format!("<p>{}</p>", lit("This is a part of the system and cannot be ended. On Windows, turn off the web server (IIS) or the other feature that uses port 443."));
+    }
+    html += &format!(r#"<p><a class="action" href="{}">{}</a></p>"#, esc(&c.path), lit("Cancel"));
+    Ok(c.page("MITM", "", section("shield", "Port 443 is in use", &html)))
+}
+
 /// Page specific form actions. `None` hands the action to `ui::actions`.
 pub(in crate::ui) async fn submit(c: &Context, action: &str, fields: &Form) -> Result<Option<Response>> {
     let f = |key: &str| fields.get(key).map(String::as_str).unwrap_or_default();
@@ -116,7 +151,12 @@ pub(in crate::ui) async fn submit(c: &Context, action: &str, fields: &Form) -> R
             let key = all.at("keys").items().iter().find(|k| k.at("isActive").truthy() && k.at("id").eq_str(f("keyId")));
             body.set("apiKey", key.ok_or("Select an active API key")?.at("key").text());
             body.set("mitmRouterBaseUrl", f("router").trim());
-            ("POST", API.to_owned())
+            // The program that the user was shown and wants to end.
+            if let Some(pid) = f("endPid").parse::<u32>().ok().filter(|_| f("confirmed") == "yes") {
+                body.set("forceKillPort443", true);
+                body.set("portOwner", json!({"pid": pid}));
+            }
+            return start(c, fields, body).await.map(Some);
         }
         "mitm-stop" => ("DELETE", API.to_owned()),
         "mitm-remove" if f("confirmed") == "yes" => {

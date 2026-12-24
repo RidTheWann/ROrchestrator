@@ -53,7 +53,7 @@ async fn run() -> ExitCode {
     let host = options
         .get("--host")
         .cloned()
-        .or_else(|| std::env::var("HOSTNAME").ok())
+        .or_else(|| std::env::var("HOSTNAME").ok().and_then(address))
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "0.0.0.0".into());
     if options.contains_key("--tray") {
@@ -61,7 +61,7 @@ async fn run() -> ExitCode {
                 .get("--host")
                 .is_some_and(|h| h != "127.0.0.1" && h != "localhost")
         {
-            eprintln!("Tray mode requires local-only native hosting");
+            eprintln!("In the tray, ROrchestrator only works on this computer. Leave out --host, or start it without --tray.");
             return ExitCode::FAILURE;
         }
         return tray(port);
@@ -72,20 +72,37 @@ async fn run() -> ExitCode {
     rorchestrator_server::console_log::set_stdout(!interactive || options.contains_key("--log"));
     let hide = Arc::new(AtomicBool::new(false));
     let requested = hide.clone();
-    let can_hide = matches!(host.as_str(), "127.0.0.1" | "localhost");
+    let local_only = matches!(host.as_str(), "127.0.0.1" | "localhost");
     let stop = async move {
         tokio::select! {
             ()=shutdown_signal()=>{}
-            tray=terminal::launcher(port,can_hide),if interactive=>{requested.store(tray,Ordering::Release);}
+            tray=terminal::launcher(port,local_only),if interactive=>{requested.store(tray,Ordering::Release);}
         }
     };
     match rorchestrator_server::serve(&host, port, stop).await {
         Ok(()) if hide.load(Ordering::Acquire) => tray(port),
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            tracing::error!("{e}");
+            // The log does not reach a terminal that shows the menu.
+            eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Many systems export the name of the computer as HOSTNAME, which is not an address to listen on.
+fn address(host: String) -> Option<String> {
+    let host = host.trim();
+    (host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok()).then(|| host.into())
+}
+
+#[test]
+fn the_name_of_the_computer_is_no_address() {
+    for good in ["127.0.0.1", "0.0.0.0", "::1", "localhost", " 192.0.2.7 "] {
+        assert_eq!(address(good.into()).as_deref(), Some(good.trim()));
+    }
+    for name in ["laptop", "f3a1b2c4d5e6", "host.example", "", "1.2.3"] {
+        assert_eq!(address(name.into()), None, "{name}");
     }
 }
 

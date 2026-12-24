@@ -32,6 +32,7 @@ fn scope(v: &Value) -> Scope {
         native: b("native"),
         gemini: b("gemini"),
         prefix: o("prefix"),
+        ..Scope::default()
     }
 }
 

@@ -1,8 +1,10 @@
 //! `open-sse/executors/base.js`: sending a request, with retries.
 
-use super::antigravity;
+use super::{antigravity, interactions};
 use super::{ExecRequest, ExecResponse, build_headers, build_urls, default, next_url_helps, transform_request};
-use crate::http::{ExecError, Request, fetch_with};
+use crate::http::{ExecError, Request, Response, fetch_with, once};
+use bytes::Bytes;
+use http::HeaderMap;
 use jsval::{Js, to_bytes};
 use rorchestrator_providers::runtime::{
     FETCH_CONNECT_TIMEOUT_MS, MINIMAX_CODE_RESPONSE_HEADERS_TIMEOUT_MS, Retry, default_retry,
@@ -20,6 +22,16 @@ pub fn retry_rule(config: &Value, status: u16) -> Retry {
         Some(own) => resolve_retry_entry(own),
         None => default_retry(status).unwrap_or(Retry { attempts: 0, delay_ms: 0 }),
     }
+}
+
+/// The body, which stays there for the next reader.
+pub(super) async fn peek(response: &mut Response) -> String {
+    let body = std::mem::replace(&mut response.body, once(Bytes::new()));
+    let whole = Response { status: response.status, headers: HeaderMap::new(), body };
+    let bytes = whole.bytes().await.unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    response.body = once(bytes);
+    text
 }
 
 /// Fails when the answer does not begin in time.
@@ -101,6 +113,14 @@ pub(super) async fn execute_with_limit(req: &mut ExecRequest, limited: &mut usiz
             } else {
                 pause = None;
             }
+        }
+        if req.provider == "google-ai-plan"
+            && let Ok(response) = &mut sent
+            && status == 403
+            && pause.is_some()
+        {
+            let useful = interactions::is_provisioning(&peek(response).await);
+            pause = interactions::provisioning_delay(tries as usize).filter(|_| useful);
         }
         if let Some(pause) = pause {
             tries += 1;

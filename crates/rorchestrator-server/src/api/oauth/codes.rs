@@ -10,6 +10,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use jsval::text::encode_uri_component;
 use jsval::{Js, JsMut, Value, date, env, js_string, json, num};
+use rorchestrator_exec::google_project;
 use rorchestrator_exec::http::{Request, form_encode};
 use rorchestrator_providers::data::{provider_config, provider_oauth};
 use rorchestrator_providers::shared::{arch, platform};
@@ -192,17 +193,10 @@ pub async fn gemini(g: &Grant<'_>) -> Result<Tokens> {
     let url = format!("{}?alt=json", c.at("userInfoUrl").text());
     let user = call(Request::get(url, json!({"Authorization": bearer}))).await?;
     let user = if user.ok() { any_json(user).await? } else { Value::Null };
-    let body = json!({"metadata": {"ideType": 9, "platform": google_platform(), "pluginType": 2}, "mode": 1});
-    let headers = json!({"Authorization": bearer, "Content-Type": JSON});
-    let ask = Request::post("https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist", headers, jsval::to_bytes(&body));
-    let project = match call(ask).await {
-        Ok(r) if r.ok() => r.json().await.unwrap_or_default().at("cloudaicompanionProject").clone(),
-        _ => Value::Null,
-    };
-    let project = if project.at("id").truthy() { project.at("id").clone() } else { project };
+    let project = google_project::find("gemini-cli", t.at("access_token").text(), &Value::Null).await;
     let mut account = plain_tokens(&t, true);
     add(&mut account, "email", user.get("email").cloned());
-    add(&mut account, "projectId", Some(if project.truthy() { project } else { "".into() }));
+    add(&mut account, "projectId", Some(project.unwrap_or_default().into()));
     Ok(Tokens { account, extra: None })
 }
 

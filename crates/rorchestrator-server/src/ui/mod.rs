@@ -14,6 +14,7 @@ use axum::{
     extract::{ConnectInfo, Request, State},
     response::{Html, IntoResponse, Redirect, Response},
 };
+use futures_util::StreamExt;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use jsval::{Js, JsMut, Value, json};
 use std::{collections::HashMap, net::SocketAddr};
@@ -37,6 +38,24 @@ struct Context {
     query: Form,
     /// The user sits at this computer.
     local: bool,
+}
+/// The body of a form, or `None` when it is larger than `most`. The rest of it is still read
+/// and dropped: a browser that cannot finish sending reports a broken connection, not our answer.
+async fn read_form(body: Body, most: usize) -> Option<Vec<u8>> {
+    let mut parts = body.into_data_stream();
+    let (mut data, mut size) = (Vec::new(), 0);
+    while let Some(part) = parts.next().await {
+        let part = part.ok()?;
+        size += part.len();
+        if size <= most {
+            data.extend_from_slice(&part);
+        } else if size > crate::MAX_BODY.saturating_mul(3).max(most) {
+            return None;
+        } else {
+            data = Vec::new();
+        }
+    }
+    (size <= most).then_some(data)
 }
 fn parse_form(data: &[u8]) -> Form {
     form_urlencoded::parse(data).into_owned().collect()
@@ -252,13 +271,20 @@ impl Context {
         self.json("GET", path, Value::Null).await
     }
 
+    /// A message, which scripts show in a corner of the page. After a good one they draw the
+    /// page again, with what has changed.
     fn notice(&self, message: &str, ok: bool) -> Response {
+        self.tell(&esc(message), ok, ok)
+    }
+    /// The same with a message in HTML. Without `renew` the page stays as it is, with
+    /// everything that was typed into its forms.
+    fn tell(&self, message: &str, ok: bool, renew: bool) -> Response {
         let back = if self.path.starts_with("/dashboard/") {
             &self.path
         } else {
             "/dashboard"
         };
-        let mut res=self.page("ROrchestrator","",format!(r#"<section class="lg-surface" data-notice="{}"><p role="status">{}</p><a class="action primary" href="{}">Back to dashboard</a></section>"#,if ok{"ok"}else{"error"},esc(message),esc(back)));
+        let mut res=self.page("ROrchestrator","",format!(r#"<section class="lg-surface" data-notice="{}"{}><p role="status">{message}</p><a class="action primary" href="{}">Back to dashboard</a></section>"#,if ok{"ok"}else{"error"},if renew{" data-renew"}else{""},esc(back)));
         if !ok {
             *res.status_mut() = StatusCode::BAD_REQUEST
         }
@@ -322,8 +348,17 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
         if !form {
             return StatusCode::FORBIDDEN.into_response();
         }
-        let Ok(bytes) = to_bytes(req.into_body(), 4 << 20).await else {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        // A backup or a recorded conversation may be as large as the API allows. A form writes
+        // up to three bytes for one of them.
+        let (most, sent) = match c.path.as_str() {
+            "/dashboard/profile" | "/dashboard/translator" => (*crate::MAX_BODY, crate::MAX_BODY.saturating_mul(3)),
+            _ => (4 << 20, 4 << 20),
+        };
+        let Some(bytes) = read_form(req.into_body(), sent).await else {
+            let text = format!("<span>{}</span> {} MB", lit("This is too large to send. The limit is"), most >> 20);
+            let mut res = c.tell(&text, false, false);
+            *res.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+            return res;
         };
         let fields = parse_form(&bytes);
         return actions::submit(&c, fields)
@@ -348,7 +383,7 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
         return res;
     }
     match c.path.as_str() {
-        "/login" => c.login(c.query.get("error").map(String::as_str).unwrap_or_default()),
+        "/login" => c.gate(),
         "/callback" => actions::callback(&c)
             .await
             .unwrap_or_else(|e| c.notice(&e, false)),

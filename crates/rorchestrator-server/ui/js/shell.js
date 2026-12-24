@@ -89,7 +89,10 @@
         go.textContent = `${t("Shutting down in")} ${left}s`;
         await new Promise((r) => setTimeout(r, 1000));
       }
-      await RO.api("/api/version/shutdown", { method: "POST" }).catch(() => {});
+      try { await RO.api("/api/version/shutdown", { method: "POST" }); } catch (e) {
+        // A broken connection is what was wanted; an answer means that it needs a sign-in.
+        if (!(e instanceof TypeError)) return void (location.href = `/login?next=${location.pathname}`);
+      }
       note.textContent = t("Server stopped. Paste the command into a terminal to install.");
       cancel.remove();
       go.replaceWith(el("button", { type: "button", onclick: () => location.reload() }, "Reload Page"));
@@ -120,6 +123,9 @@
 
   // Fields that are saved as soon as they change.
   RO.on("[data-autosubmit]", (field) => field.addEventListener("change", () => field.form.requestSubmit()));
+
+  // The time zone of the person in front of the page, not of the server.
+  RO.on("[data-timezone]", (field) => { field.value ||= Intl.DateTimeFormat().resolvedOptions().timeZone || ""; });
 
   // Resolves to true when confirmed.
   RO.ask = ({ title, message, confirm = "Confirm", danger = true }) => new Promise((resolve) => {

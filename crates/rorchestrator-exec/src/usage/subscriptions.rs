@@ -1,44 +1,59 @@
 //! Quota endpoints for signed-in subscriptions. Never forward raw upstream errors.
 use super::{endpoint, message, reset_time, row, send_within};
-use crate::http::Request;
-use jsval::{Js, JsMut, Value, json, num, to_number};
+use crate::executors::kiro::service_url;
+use crate::http::{Request, form_encode};
+use jsval::{Js, JsMut, Value, json, num, stringify, to_number};
+use rorchestrator_translator::kiro::default_profile_arn;
 
 pub async fn read(provider: &str, connection: &Value, proxy: &Value) -> Value {
     let extra = connection.at("providerSpecificData");
-    let token = connection.at("accessToken").non_empty().or_else(|| {
-        if provider == "kiro" {
-            connection.at("apiKey").non_empty()
-        } else {
-            None
-        }
-    });
-    let Some(token) = token else {
+    let Some(token) = connection.at("accessToken").non_empty().or(connection.at("apiKey").non_empty()) else {
         return message("No access token");
     };
     let mut h = json!({"Authorization":format!("Bearer {token}"),"User-Agent":"ROrchestrator","Accept":"application/json","Content-Type":"application/json"});
-    let request = match provider {
+    let requests = match provider {
         "kiro" => {
-            let url = format!(
-                "{}{}?resourceType=AGENTIC_REQUEST",
-                endpoint(provider, "cwHost"),
-                endpoint(provider, "limitsPath")
-            );
             if connection.at("apiKey").truthy() || extra.at("authMethod").eq_str("api_key") {
                 h["tokentype"] = "API_KEY".into();
             } else if extra.at("authMethod").eq_str("external_idp") {
                 h["tokentype"] = "EXTERNAL_IDP".into();
             }
-            Request::get(url, h)
+            kiro(extra, h)
         }
-        "codebuddy-cn" | "codebuddy-intl" => Request::post(endpoint(provider, "url"), h, "{}"),
+        "codebuddy-cn" | "codebuddy-intl" => vec![Request::post(endpoint(provider, "url"), h, "{}")],
         _ => return message("Usage not available for this connection"),
     };
-    match send_within(15000, request, proxy).await {
-        Ok(a) if a.ok() => parse(provider, &a.json()),
-        Ok(a) if a.status == 401 => message("Unauthorized (401)"),
-        Ok(a) => message(&format!("Quota request failed (HTTP {})", a.status)),
-        Err(_) => message("Quota service unavailable"),
+    let mut refused = None;
+    for request in requests {
+        match send_within(15000, request, proxy).await {
+            Ok(a) if a.ok() => return parse(provider, &a.json()),
+            // A new token may help against a 401, so that is what counts.
+            Ok(a) if refused != Some(401) => refused = Some(a.status),
+            _ => {}
+        }
     }
+    match refused {
+        Some(401) => message("Unauthorized (401)"),
+        Some(status) => message(&format!("Quota request failed (HTTP {status})")),
+        None => message("Quota service unavailable"),
+    }
+}
+
+/// The ways to ask Kiro for the limits. Not every account is known to the first.
+fn kiro(extra: &Value, headers: Value) -> Vec<Request> {
+    let (host, path) = (endpoint("kiro", "cwHost"), endpoint("kiro", "limitsPath"));
+    let mut asked = vec![("origin", "AI_EDITOR"), ("resourceType", "AGENTIC_REQUEST")];
+    let first = Request::get(format!("{host}{path}?{}", form_encode(&asked)), headers.clone());
+    // The shared profile is not that of a key or a company sign-in.
+    let method = extra.at("authMethod").text();
+    let shared = Some(default_profile_arn(method)).filter(|_| !matches!(method, "api_key" | "idc" | "external_idp"));
+    asked.extend(extra.at("profileArn").non_empty().or(shared).map(|arn| ("profileArn", arn)));
+    let mut named = headers.clone();
+    named.set("Content-Type", "application/x-amz-json-1.0");
+    named.set("x-amz-target", "AmazonCodeWhispererService.GetUsageLimits");
+    let body: Value = asked.iter().map(|(k, v)| (k.to_string(), Value::from(*v))).collect();
+    let url = format!("{}?{}", service_url(extra, path), form_encode(&asked));
+    vec![first, Request::post(host, named, stringify(&body)), Request::get(url, headers)]
 }
 
 fn quota(used: f64, total: f64, at: &Value) -> Value {
@@ -122,12 +137,20 @@ pub(super) fn parse(provider: &str, data: &Value) -> Value {
             };
             accounts.sort_by_key(|a| (!refill(a), ms(a.at("CycleEndTime"))));
             let mut bonus = 0;
-            let mut cycle = 0;
+            let mut cycles = [("Daily", 0), ("Weekly", 0), ("Monthly", 0)];
             for a in &accounts {
                 let recurring = refill(a);
                 let label = if recurring {
-                    cycle += 1;
-                    format!("Refill Pack {cycle}")
+                    let start = crate::token_refresh::date_ms(&reset_time(a.at("CycleStartTime")));
+                    let hours = start.map_or(i64::MAX, |start| (ms(a.at("CycleEndTime")) - start) / 3_600_000);
+                    let cycle = match hours {
+                        ..=36 => 0,
+                        37..=240 => 1,
+                        _ => 2,
+                    };
+                    let (name, count) = &mut cycles[cycle];
+                    *count += 1;
+                    if *count > 1 { format!("{name} {count}") } else { name.to_string() }
                 } else {
                     bonus += 1;
                     format!("Bonus Pack {bonus}")
@@ -177,14 +200,20 @@ mod tests {
         );
         assert_eq!(k["quotas"]["credit"]["remaining"], 6);
         assert_eq!(k["quotas"]["credit_freetrial"]["total"], 1);
+        let day = 86_400_000_i64;
+        let pack = |days: i64, used: i64| {
+            let end = 1_800_000_000_000 + used;
+            json!({"CycleStartTime":end-days*day,"CycleEndTime":end,"DeductionEndTime":end+90*day,"CycleCapacityUsed":used,"CycleCapacitySize":20})
+        };
         let b = parse(
             "codebuddy-cn",
             &json!({"data":{"Response":{"Data":{"Accounts":[
+                pack(30, 3), pack(1, 4), pack(7, 5),
                 {"CycleEndTime":1800000000000_i64,"DeductionEndTime":1810000000000_i64,"CycleCapacityUsed":2,"CycleCapacitySize":20},
                 {"CycleEndTime":1800000000000_i64,"DeductionEndTime":1800000000000_i64,"CapacityUsed":1,"CapacitySize":3}
             ]}}}}),
         );
-        assert_eq!(b["quotas"]["Refill Pack 1"]["remaining"], 18);
-        assert_eq!(b["quotas"]["Bonus Pack 1"]["remaining"], 2);
+        let left: Vec<String> = b["quotas"].as_object().unwrap().iter().map(|(k, q)| format!("{k}: {}", q["remaining"])).collect();
+        assert_eq!(left, ["Monthly: 18", "Monthly 2: 17", "Daily: 16", "Weekly: 15", "Bonus Pack 1: 2"]);
     }
 }

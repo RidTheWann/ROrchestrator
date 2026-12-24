@@ -1,7 +1,7 @@
 //! Provider-specific refresh formats shared by scheduled and reactive renewals.
 
 use super::{FORM, JSON, dedup, headers, token_request};
-use crate::http::{Redirect, Request, fetch};
+use crate::http::{Redirect, Request, Response, fetch};
 use jsval::{Js, JsMut, re, stringify};
 use rorchestrator_providers::data::{provider_config, provider_oauth};
 use serde_json::{Value, json};
@@ -40,14 +40,18 @@ fn request(provider: &str, old: &str, data: &Value) -> Option<Request> {
                 ("scope", data.at("scope").non_empty()?),
             ],
         ),
-        "kiro" if matches!(data.at("authMethod").text(), "social" | "imported") => as_json(
-            oauth.at("socialRefreshUrl").non_empty()?,
-            json!({"refreshToken":old}),
-        ),
+        // Every account that did not register a client signed in with Google or GitHub.
+        "kiro"
+            if matches!(data.at("authMethod").text(), "social" | "imported" | "google" | "github")
+                || !data.at("clientId").truthy()
+                || !data.at("clientSecret").truthy() =>
+        {
+            as_json(
+                oauth.at("socialRefreshUrl").non_empty()?,
+                json!({"refreshToken":old}),
+            )
+        }
         "kiro" => {
-            if !matches!(data.at("authMethod").text(), "" | "builder-id" | "idc") {
-                return None;
-            }
             let region = data.at("region").non_empty().unwrap_or("us-east-1");
             if !re!("^[a-z]{2}-[a-z]+-[0-9]{1,2}$").test(region) {
                 return None;
@@ -135,19 +139,58 @@ fn parse(provider: &str, old: &str, body: &Value) -> Option<Value> {
     Some(result)
 }
 
+/// `fetchKiroProfileArn(accessToken)`: asks for the profiles of a Kiro account.
+/// Not every sign-in names one, and Kiro refuses some accounts without it.
+pub fn kiro_profiles(access_token: &str) -> Request {
+    let mut head = headers(JSON);
+    head.set("Authorization", format!("Bearer {access_token}"));
+    head.set("User-Agent", "ROrchestrator");
+    let url = "https://codewhisperer.us-east-1.amazonaws.com/ListAvailableProfiles";
+    let mut req = Request::post(url, head, r#"{"maxResults":10}"#);
+    req.redirect = Redirect::Error;
+    req
+}
+
+/// The first profile of that answer.
+pub fn kiro_profile(answer: &Value) -> Option<&str> {
+    let mut arns = answer.at("profiles").items().iter().map(|p| p.at("arn").text().trim());
+    arns.find(|arn| !arn.is_empty())
+}
+
 pub(crate) async fn refresh(provider: &str, old: &str, data: &Value) -> Option<Value> {
     let req = request(provider, old, data)?;
     let name = provider.to_owned();
     let prior = old.to_owned();
+    let without_profile = provider == "kiro"
+        && !data.at("authMethod").eq_str("external_idp")
+        && !data.at("profileArn").truthy();
     dedup(provider, old, async move {
-        tokio::time::timeout(Duration::from_secs(30), async {
+        let body = tokio::time::timeout(Duration::from_secs(30), async {
             let response = fetch(req, &Value::Null).await;
-            let body = token_request(&name, response).await?;
-            parse(&name, &prior, &body)
+            token_request(&name, response).await
         })
         .await
         .ok()
-        .flatten()
+        .flatten()?;
+        let mut fresh = parse(&name, &prior, &body)?;
+        if without_profile {
+            let named = body.at("profileArn").text().trim();
+            let found = if named.is_empty() {
+                let ask = async {
+                    let req = kiro_profiles(fresh.at("accessToken").text());
+                    let answer = fetch(req, &Value::Null).await.ok().filter(Response::ok)?;
+                    kiro_profile(&answer.json().await?).map(str::to_string)
+                };
+                // Not for long: the old token is spent and the new one not saved yet.
+                tokio::time::timeout(Duration::from_secs(10), ask).await.ok().flatten()
+            } else {
+                Some(named.to_string())
+            };
+            if let Some(arn) = found {
+                fresh.set("providerSpecificData", json!({"profileArn":arn}));
+            }
+        }
+        Some(fresh)
     })
     .await
 }
@@ -182,9 +225,14 @@ mod tests {
             jsval::parse_body(&req.body.unwrap()).unwrap(),
             json!({"refreshToken":"old"})
         );
-        assert!(request("kiro", "old", &Value::Null).is_none());
-        d["authMethod"] = json!("imported");
-        assert_eq!(request("kiro", "old", &d).unwrap().url, req.url);
+        for method in ["imported", "google", "github"] {
+            d["authMethod"] = json!(method);
+            assert_eq!(request("kiro", "old", &d).unwrap().url, req.url, "{method}");
+        }
+        // No client of its own.
+        for data in [Value::Null, json!({"authMethod":"builder-id","clientId":"id"})] {
+            assert_eq!(request("kiro", "old", &data).unwrap().url, req.url, "{data}");
+        }
         let mut d = json!({"authMethod":"external_idp","clientId":"id","scope":"a b",
             "tokenEndpoint":"https://login.microsoftonline.com/t/oauth2/v2.0/token"});
         let req = request("kiro", "old", &d).unwrap();

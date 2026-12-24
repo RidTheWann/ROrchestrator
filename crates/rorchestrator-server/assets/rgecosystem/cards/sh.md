@@ -1,0 +1,1 @@
+- Plain sh, not bash: use `[ ]`, `. FILE`, `printf`, `cmd >f 2>&1`; no `[[ ]]`, arrays, `source`, `&>` or `<<<`.

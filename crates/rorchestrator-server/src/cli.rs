@@ -237,6 +237,33 @@ fn save(base: &str, password: &str) -> Result<()> {
     Ok(())
 }
 
+/// The server behind what people type or copy: `host:20128`, or the link of a dashboard page.
+fn server_url(text: &str) -> Result<Url> {
+    let text = text.trim();
+    let full = if text.contains("://") { text.to_owned() } else { format!("http://{text}") };
+    let url = Url::parse(&full).map_err(|_| "Invalid server address")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("The server address must start with http:// or https://".into());
+    }
+    if url.password().is_some() || !url.username().is_empty() {
+        return Err("Leave the name and password out of the server address".into());
+    }
+    Ok(url)
+}
+
+#[test]
+fn servers_are_found_from_what_people_paste() {
+    let origin = |text: &str| server_url(text).map(|u| u.origin().ascii_serialization());
+    for text in ["host:20128", "http://host:20128/", " http://host:20128/v1 ", "http://host:20128/dashboard/cli-tools?x=1#top", "HOST:20128/dashboard"] {
+        assert_eq!(origin(text).as_deref(), Ok("http://host:20128"), "{text}");
+    }
+    assert_eq!(origin("https://gateway.example/dashboard").as_deref(), Ok("https://gateway.example"));
+    assert_eq!(origin("192.168.1.5:20128").as_deref(), Ok("http://192.168.1.5:20128"));
+    for bad in ["", "ftp://host", "http://", "http://user:secret@host:20128", "user:secret@host:20128"] {
+        assert!(origin(bad).is_err(), "{bad}");
+    }
+}
+
 async fn connect(server: Option<&String>, ids: &[&str], opts: &Options) -> Result<()> {
     if opts.contains_key("--reset") {
         for id in ids {
@@ -245,15 +272,7 @@ async fn connect(server: Option<&String>, ids: &[&str], opts: &Options) -> Resul
         }
         return Ok(());
     }
-    let url = Url::parse(server.ok_or("Missing server URL")?).map_err(|_| "Invalid server URL")?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.password().is_some()
-        || !url.username().is_empty()
-    {
-        return Err("Invalid server URL".into());
-    }
+    let url = server_url(server.ok_or("Missing server address, for example http://192.168.1.5:20128")?)?;
     if url.scheme() == "http"
         && !url
             .host_str()
@@ -261,7 +280,8 @@ async fn connect(server: Option<&String>, ids: &[&str], opts: &Options) -> Resul
     {
         eprintln!("Warning: plain HTTP sends your password and key unencrypted.")
     }
-    let base = url.as_str().trim_end_matches('/').trim_end_matches("/v1");
+    let base = url.origin().ascii_serialization();
+    let base = base.as_str();
     let http = client()?;
     let mut cookie = String::new();
     let key = if let Some(k) = opts.get("--api-key") {
@@ -354,21 +374,8 @@ async fn connect(server: Option<&String>, ids: &[&str], opts: &Options) -> Resul
                     );
                 }
             }
-            let model = match id {
-                "opencode" => record
-                    .at("config")
-                    .at("model")
-                    .text()
-                    .strip_prefix("rorchestrator/"),
-                "cline" => record.at("settings").at("openAiModelId").non_empty(),
-                "droid" => record.at("models").nth(0).at("model").non_empty(),
-                _ => record
-                    .at("model")
-                    .non_empty()
-                    .or_else(|| record.at("settings").at("model").non_empty()),
-            };
-            if let Some(m) = model {
-                models.insert(id, m.to_owned());
+            if let Some(m) = command::server_model(id, &record) {
+                models.insert(id, m);
             }
         }
     }
@@ -385,7 +392,7 @@ async fn connect(server: Option<&String>, ids: &[&str], opts: &Options) -> Resul
             .map(String::as_str)
             .unwrap_or_default();
         if m.is_empty() && !matches!(id, "claude" | "omp") {
-            eprintln!("{id}: no model configured, skipped (pass --model)");
+            eprintln!("{id}: skipped, because the server does not say which model to use. Add --model NAME.");
             continue;
         }
         command::configure(id, base, &key, m, &tiers, false)?;

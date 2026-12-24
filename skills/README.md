@@ -11,7 +11,7 @@ Drop-in skills for any AI agent (Claude, Cursor, ChatGPT, custom SDK). Just **co
 | **Entry / Setup** (start here) | https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/skills/rorchestrator/SKILL.md |
 | Chat / code-gen | https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/skills/rorchestrator-chat/SKILL.md |
 | Image generation | https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/skills/rorchestrator-image/SKILL.md |
-| Video generation (xAI Grok Imagine) | https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/skills/rorchestrator-video/SKILL.md |
+| Video generation | https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/skills/rorchestrator-video/SKILL.md |
 | Text-to-speech | https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/skills/rorchestrator-tts/SKILL.md |
 | Speech-to-text | https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/skills/rorchestrator-stt/SKILL.md |
 | Embeddings | https://raw.githubusercontent.com/RidTheWann/ROrchestrator/main/skills/rorchestrator-embeddings/SKILL.md |
@@ -32,7 +32,7 @@ Then ask normally — *"generate an image of a cat"*, *"transcribe this URL"*, e
 
 ```bash
 export RORCHESTRATOR_URL="http://localhost:20128"   # local default, or your VPS / tunnel URL
-export RORCHESTRATOR_KEY="sk-..."                   # from Dashboard → Keys (only if requireApiKey=true)
+export RORCHESTRATOR_KEY="sk-..."                   # from Dashboard → Connect → Address and keys
 ```
 
 Verify: `curl $RORCHESTRATOR_URL/api/health` → `{"ok":true}`.
@@ -40,4 +40,4 @@ Verify: `curl $RORCHESTRATOR_URL/api/health` → `{"ok":true}`.
 ## Links
 
 - Source: https://github.com/RidTheWann/ROrchestrator
-- Dashboard: https://github.com/RidTheWann/ROrchestrator
+- Dashboard: http://localhost:20128/dashboard

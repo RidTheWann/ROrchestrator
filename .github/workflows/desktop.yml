@@ -1,6 +1,7 @@
 name: Build
 
-# macOS bundles are ad-hoc signed. Distribution builds still need notarization.
+# macOS is only built when the workflow is started by hand: its machines are often not free, and a
+# release would wait for them. Its bundles are ad-hoc signed; distribution still needs notarization.
 on:
   workflow_dispatch:
   push:
@@ -46,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-22.04", "windows-latest", "macos-latest"]' || '["ubuntu-22.04", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:

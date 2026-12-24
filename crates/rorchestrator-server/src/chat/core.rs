@@ -202,6 +202,8 @@ pub async fn run(ctx: &Arc<Ctx>, mut body: Value, provider: &str, model: &str, m
         provider, model: &sent_model, connection_id: Some(&connection), credentials: &credentials, headers: &ctx.headers,
         body: &body, api_key: ctx.api_key.as_deref(), source_format: Some(source), target_format: Some(target), account_changed,
     });
+    // Claude Code sends its own thinking back.
+    scope.signatures_only = provider == "claude" && tool == Some("claude");
     let adapter = scope.policy.at("adapter").text().to_string();
     let bound = adapter == "claude" && scope.capture;
     turns::isolate_thinking_blocks(&mut body, &scope);
@@ -350,7 +352,7 @@ pub async fn run(ctx: &Arc<Ctx>, mut body: Value, provider: &str, model: &str, m
         session_id: seed.clone(),
         client_tool: tool.unwrap_or_default().to_string(),
         buffers_json: !asked_stream,
-        reasoning_scope: scope.codex.then(|| scope.clone()),
+        reasoning_scope: (scope.codex || bound).then(|| scope.clone()),
     };
     let mut sent = match rorchestrator_exec::execute(request(&credentials)).await {
         Ok(r) => r,
@@ -424,8 +426,8 @@ pub async fn run(ctx: &Arc<Ctx>, mut body: Value, provider: &str, model: &str, m
             request_scoped,
         });
     }
-    let in_executor = scope.policy.at("captureInExecutor").truthy();
-    if (scope.capture || scope.track_issuer) && !in_executor {
+    // The executor of Codex does it itself.
+    if (scope.capture || scope.track_issuer) && !scope.codex {
         upstream = observe(upstream, scope);
     }
 

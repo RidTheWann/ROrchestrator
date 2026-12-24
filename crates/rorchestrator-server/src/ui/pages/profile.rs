@@ -47,9 +47,15 @@ pub(in crate::ui) async fn profile(c: &Context) -> Result<String> {
     let s = c.get("/api/settings").await?;
     let password_field = Field { name: "password", label: "Current Password", kind: "password", placeholder: "Current password", attrs: "required", ..Default::default() }.html();
     let place = rorchestrator_db::data_dir::data_dir().join("db").join("data.sqlite");
+    // `guard.rs` wants a session for these even with the login switched off.
+    let sign_in = if auth::session(&c.headers).is_some() {
+        String::new()
+    } else {
+        r#"<p class="text-xs sm:text-sm text-text-muted">Backups and shutting down need a sign-in, even with the login switched off. <a class="text-primary underline" href="/login?next=/dashboard/profile">Sign in</a></p>"#.into()
+    };
     let local = card(&format!(
         r#"<div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4"><div class="flex items-center gap-4"><span class="part-icon">{}</span><div><h2 class="text-base font-semibold">Local Mode</h2><p class="text-sm text-text-muted">Running on your machine</p></div></div></div>
-<div class="flex flex-col gap-3 pt-4 border-t border-border"><div class="p-3 rounded-lg bg-bg border border-border"><p class="font-medium text-sm sm:text-base">Database Location</p><p class="text-xs sm:text-sm text-text-muted font-mono break-all">{}</p></div><div class="flex flex-col sm:flex-row gap-2">{}{}</div></div>"#,
+<div class="flex flex-col gap-3 pt-4 border-t border-border"><div class="p-3 rounded-lg bg-bg border border-border"><p class="font-medium text-sm sm:text-base">Database Location</p><p class="text-xs sm:text-sm text-text-muted font-mono break-all">{}</p></div>{sign_in}<div class="flex flex-col sm:flex-row gap-2">{}{}</div></div>"#,
         symbol("computer", ""),
         esc(&place.display().to_string()),
         dialog("secondary", "md", "download", "Download Backup", "Confirm Password", &post("export", "", "flex flex-col gap-3",
@@ -122,6 +128,7 @@ pub(in crate::ui) async fn profile(c: &Context) -> Result<String> {
         sso(c, &s),
         part("route", "Routing Strategy", &routing),
         part("wifi", "Network", &network),
+        part("terminal", "Agent Chat", &setting(crate::agent::SHELL_HELP, "RGEcosystem", "The agent knows the system, the shell and the tools of this computer. Commands that cannot work here are corrected before you are asked, and errors that come from the computer are explained.", crate::agent::helps_with_shell(&s))),
         part("monitoring", "Observability",
             &setting("enableObservability", "Enable Observability", "Record request details for inspection in the logs view", s.at("enableObservability").truthy())),
         part("brush", "Appearance", &appearance),
@@ -240,8 +247,9 @@ pub(in crate::ui) async fn submit(c: &Context, action: &str, fields: &Form) -> R
         "outbound-test" => {
             let result = c.json("POST", "/api/settings/proxy-test", json!({"proxyUrl": f("outboundProxyUrl")})).await?;
             let ok = result.at("ok").truthy() || result.at("success").truthy();
-            let message = result.at("error").non_empty().unwrap_or(if ok { "The proxy works" } else { "The proxy does not answer" });
-            return Ok(Some(c.notice(message, ok)));
+            let message = result.at("error").non_empty().map_or_else(|| lit(if ok { "The proxy works" } else { "The proxy does not answer" }), esc);
+            // The address is not saved yet.
+            return Ok(Some(c.tell(&message, ok, false)));
         }
         _ => return Ok(None),
     };

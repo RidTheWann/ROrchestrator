@@ -8,6 +8,7 @@ pub mod command;
 mod copilot;
 mod cowork;
 mod cowork_mcp;
+mod current;
 mod deepseek_tui;
 mod devin;
 mod droid;
@@ -17,12 +18,18 @@ mod hermes;
 mod hermes_yaml;
 mod jcode;
 mod kilo;
+mod manual;
 mod omp;
 mod openclaw;
 mod opencode;
 mod pi;
 mod simple;
 pub(crate) mod toml;
+
+pub(crate) use current::{Current, current};
+pub(crate) use grok_build::SUBAGENTS as GROK_SUBAGENTS;
+pub(crate) use manual::manual;
+pub(crate) use opencode::own_name;
 
 /// Only the two model names belong on the dashboard. The config also contains credentials.
 pub(crate) fn codex_models(config: &str) -> (String, String) {
@@ -134,6 +141,7 @@ async fn all_statuses() -> Reply {
         json!({
             "claude": claude::status().1,
             "codex": codex::status().1,
+            "copilot": copilot::status().1,
             "opencode": opencode::status().1,
             "droid": droid::status().1,
             "openclaw": openclaw::status().1,
@@ -207,12 +215,17 @@ fn bad(message: &str) -> Result<Reply> {
     refuse(StatusCode::BAD_REQUEST, message)
 }
 
-/// `try { ... } catch { 500 failure }`. The message of the error stays out of
-/// the log: it can quote the file.
+/// `try { ... } catch { 500 failure }`. The message of an error without a code
+/// stays here: it can quote the file.
 fn attempt(failure: &str, f: impl FnOnce() -> Result<Reply>) -> Reply {
     f().unwrap_or_else(|e| {
         tracing::warn!("{failure} {}", e.code);
-        Reply(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": failure }))
+        let told = match e.code {
+            "" => failure.into(),
+            config::UNREADABLE => e.message,
+            _ => format!("{failure}. {}", e.message),
+        };
+        Reply(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": told }))
     })
 }
 

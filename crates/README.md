@@ -4,7 +4,7 @@
 
 The [root README](../README.md#run-the-server) covers startup, passwords, relative
 `DATA_DIR` upgrades and backups. Run `cargo build --release --locked -p rorchestrator-server`.
-The Rust executable contains the HTML templates, fonts, localization dictionaries,
+The Rust executable contains the HTML templates, scripts, localization dictionaries,
 CSS and icons. No npm build is needed for the default runtime.
 
 ## Coverage
@@ -16,6 +16,7 @@ ROrchestrator retains its own desktop and combo strategy.
 |---|---|
 | Gateway | Rust handles routing, translation, streaming, orchestration, fallback, SQLite, quota and scheduled refresh for supported accounts. |
 | Dashboard | Server-rendered pages, plain or with colours, wallpaper and a pet. Includes quota, usage, combos, providers, media tests, CLI tools, MITM, proxy pools, translator and settings. |
+| Agent Chat | Not from 9Router. RGEcosystem, its help with the shell of the computer, is `agent/rgecosystem.rs` with the rules and guides in `rorchestrator-server/assets/rgecosystem`. |
 | CLI | Launcher, numbered terminal menus, `show`, `connect`, reset and xAI video. The terminal menus cover common actions. Tray mode and optional startup at login use the desktop executable. `rorchestrator update` installs the latest published release of this repository. |
 | Auth | Password, OIDC, SAML and supported provider sign-ins. Use a trusted base URL and verify the identity provider configuration before enabling SSO. SAML signature verification has automated tests but still needs independent review. |
 | Tools | CLI settings, quota checks, tunnel control, Headroom and MCP bridge routes run in Rust. External tools have their own prerequisites. The optional BrowserMCP bridge expects a trusted stdio executable named browsermcp on PATH. It never downloads packages. Remote relay deployment templates target the original JavaScript hosting platforms. |
@@ -23,8 +24,9 @@ ROrchestrator retains its own desktop and combo strategy.
 | Subscription chat | Claude, Codex, ChatGPT, Copilot, CodeBuddy CN and international, Grok CLI, Google AI plan, Kiro, Antigravity, Cursor, Qoder, Qoder CN, Zed, and the Xiaomi MiMo models that run on the quota of a signed-in session. See the account requirements below. |
 | MITM | Antigravity, GitHub Copilot and Kiro. Off until a signed-in user on this computer starts it. It adds a certificate made on this computer and entries in the hosts file, and takes both back. |
 | Web sessions | ChatGPT, DeepSeek, Gemini, Grok, Muse, Perplexity and UC with a session of your own. Gemini, Muse and ChatGPT use the installed Chrome or Edge where required. Sites may change or refuse this at any time, and their terms apply to your account. |
-| Free / keyless | OpenCode, MiMo Free and Veo AI Free Web (image and video via `/v1/images/generations` and `/v1/videos/generations`). |
-| Left out | Trae, Windsurf and Devin CLI are switched off in 9Router itself. |
+| Free / keyless | OpenCode, MiMo Free and Veo AI Free Web (image and video via `/v1/images/generations` and `/v1/videos/generations`). On 2026-12-24 OpenCode refused requests that do not come from its own program (error 429); what 9Router added to look more like that program is not taken over. |
+| Client names | For services such as Claude, Codex, Copilot, Antigravity, Grok CLI, CodeBuddy and OpenCode, requests carry the client name that the service expects, as in 9Router. The terms of each service apply to your account. |
+| Left out | Trae, Windsurf and Devin CLI are switched off in 9Router itself. An Amazon Polly account can be saved, but speech with it is not implemented, as in 9Router. |
 
 ### Amazon Bedrock
 
@@ -41,11 +43,12 @@ credential files and do not contact AWS.
 
 ### Subscription accounts
 
-Open **Providers** on the computer running ROrchestrator and choose **Sign in
-with provider**. For a device sign-in, open the provider, approve the request
-and return to **Check sign-in**. Browser callbacks use the dashboard session
-or a temporary loopback listener. Keep the server running during sign-in.
-Use a browser on the same computer for loopback callbacks.
+Open **Connect → AI accounts**, select the service and choose **Sign in with
+provider**. The page waits for the approval and goes on by itself; without
+scripts, use **Check sign-in**. Browser callbacks use the dashboard session or
+a temporary loopback listener, so they only arrive in a browser on the computer
+running ROrchestrator. In any other browser, paste the address where it
+stopped, or the code it shows. Keep the server running during sign-in.
 
 - Claude and Antigravity use authorization codes with PKCE. Google must verify
   the email and confirm an eligible Antigravity project. The Google AI plan
@@ -55,9 +58,11 @@ Use a browser on the same computer for loopback callbacks.
   This is the URI registered with the provider. Keep this link private.
 - CodeBuddy CN and international, Qoder and Qoder CN, and OpenCode Console
   support device authorization. Console login only enables paid Zen models.
-- **More sign-ins** has GitLab and iFlow.
-- Cursor, Kiro and iFlow accounts can also be imported. Reading the sign-in of an IDE only happens on a click
-  and only from the computer the server runs on.
+- **More sign-ins** has GitLab and iFlow. GitLab first asks for the application
+  you made there, or takes a token.
+- Accounts of Cursor, Kiro, Zed, MiMo Desktop, the MiniMax app and the Command Code CLI
+  can be imported from this computer. That only happens on a click and only in a browser on the
+  computer the server runs on. Cursor and Kiro also take a pasted token, iFlow a cookie, and Codex and Grok CLI a list of accounts as JSON.
 - Manually imported access tokens without refresh credentials expire.
 - The local import endpoint accepts a name and token, plus a project ID for
   Antigravity. It does not import arbitrary headers or target URLs. Use an

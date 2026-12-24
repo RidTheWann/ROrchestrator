@@ -402,8 +402,11 @@ async fn check(headers: &HeaderMap, body: &Value, settings: &Value) -> Result<Re
     }
     let discovery = discover(&issuer).await?;
     let redirect_uri = redirect_uri(headers);
-    let (tested, valid, message) =
-        probe(&endpoint(&discovery, "token_endpoint"), &client_id, &secret, &redirect_uri).await?;
+    let probed = probe(&endpoint(&discovery, "token_endpoint"), &client_id, &secret, &redirect_uri).await;
+    // The provider writes the message, and may repeat what it was sent.
+    let hide = |text: String| if secret.is_empty() { text } else { text.replace(&secret, "***") };
+    let (tested, valid, message) = probed.map_err(hide)?;
+    let message = hide(js_string(&message));
     let text = |name: &str| or(discovery.at(name), &"".into()).clone();
     let refused = valid == Some(false);
     let mut out = js!({
@@ -420,7 +423,7 @@ async fn check(headers: &HeaderMap, body: &Value, settings: &Value) -> Result<Re
         "jwksUri": text("jwks_uri"),
     });
     if refused {
-        let message = format!("Discovery loaded, but the client secret is not valid: {}", js_string(&message));
+        let message = format!("Discovery loaded, but the client secret is not valid: {message}");
         out.set("error", message);
     } else {
         out.set("message", message);

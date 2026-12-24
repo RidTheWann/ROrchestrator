@@ -17,7 +17,8 @@ The sources of 9Router are **not** in this repository. Never copy them into it.
 | `crates/rorchestrator-server` | server, API, dashboard, CLI; the executable is `rorchestrator` |
 | `crates/rorchestrator-server/src/ui`, `crates/rorchestrator-server/ui` | server-rendered dashboard: one Rust module, script and style sheet per page. `ui/css/00-tokens.css` holds the colours and themes, `shell.css` the menu, `look.rs` and `look.js` what a person can choose. `build.rs` takes only the used rules of `ui/source.css`, joins and compresses everything |
 | `crates/rorchestrator-server/assets/benchmarks.json` | places of models on public leaderboards, for the ready-made combos (`ui/pages/ready.rs`). Every number needs a source and a day |
-| `crates/rorchestrator-server/src/agent` | Agent Chat: `run.rs` the loop, `tools.rs` tools and permissions, `extensions.rs` what other agents have installed, `mcp.rs` MCP client, `enhance.md` the rules for prompts |
+| `crates/rorchestrator-server/src/agent` | Agent Chat: `run.rs` the loop, `tools.rs` tools and permissions, `extensions.rs` what other agents have installed, `mcp.rs` MCP client, `rgecosystem.rs` what the model learns about the shell of this computer, `enhance.md` the rules for prompts |
+| `crates/rorchestrator-server/assets/rgecosystem` | rules, cards and guides of RGEcosystem, a feature of Agent Chat and not a plugin. Every rule needs a case in `tests/` |
 | `crates/rorchestrator-server/src/mitm` | optional MITM service; `system.rs` is the only file that changes the computer |
 | `crates/rorchestrator-exec` | upstream calls, token refresh, quota |
 | `crates/rorchestrator-translator`, `rorchestrator-stream`, `rorchestrator-rtk` | request translation, streaming, token savers |
@@ -47,7 +48,7 @@ cargo test --locked --workspace
 - Only trust forwarding headers from a loopback reverse proxy (`client_ip.rs`).
 - Token savers fail open: an error leaves the request as it was.
 - Web sessions (`executors/{gemini,muse,perplexity}_web.rs`) use the account of the user as it is. No solving of challenges, no hiding of automation, no made-up browser identity.
-- Agent Chat: files, commands, skills and MCP servers only for a user on this computer (`agent::is_here`). Every new tool needs a rule in `tools::permit`. A working folder may come from a stranger: its settings must not start a program without a yes.
+- Agent Chat: files, commands, skills and MCP servers only for a user on this computer (`agent::is_here`). Every new tool needs a rule in `tools::permit`; `rgecosystem.rs` may only turn a command back, never permit one. A working folder may come from a stranger: its settings must not start a program without a yes.
 - `esc()` every value in HTML; `lit()` is for text of the dashboard, which gets translated.
 - The dashboard is for people who are not programmers: plain words, one main action, details behind **Advanced** or a dialog. Without a choice of the user it is plain: no theme, wallpaper or pet.
 - Keep it light: blur only on the menu and only over a wallpaper, animate only `translate`, `scale`, `rotate` and `opacity`, no timer per frame, and nothing that moves without `prefers-reduced-motion` and Effects: Off.

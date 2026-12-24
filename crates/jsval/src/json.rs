@@ -70,6 +70,11 @@ pub fn is_json(s: &str) -> bool {
     serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok()
 }
 
+/// The line where it stops being JSON, counted from 1.
+pub fn error_line(s: &str) -> Option<usize> {
+    serde_json::from_str::<serde::de::IgnoredAny>(s).err().map(|e| e.line())
+}
+
 /// `await request.json()`: UTF-8 with replacement, optional BOM, then parse.
 pub fn parse_body(bytes: &[u8]) -> Option<Value> {
     let text = String::from_utf8_lossy(bytes);

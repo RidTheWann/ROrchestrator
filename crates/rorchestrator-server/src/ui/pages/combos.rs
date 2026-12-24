@@ -1,6 +1,7 @@
 //! Model combos and their strategies (`dashboard/combos/page.js`).
 use super::kit::{badge, card, dialog, post, submit as send, symbol};
 use super::*;
+use crate::chat::capacity::Ranker;
 
 /// The strategy, its name and what it does with a request.
 const STRATEGIES: [(&str, &str, &str); 5] = [
@@ -81,7 +82,7 @@ fn router(name: &str, strategy: &Value) -> String {
     let body = post("combo-router", "", "flex flex-col gap-3", &format!(
         r#"{}{}<fieldset class="flex flex-col gap-2"><legend class="text-sm font-medium mb-2">Routing policy</legend>{choices}</fieldset><label class="flex flex-col gap-1 text-sm font-medium"><span>Switch confidence threshold (%), for Custom</span><input class="lg-inset rounded-[14px] py-2 px-3 text-sm" type="number" name="threshold" min="1" max="100" value="{percent}"></label>{}"#,
         hidden("name", name),
-        model_input("router", "Router model (empty: automatic)", own),
+        model_input("router", "Router model (empty: automatic)", own).replacen(r#"list="models""#, r#"list="models-router""#, 1),
         send("primary", "md", "", "Save", "")
     ));
     format!(
@@ -174,6 +175,24 @@ const TOOL: &str = "tool-button flex items-center rounded-full p-1.5 text-text-m
 
 const GUIDE: &str = r#"<details class="relative mt-2 guide"><summary class="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-xs text-text-muted hover:text-text-main"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">info</span>Strategy guide</summary><dl class="absolute left-0 top-full z-50 mt-2 w-[min(22rem,calc(100vw-2rem))] rounded-[14px] border border-border bg-surface p-3 text-xs leading-relaxed flex flex-col gap-2 text-text-muted">"#;
 
+/// What the pickers offer: every model, the decision models for the smart router, and for each
+/// adapter the models that can read such input.
+async fn pickers() -> String {
+    let models = crate::api::models::build_models_list(&["llm"], true).await.unwrap_or_default();
+    let names = || models.iter().filter_map(|m| m.at("id").non_empty()).filter(|name| !crate::chat::leftover::out_of_reach(name));
+    let list = |id: &str, names: &mut dyn Iterator<Item = &str>| {
+        let options: String = names.map(|name| format!(r#"<option value="{}"></option>"#, esc(name))).collect();
+        format!(r#"<datalist id="models{id}">{options}</datalist>"#)
+    };
+    let mut html = list("", &mut names());
+    for (key, ..) in CAPACITY {
+        let need = [key];
+        let mut able = Ranker::new(&need, None, None);
+        html += &list(&format!("-{key}"), &mut names().filter(|name| able.supports(name)));
+    }
+    html + &model_options(&["systemone"]).await.replacen(r#"id="models""#, r#"id="models-router""#, 1)
+}
+
 pub(in crate::ui) async fn combos(c: &Context, only: Option<&str>) -> Result<String> {
     let settings = c.get("/api/settings").await?;
     let all = c.get("/api/combos").await?;
@@ -182,10 +201,11 @@ pub(in crate::ui) async fn combos(c: &Context, only: Option<&str>) -> Result<Str
         .at("combos")
         .items()
         .iter()
-        .filter(|item| only.is_none_or(|id| item.at("id").eq_str(id)))
+        // Those of search and fetch services have a page of their own.
+        .filter(|item| only.map_or_else(|| media::web_kind(item).is_none(), |id| item.at("id").eq_str(id)))
         .map(|item| combo_card(item, &all, &settings))
         .collect();
-    let options = model_options(&["llm"]).await;
+    let options = pickers().await;
     let adapter = if only.is_none() { ready::section(&all).await? + &capacity(&settings) } else { String::new() };
     if cards.is_empty() {
         // The ready-made ones come first: they need no knowledge of models.
@@ -230,7 +250,7 @@ fn capacity(settings: &Value) -> String {
         };
         let fields = check("enabled", "Use it", enabled)
             + &check("roundRobin", "Take turns instead of starting with the first", entry.at("roundRobin").truthy())
-            + &model_list("models", "Models, in order", &models.join("\n"));
+            + &model_list("models", "Models, in order", &models.join("\n")).replacen("data-models", &format!(r#"data-models="models-{key}""#), 1);
         let chain: String = models.iter().map(|m| format!("<code>{}</code>", esc(m))).collect();
         let _ = write!(
             rows,

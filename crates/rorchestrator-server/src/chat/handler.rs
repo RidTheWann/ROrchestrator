@@ -5,6 +5,7 @@ use super::fallback::format_retry_after;
 use super::reply::{Forwarded, Payload, Reply, error, unavailable};
 use super::resolve::{Access, client_api_key, combo_models, model_info};
 use super::run::{self, Branch, Later};
+use super::claude_limit::{self, Fault};
 use super::{accounts, bypass, capacity, client, combo, leftover, log, request_log};
 use crate::api::models::header_object;
 use axum::response::Response;
@@ -13,7 +14,7 @@ use futures_util::{FutureExt, StreamExt, future::BoxFuture};
 use http::request::Parts;
 use jsval::{Js, JsMut, Value, json};
 use rorchestrator_providers::data::provider_config;
-use rorchestrator_db::{Result, api_keys, settings};
+use rorchestrator_db::{Result, api_keys, connections, settings};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -144,7 +145,7 @@ pub fn single<'a>(
 }
 
 async fn try_single(
-    ctx: &Arc<Ctx>, body: Value, name: &str, branch: Branch, _marker: Option<String>, later: Later<'_>,
+    ctx: &Arc<Ctx>, body: Value, name: &str, branch: Branch, marker: Option<String>, later: Later<'_>,
 ) -> Result<Reply> {
         if branch.path.contains(name) {
             return Ok(error(400, "Circular combo reference", Vec::new()));
@@ -164,10 +165,12 @@ async fn try_single(
         if !rorchestrator_exec::may_run_here(&provider) && provider_config(&provider).is_object() {
             return Ok(leftover::refuse(name, &provider));
         }
-        accounts_loop(ctx, body, &provider, &info.model).await
+        // The member of a combo can have the mark, too.
+        let (model, own) = if provider == "claude" { client::split_context_marker(&info.model) } else { (info.model, None) };
+        accounts_loop(ctx, body, &provider, &model, marker.or(own)).await
 }
 
-async fn accounts_loop(ctx: &Arc<Ctx>, body: Value, provider: &str, model: &str) -> Result<Reply> {
+async fn accounts_loop(ctx: &Arc<Ctx>, body: Value, provider: &str, model: &str, marker: Option<String>) -> Result<Reply> {
     let mut excluded = HashSet::new();
     let mut last: Option<(u16, String, Forwarded)> = None;
     let mut skipped = 0;
@@ -196,7 +199,11 @@ async fn accounts_loop(ctx: &Arc<Ctx>, body: Value, provider: &str, model: &str)
             }
         };
         let id = credentials.at("connectionId").text().to_string();
-        let credentials = rorchestrator_exec::check_and_refresh_token(provider, credentials).await;
+        let mut credentials = rorchestrator_exec::check_and_refresh_token(provider, credentials).await;
+        if matches!(provider, "antigravity" | "gemini-cli") {
+            find_project(provider, &mut credentials).await;
+        }
+        credentials.set_opt("_contextMarker", marker.clone().map(Value::from));
         let mut body = body.clone();
         body.set("model", format!("{provider}/{model}"));
         if !rorchestrator_exec::runs_here(provider, model, &credentials) {
@@ -206,7 +213,14 @@ async fn accounts_loop(ctx: &Arc<Ctx>, body: Value, provider: &str, model: &str)
         }
         match core::run(ctx, body, provider, model, credentials.clone(), excluded.len() > skipped).await {
             Outcome::Done(reply) => return Ok(reply),
-            Outcome::Failed(f) => {
+            Outcome::Failed(mut f) => {
+                if provider == "claude" {
+                    match claude_limit::fault(f.status, &f.error, &f.headers) {
+                        Fault::Request => return Ok(f.into_reply()),
+                        Fault::Allowance(until) => f.resets_at = until,
+                        Fault::Other => {}
+                    }
+                }
                 if f.request_scoped
                     || !accounts::failed(&credentials, f.status, &f.error, provider, model, f.resets_at).await
                 {
@@ -218,6 +232,26 @@ async fn accounts_loop(ctx: &Arc<Ctx>, body: Value, provider: &str, model: &str)
             }
         }
     }
+}
+
+/// Google serves these accounts only with a project. One that was connected
+/// without gets it now, for good.
+async fn find_project(provider: &str, credentials: &mut Value) {
+    if credentials.at("projectId").truthy() {
+        return;
+    }
+    let own = credentials.at("providerSpecificData").at("projectId").clone();
+    if own.truthy() {
+        credentials.set("projectId", own);
+        return;
+    }
+    let token = credentials.at("accessToken").text();
+    let Some(project) = rorchestrator_exec::google_project::find(provider, token, &proxy_options(credentials)).await else { return };
+    let change = json!({"projectId": project});
+    if let Err(e) = connections::update_provider_connection(credentials.at("connectionId").text(), &change) {
+        log::warn("AUTH", &format!("{provider} | could not save the project of an account: {e}"));
+    }
+    credentials.set("projectId", project);
 }
 
 /// `transformToOllama(response, model)`

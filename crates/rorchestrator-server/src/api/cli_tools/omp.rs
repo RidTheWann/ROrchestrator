@@ -16,14 +16,24 @@ fn models_path() -> PathBuf {
 }
 
 fn read_config() -> super::Result<Value> {
-    let Some(text) = super::files::read_if_any(&models_path())? else {return Ok(json!({}))};
+    let Some(text) = super::files::read_if_any(&models_path())?.filter(|text| !text.trim().is_empty()) else {return Ok(json!({}))};
     serde_yaml_ng::from_str::<Value>(&text).ok().filter(|v|v.is_object() && v.get("providers").is_none_or(Value::is_object))
-        .ok_or_else(||super::config::type_error("Invalid YAML. File left unchanged."))
+        .ok_or_else(||super::config::unreadable(&models_path(), "is not valid YAML"))
 }
 
 fn save_config(config:&Value)->super::Result<()> {
     let text=serde_yaml_ng::to_string(config).map_err(|_|super::config::type_error("Cannot encode YAML"))?;
     write(&models_path(),&text)
+}
+
+/// Our provider with its key, which must not leave this computer's files.
+pub fn current() -> Value {
+    super::profile(read_config().unwrap_or_default().at("providers")).clone()
+}
+
+pub fn provider(url: &str, key: &str) -> Value {
+    json!({"baseUrl":url,"apiKey":key,"api":"openai-completions","authHeader":true,
+        "disableStrictTools":true,"discovery":{"type":"proxy"}})
 }
 
 pub fn status() -> Reply {
@@ -45,8 +55,7 @@ pub fn apply(body: &[u8]) -> Reply {
         let key = resolve_api_key(body.at("apiKey"))?;
         make_dir(&dir())?;
         let mut config=read_config()?;
-        config["providers"]["rorchestrator"]=json!({"baseUrl":with_v1(body.at("baseUrl"))?,"apiKey":key,
-            "api":"openai-completions","authHeader":true,"disableStrictTools":true,"discovery":{"type":"proxy"}});
+        config["providers"]["rorchestrator"]=provider(&with_v1(body.at("baseUrl"))?, &key);
         save_config(&config)?;
         // models.yml is what counts.
         let _ = save_credentials(&json!({ "apiKey": key, "baseUrl": body.at("baseUrl") }));

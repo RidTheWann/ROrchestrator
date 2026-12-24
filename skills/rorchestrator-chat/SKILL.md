@@ -22,6 +22,8 @@ curl "$RORCHESTRATOR_URL/v1/models/info?id=openai/gpt-4o"
 
 Combos (e.g. `vip`, `mycodex`) auto-fallback through multiple providers.
 
+Effort goes in the usual field (`reasoning_effort`), or after the model: `cx/gpt-6.2-sol(max)`.
+
 ## OpenAI format
 
 ```bash
@@ -51,7 +53,7 @@ curl -X POST $RORCHESTRATOR_URL/v1/messages \
   -H "Authorization: Bearer $RORCHESTRATOR_KEY" \
   -H "anthropic-version: 2023-06-01" \
   -H "Content-Type: application/json" \
-  -d '{"model":"cc/claude-opus-4-7","max_tokens":1024,"messages":[{"role":"user","content":"Hi"}]}'
+  -d '{"model":"cc/claude-opus-5-6","max_tokens":1024,"messages":[{"role":"user","content":"Hi"}]}'
 ```
 
 ## Response shape
@@ -67,7 +69,7 @@ Streaming (`stream:true`) emits SSE: `data: {choices:[{delta:{content:"..."}}]}\
 
 Anthropic (`/v1/messages`):
 ```json
-{ "id": "msg_...", "type": "message", "role": "assistant", "model": "cc/claude-opus-4-7",
+{ "id": "msg_...", "type": "message", "role": "assistant", "model": "cc/claude-opus-5-6",
   "content": [{ "type": "text", "text": "Hello!" }],
   "stop_reason": "end_turn", "usage": { "input_tokens": 8, "output_tokens": 2 } }
 ```

@@ -33,11 +33,18 @@ fn default_dir() -> PathBuf {
     installation_dir(&parent, cfg!(windows))
 }
 
+/// The folder of 9Router as long as only that one has a database. An empty folder with our name
+/// may come from `connect --save` or an older version.
 fn installation_dir(parent: &Path, windows: bool) -> PathBuf {
     let prefix = if windows { "" } else { "." };
     let current = parent.join(format!("{prefix}{APP_NAME}"));
     let legacy = parent.join(format!("{prefix}9router"));
-    if !current.exists() && legacy.is_dir() { legacy } else { current }
+    if !has_database(&current) && has_database(&legacy) { legacy } else { current }
+}
+
+/// `db.json` is that of old versions, which gets imported.
+fn has_database(dir: &Path) -> bool {
+    dir.join("db").join("data.sqlite").is_file() || dir.join("db.json").is_file()
 }
 
 /// `getDataDir()`: `DATA_DIR` (created if missing), or `~/.rorchestrator` when it is
@@ -75,22 +82,31 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8], new: bool) -> std::io::Re
 #[cfg(test)]
 mod tests {
     #[test]
-    fn choose_new_installation_without_losing_existing_profiles() {
-        use std::fs::{create_dir, remove_dir};
+    fn the_folder_with_a_database_is_used() {
+        use std::fs::{create_dir_all, remove_dir_all, write};
         let root = std::env::temp_dir().join(format!("rorchestrator-dirs-{}", std::process::id()));
-        create_dir(&root).unwrap();
         for windows in [true, false] {
             let prefix = if windows { "" } else { "." };
-            let old = root.join(format!("{prefix}9router"));
-            let new = root.join(format!("{prefix}rorchestrator"));
-            assert_eq!(super::installation_dir(&root, windows), new);
-            create_dir(&old).unwrap();
+            let (old, new) = (root.join(format!("{prefix}9router")), root.join(format!("{prefix}rorchestrator")));
+            // Which of the two has a database, with both folders there and with only those that have one.
+            for (in_old, in_new, wanted) in [(false, false, &new), (true, false, &old), (false, true, &new), (true, true, &new)] {
+                for both in [true, false] {
+                    for (dir, database) in [(&old, in_old), (&new, in_new)] {
+                        if both || database {
+                            create_dir_all(dir.join("db")).unwrap();
+                        }
+                        if database {
+                            write(dir.join("db/data.sqlite"), "").unwrap();
+                        }
+                    }
+                    assert_eq!(&super::installation_dir(&root, windows), wanted, "{in_old} {in_new} {both}");
+                    let _ = remove_dir_all(&root);
+                }
+            }
+            create_dir_all(&old).unwrap();
+            write(old.join("db.json"), "{}").unwrap();
             assert_eq!(super::installation_dir(&root, windows), old);
-            create_dir(&new).unwrap();
-            assert_eq!(super::installation_dir(&root, windows), new);
-            remove_dir(&new).unwrap();
-            remove_dir(&old).unwrap();
+            remove_dir_all(&root).unwrap();
         }
-        remove_dir(root).unwrap();
     }
 }

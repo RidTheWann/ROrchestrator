@@ -145,6 +145,11 @@ fn translate(c: &Case) -> Outcome {
     match translate_request(&req, &mut body) {
         Ok(t) => {
             let body_out = with_recorded_dir(c, with_names(c, t.body, &t.names));
+            let responses = req.target == "openai-responses" && matches!(req.provider, Some("openai" | "chatgpt"));
+            let was = c.result.as_ref().unwrap_or(&Value::Null).at("reasoning_effort");
+            if responses && was.truthy() && body_out.at("reasoning").at("effort").truthy() {
+                return c.known("the Responses API reads the effort from `reasoning`");
+            }
             let out = c.ret(with_call_ids(c, body_out));
             // For the same format the result is the body itself. A Claude result
             // shares its built-in tools with the body in the JS, so the cache
@@ -355,4 +360,34 @@ fn gemini_format(c: &Case) -> Outcome {
         }
         _ => c.ret(rorchestrator_translator::concerns::message::safe_parse_json(c.arg(0), Value::Null)),
     }
+}
+
+#[test]
+fn params_anthropic_refuses_are_taken_out() {
+    let sent = |body: Value| {
+        let mut body = body;
+        claude::drop_refused_params(&mut body, "claude");
+        body
+    };
+    let tool = json!({"type": "tool", "name": "f", "disable_parallel_tool_use": true});
+    let think = json!({"type": "adaptive"});
+
+    // A model that can go without thinking calls the tool; another one chooses itself.
+    let out = sent(json!({"model": "claude-sonnet-4-5", "tool_choice": tool, "thinking": think, "output_config": {"effort": "high"}}));
+    assert_eq!(out, json!({"model": "claude-sonnet-4-5", "tool_choice": tool}));
+    let out = sent(json!({"model": "claude-opus-5-5", "tool_choice": tool, "thinking": think}));
+    assert_eq!(out["tool_choice"], json!({"type": "auto", "disable_parallel_tool_use": true}));
+    assert_eq!(out["thinking"], think);
+    let free = json!({"model": "claude-sonnet-4-5", "tool_choice": tool});
+    assert_eq!(sent(free.clone()), free);
+
+    let keeps = |body: Value| -> Vec<bool> {
+        let out = sent(body);
+        ["top_k", "top_p", "temperature"].map(|k| out.has(k)).to_vec()
+    };
+    let model = "claude-sonnet-4-5";
+    assert_eq!(keeps(json!({"model": model, "top_k": 5, "top_p": 0.5})), [false, true, false]);
+    assert_eq!(keeps(json!({"model": model, "top_p": 0.5, "thinking": think})), [false, false, false]);
+    assert_eq!(keeps(json!({"model": model, "top_p": 0.97, "thinking": think})), [false, true, false]);
+    assert_eq!(keeps(json!({"model": model, "top_p": 0.97, "temperature": 0.2})), [false, false, true]);
 }

@@ -31,8 +31,12 @@ static MANAGER: LazyLock<Arc<Manager>> = LazyLock::new(|| {
     let aliases = |tool: &str| rorchestrator_db::aliases::get_mitm_alias(Some(tool)).unwrap_or_default();
     // Development builds can show everything without changing the computer.
     #[cfg(debug_assertions)]
-    if std::env::var_os("RORCHESTRATOR_MITM_FAKE").is_some() {
-        return Arc::new(Manager::new(Box::new(fake::Fake::default()), None, aliases));
+    if let Some(kind) = std::env::var_os("RORCHESTRATOR_MITM_FAKE") {
+        let fake = fake::Fake::default();
+        if kind == "busy" {
+            fake.computer().port_owner = Some((4321, "nginx"));
+        }
+        return Arc::new(Manager::new(Box::new(fake), None, aliases));
     }
     Arc::new(Manager::new(Box::new(system::Real), None, aliases))
 });

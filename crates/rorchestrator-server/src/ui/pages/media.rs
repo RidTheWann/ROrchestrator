@@ -33,13 +33,138 @@ pub(in crate::ui) async fn kind(c: &Context, kind: &str) -> Result<String> {
     ))
 }
 
+/// Kinds whose combos hold services instead of models, their name and a name for a new combo.
+const WEB: [(&str, &str, &str); 2] = [("webSearch", "Web Search", "search-combo"), ("webFetch", "Web Fetch", "fetch-combo")];
+
+/// The kind of a combo of search or fetch services.
+pub(super) fn web_kind(combo: &Value) -> Option<&'static str> {
+    WEB.iter().find(|w| combo.at("kind").eq_str(w.0)).map(|w| w.0)
+}
+
+/// Whether the API of `kind` takes this service.
+fn does(kind: &str, service: &str) -> bool {
+    let media = rorchestrator_providers::data::provider_media(crate::api::catalog::resolve_provider_id(service));
+    let has = |key: &str| media.at(key).truthy();
+    if kind == "webSearch" { has("searchConfig") || has("searchViaChat") } else { has("fetchConfig") }
+}
+
+/// What the picker of a combo offers: services that are connected or need no account.
+async fn services(c: &Context, kind: &str) -> Result<Vec<&'static str>> {
+    let accounts = c.get("/api/providers").await?;
+    let connected = |key: &str| {
+        accounts.at("connections").items().iter().any(|a| a.at("provider").eq_str(key) && a.at("isActive") != &Value::Bool(false))
+    };
+    Ok(ai_providers()
+        .filter(|p| !p.at("hidden").truthy() && (p.at("noAuth").truthy() || connected(p.at("id").text())))
+        .map(|p| p.at("id").text())
+        .filter(|key| does(kind, key))
+        .collect())
+}
+
+fn service_list(kind: &str, services: &[&str]) -> String {
+    let options: String = services.iter().map(|key| format!(r#"<option value="{}"></option>"#, esc(key))).collect();
+    format!(r#"<datalist id="{kind}" data-title="Choose a service" data-group="Services">{options}</datalist>"#)
+}
+
+fn service_form(kind: &str, combo: &Value, name: &str, settings: &Value, services: &[&str]) -> String {
+    let chosen = combo.at("models").items().iter().map(Value::text).collect::<Vec<_>>().join("\n");
+    let strategy = settings.at("comboStrategies").at(name).at("fallbackStrategy").text();
+    let mut fields = input("name", "Name", "text", name).replacen("<input ", "<input required ", 1)
+        + &model_list("models", "Services, in order", &chosen).replacen("data-models", &format!(r#"data-models="{kind}" data-add="Add service""#), 1)
+        + &choice("strategy", "Strategy", &[("fallback", "Fallback"), ("round-robin", "Round robin")], strategy)
+        + r#"<p class="for-fallback">Uses the first service. Moves to the next one when it fails.</p><p class="for-round-robin">Takes turns, one service per request.</p>"#
+        + &hidden("kind", kind);
+    if services.is_empty() {
+        fields += "<p>No service is connected yet. Choose one on the page of search and fetch services first.</p>";
+    }
+    let (action, label) = if combo.is_null() { ("combo", "Create Combo") } else { ("edit-combo", "Save") };
+    format!(r#"<div class="combo-form">{}</div>"#, form(action, combo.at("id").text(), &fields, label))
+}
+
 /// `/dashboard/media-providers/web`: search and fetch on one page.
 pub(in crate::ui) async fn web(c: &Context) -> Result<String> {
+    let all = c.get("/api/combos").await?;
+    let settings = c.get("/api/settings").await?;
+    let taken = |name: &str| all.at("combos").items().iter().any(|v| v.at("name").eq_str(name));
     let mut html = String::new();
-    for (kind, title) in [("webSearch", "Web Search"), ("webFetch", "Web Fetch")] {
-        let _ = write!(html, "<h2>{title}</h2>{}", providers::providers(c, Some(kind)).await?);
+    for (kind, title, base) in WEB {
+        let services = services(c, kind).await?;
+        let mut name = base.to_owned();
+        for n in 1.. {
+            if !taken(&name) {
+                break;
+            }
+            name = format!("{base}-{n}");
+        }
+        let mut rows = String::new();
+        for combo in all.at("combos").items().iter().filter(|v| web_kind(v) == Some(kind)) {
+            let name = combo.at("name").text();
+            let chain: String = combo.at("models").items().iter().map(|m| format!("<code>{}</code>", esc(m.text()))).collect();
+            let _ = write!(
+                rows,
+                r#"<div class="line combo-row"><div><strong>{}</strong><p class="chain">{chain}</p></div>{}<a class="action" href="/dashboard/media-providers/combo/{}">Open</a></div>"#,
+                esc(name),
+                copy(name, "Copy name"),
+                esc(combo.at("id").text())
+            );
+        }
+        let create = expandable("+ Create Combo", &service_form(kind, &Value::Null, &name, &settings, &services));
+        let _ = write!(
+            html,
+            r#"<h2>{title}</h2>{}<section class="lg-surface lg-pane"><div class="line"><div><h2>Combos</h2><p>Several services under one name. When one fails, the next one answers.</p></div>{create}</div>{rows}</section>{}"#,
+            service_list(kind, &services),
+            providers::providers(c, Some(kind)).await?
+        );
     }
     Ok(html)
+}
+
+/// Kinds for which a person can add models that the list of a service lacks.
+fn takes_own_models(kind: &str, provider: &str) -> bool {
+    match kind {
+        "embedding" | "image" | "video" => true,
+        // These only speak with a voice, or with one model.
+        "tts" => !matches!(provider, "xai" | "edge-tts" | "google-tts" | "local-device" | "aws-polly"),
+        "stt" => provider != "codex",
+        _ => false,
+    }
+}
+
+/// Every name under which models of a provider are saved. The first is for new ones.
+fn aliases(provider: &str, prefix: Option<&str>) -> Vec<String> {
+    match prefix {
+        Some(prefix) => vec![prefix.into()],
+        None => vec![provider::alias(provider).into(), alias_or_id(provider), provider.into()],
+    }
+}
+
+/// The models that a person added for this kind of work.
+fn own_models(kind: &str, provider: &str, custom: &Value, prefix: Option<&str>) -> String {
+    let names = aliases(provider, prefix);
+    let mut cards = String::new();
+    for m in custom.at("models").items() {
+        let (alias, model) = (m.at("providerAlias").text(), m.at("id").text());
+        if model_kind(m) != kind || !names.iter().any(|n| n == alias) {
+            continue;
+        }
+        let _ = write!(
+            cards,
+            r#"<div class="model-card"><span class="material-symbols-outlined">smart_toy</span><div><code>{}</code><small>{}</small></div>{}</div>"#,
+            esc(&format!("{alias}/{model}")),
+            esc(m.at("name").non_empty().unwrap_or(model)),
+            confirm("delete-model", provider, "Remove", &(hidden("model", model) + &hidden("alias", alias) + &subject(model)))
+        );
+    }
+    let voice = if kind == "tts" { "<p>A speech model of your own always needs a voice, as provider/model/voice.</p>" } else { "" };
+    let add = expandable(
+        "+ Add model",
+        &form("add-model", provider, &(text("model", "Model ID").replacen("<input ", "<input required ", 1) + &text("name", "Display name (optional)")), "Add model"),
+    )
+    .replacen("action primary", "action", 1);
+    format!(
+        r#"<section class="lg-surface lg-pane"><div class="line"><div><h2>Your own models</h2><p>Add a model that is missing in the list of the test below.</p>{voice}</div>{add}</div>{}</section>"#,
+        if cards.is_empty() { String::new() } else { format!(r#"<div class="model-grid">{cards}</div>"#) }
+    )
 }
 
 /// `/dashboard/media-providers/{kind}/{provider}`: the title and the page, unless there is no such kind.
@@ -59,37 +184,114 @@ pub(in crate::ui) async fn detail(c: &Context, kind: &str, provider: &str) -> Re
         .unwrap_or(provider)
         .to_owned();
     let mut html = connections::connections(c, Some(provider)).await?;
+    // The accounts are shared: everything about them can be changed on the page of the provider.
+    if html.contains(r#"<div class="line account""#)
+        && let Some(accounts) = html.strip_suffix("</section>")
+    {
+        html = format!(
+            r#"{accounts}<p>Name, order, default model and proxy of these accounts: <a class="action" href="/dashboard/providers/{}">Edit</a></p></section>"#,
+            esc(provider)
+        );
+    }
+    let prefix = node.and_then(|n| n.at("prefix").non_empty());
+    let custom = c.get("/api/models/custom").await?;
+    if takes_own_models(kind, provider) {
+        html += &own_models(kind, provider, &custom, prefix);
+    }
     if let Some(path) = endpoint(kind) {
-        html += &example(c, kind, provider, path, node.and_then(|n| n.at("prefix").non_empty())).await?;
+        html += &example(c, kind, provider, path, &custom, prefix).await?;
     }
     Ok(Some((title, html)))
 }
 
 /// `/dashboard/media-providers/combo/{id}`
 pub(in crate::ui) async fn combo(c: &Context, id: &str) -> Result<String> {
-    combos::combos(c, Some(id)).await
+    let all = c.get("/api/combos").await?;
+    let found = all.at("combos").items().iter().find(|v| v.at("id").eq_str(id));
+    let Some((combo, kind)) = found.and_then(|combo| Some((combo, web_kind(combo)?))) else {
+        return combos::combos(c, Some(id)).await;
+    };
+    let name = combo.at("name").text();
+    let services = services(c, kind).await?;
+    let edit = service_form(kind, combo, name, &c.get("/api/settings").await?, &services);
+    let delete = confirm("delete-combo", id, "Delete", &subject(name));
+    let path = endpoint(kind).ok_or("Invalid media type")?;
+    Ok(service_list(kind, &services)
+        + &format!(
+            r#"<section class="lg-surface lg-pane"><div class="line"><h2>{}</h2>{}{delete}<a class="action" href="/dashboard/media-providers/web">Back to all services</a></div>{edit}</section>"#,
+            esc(name),
+            copy(name, "Copy name")
+        )
+        + &example(c, kind, name, path, &Value::Null, Some(name)).await?)
+}
+
+const COMBO: &str = "/dashboard/media-providers/combo/";
+
+/// The kind of work and the provider of the page. On the page of a combo its name stands for
+/// the provider.
+async fn place(c: &Context) -> Result<(String, String)> {
+    let Some(id) = c.path.strip_prefix(COMBO) else {
+        let (kind, provider) = detail_path(c)?;
+        return Ok((kind.into(), provider.into()));
+    };
+    let combo = c.get(&format!("/api/combos/{id}")).await?;
+    let kind = web_kind(&combo).ok_or("This combo has no test here")?;
+    Ok((kind.into(), combo.at("name").text().into()))
 }
 
 /// Page specific form actions. `None` hands the action to `ui::actions`.
 pub(in crate::ui) async fn submit(c: &Context, action: &str, fields: &Form) -> Result<Option<Response>> {
-    if action == "video-status" {
-        let (kind, _) = detail_path(c)?;
-        if kind != "video" || !fields.get("job").is_some_and(|job| valid_job(job)) {
-            return Err("Invalid video job".into());
+    let f = |key: &str| fields.get(key).map(|v| v.trim()).unwrap_or_default();
+    match action {
+        "video-status" => {
+            let (kind, provider) = place(c).await?;
+            if kind != "video" || !valid_job(f("job")) {
+                return Err("Invalid video job".into());
+            }
+            return run(c, &kind, &provider, fields, "application/json", Body::empty()).await.map(Some);
         }
-        return run(c, fields, "application/json", Body::empty()).await.map(Some);
+        "run-media" => {
+            let (kind, provider) = place(c).await?;
+            if kind == "stt" {
+                return Err("Choose an audio file".into());
+            }
+            let payload = Body::from(jsval::stringify(&payload(&kind, fields)?));
+            return run(c, &kind, &provider, fields, "application/json", payload).await.map(Some);
+        }
+        "combo" | "edit-combo" if WEB.iter().any(|w| w.0 == f("kind")) => {
+            let mut chosen = f("models").split([',', '\n']).map(str::trim).filter(|m| !m.is_empty());
+            return match chosen.find(|m| !does(f("kind"), m)) {
+                Some(name) => Err(format!("{name} is not a service for this. Choose one from the list.")),
+                None => Ok(None),
+            };
+        }
+        "delete-combo" if c.path.starts_with(COMBO) => {
+            c.json("DELETE", &format!("/api/combos/{}", f("id")), Value::Null).await?;
+            return Ok(Some(Redirect::to("/dashboard/media-providers/web").into_response()));
+        }
+        "add-model" | "delete-model" => {}
+        _ => return connections::import(c, action, fields).await,
     }
-    if action != "run-media" {
-        return Ok(None);
+    // The page says for which kind of work a model is; the form cannot.
+    let (kind, provider) = detail_path(c)?;
+    let model = f("model");
+    if !takes_own_models(kind, provider) || model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
+        return Err("Invalid model ID".into());
     }
-    let (kind, _) = detail_path(c)?;
-    if kind == "stt" {
-        return Err("Choose an audio file".into());
+    let nodes = if provider.starts_with("custom-embedding-") { c.get("/api/provider-nodes").await? } else { Value::Null };
+    let node = nodes.at("nodes").items().iter().find(|n| n.at("id").eq_str(provider));
+    let names = aliases(provider, node.and_then(|n| n.at("prefix").non_empty()));
+    if action == "add-model" {
+        let body = json!({"providerAlias": names[0], "id": model, "type": kind, "name": if f("name").is_empty() { model } else { f("name") }});
+        c.json("POST", "/api/models/custom", body).await?;
+    } else {
+        let alias = names.iter().find(|n| *n == f("alias")).ok_or("Unknown model")?;
+        let query = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([("providerAlias", alias.as_str()), ("id", model), ("type", kind)])
+            .finish();
+        c.json("DELETE", &format!("/api/models/custom?{query}"), Value::Null).await?;
     }
-    let payload = payload(kind, fields)?;
-    run(c, fields, "application/json", Body::from(jsval::stringify(&payload)))
-        .await
-        .map(Some)
+    Ok(Some(Redirect::to(&c.path).into_response()))
 }
 
 fn endpoint(kind: &str) -> Option<&'static str> {
@@ -120,11 +322,12 @@ fn model_field(kind: &str, provider: &str, custom: &Value, custom_alias: Option<
     }
     let mut options = String::new();
     let mut first = String::new();
+    let names = aliases(provider, custom_alias);
     let custom = custom
         .at("models")
         .items()
         .iter()
-        .filter(|m| m.at("providerAlias").eq_str(&alias));
+        .filter(|m| names.iter().any(|n| m.at("providerAlias").eq_str(n)));
     for m in models_by_provider_id(provider)
         .iter()
         .chain(custom)
@@ -144,7 +347,7 @@ fn model_field(kind: &str, provider: &str, custom: &Value, custom_alias: Option<
     format!(r#"<datalist id="models">{options}</datalist>"#) + &model_input("model", "Model", &first)
 }
 
-async fn example(c: &Context, kind: &str, provider: &str, path: &str, custom_alias: Option<&str>) -> Result<String> {
+async fn example(c: &Context, kind: &str, provider: &str, path: &str, custom: &Value, custom_alias: Option<&str>) -> Result<String> {
     let mut keys = String::new();
     for k in c
         .get("/api/keys")
@@ -184,7 +387,7 @@ async fn example(c: &Context, kind: &str, provider: &str, path: &str, custom_ali
         );
     }
     let account_fields = fields.len();
-    fields += &model_field(kind, provider, &c.get("/api/models/custom").await?, custom_alias);
+    fields += &model_field(kind, provider, custom, custom_alias);
     fields += &match kind {
         "embedding" => {
             area("input", "Input", "The quick brown fox jumps over the lazy dog")
@@ -242,6 +445,7 @@ async fn example(c: &Context, kind: &str, provider: &str, path: &str, custom_ali
                     "json",
                 )
                 + &input("temperature", "Temperature", "number", "").replace("<input ", r#"<input step="any" "#)
+                + &speaker_fields(provider)
         }
         "systemone" => {
             area("state", "State", "")
@@ -280,6 +484,33 @@ async fn example(c: &Context, kind: &str, provider: &str, path: &str, custom_ali
             "<p><code>POST {path}</code></p><p>Running this request sends the input to your provider and may incur charges.</p>{test}"
         ),
     ))
+}
+
+/// Speakers and times, as far as the models of the service take them.
+fn speaker_fields(provider: &str) -> String {
+    let takes = |param: &str| {
+        let models = models_by_provider_id(provider).iter().filter(|m| model_kind(m) == "stt");
+        models.flat_map(|m| m.at("params").items()).any(|p| p.eq_str(param))
+    };
+    let check = |name: &str, label: &str| format!(r#"<label class="check"><input type="checkbox" name="{name}" value="true"> <span>{label}</span></label>"#);
+    let mut fields = String::new();
+    if takes("timestamps_granularity") {
+        let steps = [("", "As the service decides"), ("word", "For each word"), ("character", "For each letter"), ("none", "None")];
+        fields += &choice("timestamps_granularity", "Times", &steps, "");
+    }
+    if takes("num_speakers") {
+        fields += &input("num_speakers", "Number of speakers, if you know it", "number", "").replacen("<input ", r#"<input min="1" max="32" "#, 1);
+    }
+    if takes("diarize") {
+        fields += &check("diarize", "Tell the speakers apart. The service counts them itself.");
+    }
+    if takes("tag_audio_events") {
+        fields += &check("tag_audio_events", "Mark sounds such as laughter or applause");
+    }
+    if !fields.is_empty() {
+        fields += r#"<p class="check">To see speakers and times, choose the format verbose_json.</p>"#;
+    }
+    fields
 }
 
 fn voice_field(provider: &str) -> String {
@@ -413,9 +644,15 @@ fn payload(kind: &str, fields: &Form) -> Result<Value> {
     Ok(body)
 }
 
+/// What a transcription takes besides the audio.
+const UPLOAD_FIELDS: [&str; 9] = [
+    "model", "language", "prompt", "response_format", "temperature",
+    "timestamps_granularity", "num_speakers", "diarize", "tag_audio_events",
+];
+
 /// Rebuild the upload so dashboard fields such as keyId never reach a provider.
 pub(in crate::ui) async fn transcribe(c: &Context, body: Body) -> Result<Response> {
-    let (kind, _) = detail_path(c)?;
+    let (kind, provider) = detail_path(c)?;
     if kind != "stt" {
         return Err("Invalid upload".into());
     }
@@ -449,7 +686,7 @@ pub(in crate::ui) async fn transcribe(c: &Context, body: Body) -> Result<Respons
                 upload.file("file", &filename, &mime, &bytes);
                 attached = true;
             }
-            "model" | "language" | "prompt" | "response_format" | "temperature" | "keyId" | "connection" | "action" => {
+            known if UPLOAD_FIELDS.contains(&known) || matches!(known, "keyId" | "connection" | "action") => {
                 let value = field.text().await.map_err(|_| "Invalid field")?;
                 if fields.insert(name, value).is_some() {
                     return Err("Duplicate field".into());
@@ -461,17 +698,16 @@ pub(in crate::ui) async fn transcribe(c: &Context, body: Body) -> Result<Respons
     if !attached || !fields.get("action").is_some_and(|a| a == "run-media") {
         return Err("Invalid audio upload".into());
     }
-    for name in ["model", "language", "prompt", "response_format", "temperature"] {
+    for name in UPLOAD_FIELDS {
         if let Some(value) = fields.get(name).filter(|v| !v.is_empty()) {
             upload.text(name, value);
         }
     }
     let (mime, bytes) = upload.finish();
-    run(c, &fields, &mime, Body::from(bytes)).await
+    run(c, kind, provider, &fields, &mime, Body::from(bytes)).await
 }
 
-async fn run(c: &Context, fields: &Form, mime: &str, data: Body) -> Result<Response> {
-    let (kind, provider) = detail_path(c)?;
+async fn run(c: &Context, kind: &str, provider: &str, fields: &Form, mime: &str, data: Body) -> Result<Response> {
     let f = |k: &str| fields.get(k).map_or("", |s| s.trim());
     let polling = kind == "video" && f("action") == "video-status";
     if !polling && (f("model").is_empty() || (f("model").ends_with('/') && f("voice").is_empty())) {

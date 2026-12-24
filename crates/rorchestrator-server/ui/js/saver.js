@@ -30,7 +30,7 @@ RO.on("[data-headroom]", (root) => {
       chip.textContent = t(label);
       for (const [name, on] of [["bg-success/15", running], ["text-success", running], ["bg-warning/15", !running], ["text-warning", !running]]) chip.classList.toggle(name, on);
     }
-    const show = { stop: running && local && !!now.managedPid, external: !running && !local, install: !running && local && !!now.python && !now.canStart && !now.installing };
+    const show = { page: running && local, stop: running && local && !!now.managedPid, external: !running && !local, install: !running && local && !!now.python && !now.canStart && !now.installing };
     for (const part of $$("[data-when]")) part.hidden = !show[part.dataset.when];
     if (box && now.installed && !now.installing) extras();
     const wanted = headroomWanted;

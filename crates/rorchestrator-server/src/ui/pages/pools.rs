@@ -362,8 +362,10 @@ pub(in crate::ui) async fn submit(c: &Context, action: &str, f: &Form) -> Result
         "test-pool" => {
             let result = c.json("POST", &format!("/api/proxy-pools/{id}/test"), json!({})).await?;
             // The page is refreshed either way: the row says what went wrong.
-            let passed = result.at("ok").truthy();
-            c.notice(if passed { "Proxy test passed" } else { "Proxy test failed" }, true)
+            let works = result.at("ok").truthy();
+            let status = result.at("status").as_u64().map(|s| format!("status {s}"));
+            let reason = result.at("error").non_empty().map(masked).or(status);
+            c.tell(&actions::verdict(works, reason.as_deref()), works, true)
         }
         "delete-pool" => {
             let res = c.call("DELETE", &format!("/api/proxy-pools/{id}"), Value::Null).await;

@@ -1,14 +1,30 @@
 //! Authenticated transports. Never substitute an API key for a subscription.
 use super::ExecRequest;
+use crate::claude_beta::account_beta;
 use jsval::{Js, Value, json};
 
-pub fn headers(req: &ExecRequest) -> Value {
+pub fn headers(req: &ExecRequest, body: &Value) -> Value {
     let mut h = json!({"Content-Type":"application/json","User-Agent":"ROrchestrator","Accept":if req.stream || matches!(req.provider.as_str(),"google-ai-plan"|"grok-cli"){"text/event-stream"}else{"application/json"}});
     if let Some(token) = req.credentials.at("accessToken").non_empty() {
         h["Authorization"] = format!("Bearer {token}").into();
     }
     if req.provider == "claude" {
         h["anthropic-version"] = "2023-06-01".into();
+        let long = if req.credentials.at("_contextMarker").truthy() { "[1m]" } else { "" };
+        let asked = req.credentials.at("rawHeaders").at("anthropic-beta").text();
+        h["anthropic-beta"] = account_beta(&format!("{}{long}", req.model), body, asked).into();
+    }
+    if req.provider.starts_with("codebuddy-") {
+        // These accounts come as a login or as a key of their own.
+        if !h.has("Authorization") {
+            h["Authorization"] = format!("Bearer {}", req.credentials.at("apiKey").text()).into();
+        }
+        // Both sites refuse a request without ids.
+        let id = jsval::env::uuid();
+        for name in ["X-Request-ID", "X-Conversation-Request-ID", "X-Conversation-Message-ID"] {
+            h[name] = id.as_str().into();
+        }
+        h["X-Conversation-ID"] = jsval::env::uuid().into();
     }
     h
 }

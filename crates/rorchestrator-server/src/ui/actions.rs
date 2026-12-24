@@ -37,6 +37,38 @@ async fn first_key(c: &Context, login: &HeaderMap) {
     }
 }
 
+/// What a test found, as a message: whether it works, and if not, why. The answer of the API
+/// says so in the words of programs.
+pub(super) fn verdict(works: bool, reason: Option<&str>) -> String {
+    if works {
+        return format!("<span>{}</span>", lit("Works"));
+    }
+    let Some(reason) = reason else {
+        return format!("<span>{}</span>", lit("Failed"));
+    };
+    let text = reason.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    let plain = if says(&["timeout", "timed out", "aborted"]) {
+        "There was no answer in time."
+    } else if says(&["fetch failed", "unable to reach", "not reachable", "econnrefused", "enotfound", "connect error"]) {
+        "The address cannot be reached."
+    } else if says(&["returned 401", "returned 403", "status 401", "status 403", "access denied", "revoked"]) {
+        "The provider refused the account. Sign in again, or check the key."
+    } else if says(&["status 407"]) {
+        "The proxy asks for a name and password."
+    } else if says(&["returned 429", "(429)", "rate limit"]) {
+        "A limit is reached, or the provider is busy."
+    } else if says(&["returned 5", "status 5", "(50"]) {
+        "The other side has a problem right now."
+    } else {
+        ""
+    };
+    match plain {
+        "" => format!("<span>{}</span> {}", lit("Failed:"), esc(reason)),
+        _ => format!("<span>{}</span> <span>{}</span> {}", lit("Failed:"), lit(plain), esc(&format!("({reason})"))),
+    }
+}
+
 pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
     let f = |k: &str| fields.get(k).map(String::as_str).unwrap_or_default();
     if c.path == "/login" {
@@ -45,7 +77,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
             .await;
         if res.status().is_success() {
             first_key(c, res.headers()).await;
-            return Ok(with_cookies(redirect("/dashboard"), &res));
+            return Ok(with_cookies(redirect(c.next()), &res));
         }
         let status = res.status();
         let data = to_bytes(res.into_body(), 65536).await.unwrap_or_default();
@@ -95,6 +127,13 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
     if needs_confirmation && f("confirmed") != "yes" {
         return Err("Confirmation required".into());
     }
+    // `guard.rs` wants a session for these even with the login switched off.
+    if matches!(action, "shutdown" | "export" | "import")
+        && auth::session(&c.headers).is_none()
+        && !c.headers.contains_key("x-9r-cli-token")
+    {
+        return Ok(redirect(&format!("/login?next={}", c.path)));
+    }
     let name = f("name").trim();
     let list = |key: &str| {
         f(key)
@@ -111,7 +150,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
         "settings" | "password" | "sso" | "price-model" | "pxpipe-settings" => "PATCH",
         "provider-rotation" | "provider-thinking" => "PATCH",
         "enable-model" | "enable-models" => "DELETE",
-        "edit-account" | "toggle-account" | "edit-combo" | "toggle-key" | "edit-key" => "PUT",
+        "edit-account" | "toggle-account" | "edit-combo" | "toggle-key" | "edit-key" | "edit-node" => "PUT",
         "test-quota" | "export" => "GET",
         _ if action.starts_with("delete-")
             || matches!(action, "reset-tool" | "reset-pricing" | "clear-log") =>
@@ -132,7 +171,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
         }
         "show-key" => {
             let key = c.get(&format!("/api/keys/{target}")).await?;
-            return Ok(c.page("API Keys","",format!(r#"<section class="lg-surface"><code>{}</code><p><a href="/dashboard">Back to dashboard</a></p></section>"#,esc(key.at("key").at("key").text()))));
+            return Ok(c.page("API Keys","",format!(r#"<section class="lg-surface"><code>{}</code><p><a href="/dashboard/endpoint">Back to your keys</a></p></section>"#,esc(key.at("key").at("key").text()))));
         }
         "poll-device" => return poll_device(c, target).await,
         "agent-send" | "delete-agent" => return agent::submit(c, &fields).await,
@@ -152,6 +191,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                     | "ponytailEnabled"
                     | "headroomEnabled"
                     | "enableObservability"
+                    | "rgecosystemEnabled"
                     | "enableTranslator"
                     | "tunnelDashboardAccess"
                     | "outboundProxyEnabled"
@@ -242,11 +282,12 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                     "access",
                     json!({"restricted":f("access")=="Restricted","allow":list("allow")}),
                 );
-                body.set("expiresAt", Value::Null);
                 body.set("limit", Value::Null);
             }
-            if !f("expiresAt").is_empty() {
-                body.set("expiresAt", f("expiresAt"))
+            let saved = jsval::parse(f("original")).unwrap_or_default();
+            let ends = pages::endpoint::expires_at(f("expiry"), f("expiresAt"), saved.at("expiresAt").text(), jsval::env::now_ms())?;
+            if action == "edit-key" || !ends.is_null() {
+                body.set("expiresAt", ends);
             }
             if !f("limit").is_empty() {
                 body.set("limit",json!({"value":f("limit").parse::<f64>().map_err(|_|"Invalid limit")?,"type":f("type"),"reset":f("reset")}))
@@ -291,6 +332,9 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                     return Err("Invalid AWS account".into());
                 }
                 body.set("providerSpecificData", aws_data()?);
+            } else if ["azureEndpoint", "accountId", "baseUrl", "region", "accessKeyId"].iter().any(|k| fields.contains_key(*k)) {
+                let saved = c.get(&format!("/api/providers/{target}")).await?;
+                body.set_opt("providerSpecificData", pages::account::read_own_fields(saved.at("connection").at("provider").text(), &fields)?);
             }
             if !f("apiKey").is_empty() {
                 body.set("apiKey", f("apiKey"));
@@ -314,8 +358,14 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                         current.set(target, json!({}));
                     }
                     current.slot(target).set("fallbackStrategy", "round-robin");
-                } else {
-                    current.del(target);
+                } else if current.at(target).is_object() {
+                    // A proxy that was chosen here stays.
+                    for key in ["fallbackStrategy", "stickyRoundRobinLimit"] {
+                        current.slot(target).del(key);
+                    }
+                    if current.at(target).as_object().is_some_and(|own| own.is_empty()) {
+                        current.del(target);
+                    }
                 }
             } else {
                 match f("mode") {
@@ -383,11 +433,14 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
             format!("/api/oauth/import-access/{target}")
         }
         "account" => {
-            body = json!({"provider":target,"name":name,"apiKey":f("apiKey")});
-            if matches!(target, "bedrock" | "bedrock-xai") {
-                body.set("providerSpecificData", aws_data()?);
-            }
-            "/api/providers".into()
+            let aws = if matches!(target, "bedrock" | "bedrock-xai") { Some(aws_data()?) } else { None };
+            pages::account::add(c, target, &fields, aws).await?;
+            return Ok(redirect(&c.path));
+        }
+        "edit-node" => {
+            let api_type = if f("apiType") == "responses" { "responses" } else { "chat" };
+            body = json!({"name":name,"prefix":f("prefix"),"baseUrl":f("baseUrl"),"apiType":api_type});
+            format!("/api/provider-nodes/{target}")
         }
         "node" => {
             let api_type = if f("apiType") == "responses" { "responses" } else { "chat" };
@@ -424,6 +477,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
             if provider.is_empty() || model.is_empty() {
                 return Err("Select a provider and model".into());
             }
+            let now = c.get("/api/pricing").await?;
             let mut prices = json!({});
             for field in ["input", "output", "cached", "reasoning", "cache_creation"] {
                 if !f(field).is_empty() {
@@ -433,6 +487,9 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                         .filter(|n| n.is_finite() && *n >= 0.)
                         .ok_or("Invalid price")?;
                     prices.set(field, json!(n));
+                } else if now.at(provider).at(model).at(field).is_number() {
+                    // The built-in price would come back without a word.
+                    return Err("Enter a number in every field that had a price. 0 means free.".into());
                 }
             }
             body = json!({(provider):{(model):prices}});
@@ -454,14 +511,6 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
         }
         "clear-log" => "/api/translator/console-logs".into(),
         "shutdown" => "/api/version/shutdown".into(),
-        "tunnel"
-            if matches!(
-                target,
-                "enable" | "disable" | "tailscale-enable" | "tailscale-disable"
-            ) =>
-        {
-            format!("/api/tunnel/{target}")
-        }
         "headroom" if matches!(target, "start" | "stop" | "restart") => {
             format!("/api/headroom/{target}")
         }
@@ -488,7 +537,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                 .finish();
             return authorize(c, "kiro", &params, Value::Null, f("reconnect")).await;
         }
-        "kiro-social" if matches!(target, "google" | "github") => return social(c, target).await,
+        "kiro-social" if matches!(target, "google" | "github") => return social(c, target, f("reconnect")).await,
         "finish-social" => return finish_social(c, target, f("callback")).await,
         "finish-mimo" => return finish_mimo(c, target).await,
         "load-step" => {
@@ -592,10 +641,20 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
         .await?;
     }
     match action{
-        "key"=>Ok(c.page("API Keys","",format!("<section class=\"lg-surface\"><h2>API key created</h2><div class=\"line\"><code>{}</code>{}</div><p><a class=\"action\" href=\"/dashboard\">Back to dashboard</a></p></section>",esc(result.at("key").text()),pages::copy(result.at("key").text(),"Copy key")))),
-        "translate"|"test-account"|"test-pool"|"test-quota"=>Ok(c.notice(&jsval::stringify_pretty(&result,2),true)),
+        "key"=>Ok(c.page("API Keys","",format!("<section class=\"lg-surface\"><h2>API key created</h2><div class=\"line\"><code>{}</code>{}</div><p><a class=\"action\" href=\"/dashboard/endpoint\">Back to your keys</a></p></section>",esc(result.at("key").text()),pages::copy(result.at("key").text(),"Copy key")))),
+        "test-account"=>{
+            let works=result.at("valid").truthy();
+            Ok(c.tell(&verdict(works,result.at("error").non_empty()),works,works))
+        }
+        // The other prices on the page may be typed already.
+        "price-model"=>Ok(c.tell(&lit("Saved"),true,false)),
+        "translate"|"test-pool"|"test-quota"=>Ok(c.notice(&jsval::stringify_pretty(&result,2),true)),
         "chat"=>Ok(c.page("Basic Chat","",pages::chat::chat(f("model"),f("prompt"),result.at("choices").nth(0).at("message").at("content").text()))),
         "shutdown"=>Ok(data_page("Shutdown",r#"<div class="min-h-dvh flex flex-col items-center justify-center gap-2 bg-bg text-center p-4"><h1 class="text-2xl font-semibold text-text-main">ROrchestrator is closed</h1><p class="text-text-muted">Shutting down... Start the program again to open the dashboard.</p></div>"#,c.dark)),
+        "delete-node" if c.path.starts_with("/dashboard/providers/") => Ok(redirect("/dashboard/providers")),
+        "node" if c.path.starts_with("/dashboard/providers") && !result.at("node").at("type").eq_str("custom-embedding") => {
+            Ok(redirect(&result.at("node").at("id").non_empty().map_or("/dashboard/providers".into(), |id| format!("/dashboard/providers/{id}"))))
+        }
         _=>Ok(redirect(&c.path))
     }
 }
@@ -608,12 +667,13 @@ struct Pending {
 }
 static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(Default::default);
 
-async fn social(c: &Context, provider: &str) -> Result<Response> {
-    let grant = c
+async fn social(c: &Context, provider: &str, reconnect: &str) -> Result<Response> {
+    let mut grant = c
         .get(&format!(
             "/api/oauth/kiro/social-authorize?provider={provider}"
         ))
         .await?;
+    grant.set("reconnectConnectionId", reconnect);
     let id = jsval::env::uuid();
     let url = esc(grant.at("authUrl").text());
     store(
@@ -730,16 +790,12 @@ async fn authorize(c: &Context, provider: &str, params: &str, meta: Value, recon
         _ if !c.local => format!("http://localhost:{}/callback", crate::port()),
         _ => format!("{}/callback", c.origin()),
     };
-    let params = {
-        let mut params = form_urlencoded::Serializer::new(String::new());
-        params.append_pair("redirect_uri", &redirect_uri).append_pair("dashboard", "1");
-        for key in ["baseUrl", "clientId"] {
-            if let Some(value) = meta.at(key).non_empty() {
-                params.append_pair(key, value);
-            }
-        }
-        params.finish()
-    };
+    let own = ["baseUrl", "clientId"].into_iter().filter_map(|key| Some((key, meta.at(key).non_empty()?)));
+    let params = form_urlencoded::Serializer::new(String::new())
+        .append_pair("redirect_uri", &redirect_uri)
+        .append_pair("dashboard", "1")
+        .extend_pairs(own)
+        .finish();
     let mut data = c
         .get(&format!("/api/oauth/{provider}/authorize?{params}"))
         .await?;

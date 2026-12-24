@@ -4,7 +4,7 @@
 
 ![The chat of ROrchestrator](docs/images/chat.png)
 
-- **One address** (`http://localhost:20128/v1`) in front of more than 40 services, for Claude Code, Codex, Cursor and every
+- **One address** (`http://localhost:20128/v1`) in front of more than 100 services, for Claude Code, Codex, Cursor and every
   app that speaks the OpenAI, Anthropic or Gemini format.
 - **Combos** put several models under one name: in order, in turns, by request, or with a lead model that splits the work
   (**Orchestrator**). [Ready-made combos](#combos-from-benchmarks) follow the published benchmarks.
@@ -36,9 +36,13 @@ somebody who has signed in. All forms also work without JavaScript.
 
 ## Connect accounts
 
-Open **Connect**, select a service and choose **Sign in with provider**. Complete the approval in the browser and return to the
-dashboard. [Login methods and connection limits](crates/README.md#subscription-accounts) explain which accounts work and which
+Open **Connect**, select a service and choose **Sign in with provider**. Complete the approval in the browser. The dashboard
+waits and goes on by itself; if the browser shows an error or a code instead, paste the address or the code there. Services
+with a key have a form with the fields they need. [Login methods and connection limits](crates/README.md#subscription-accounts) explain which accounts work and which
 need more setup.
+
+The page of a service also has its models, which you can test, and **Thinking**: how much effort they put into an answer, up to
+**max** or **ultra** where a model has it. For one request, write it after the model, as in `cx/gpt-6.2-sol(max)`.
 
 ## Combos from benchmarks
 
@@ -97,12 +101,18 @@ Commands run with your rights and can reach further, so use Full access only wit
   Their files are only read. An MCP server starts after you switch it on, and needs a new yes when its command
   changes. Hooks of plugins are not run. Servers that need a sign-in through a browser, or the retired SSE
   transport, are not supported.
+- **RGEcosystem** makes the agent write commands that fit your computer. The model knows the system, the shell,
+  the tools and the kind of project it works with. A command that cannot work in that shell, such as `rm -rf` in
+  PowerShell, goes back to the model with the right one before you are asked, and errors that come from the
+  computer are explained. It permits nothing: every command still follows the mode. It is a part of Agent Chat
+  with nothing to install; the switch is under **Settings → Agent Chat**.
 - Type `/` for commands and skills and `@` for files. Attach text files and pictures, or drop them on the page.
   A message sent during work is read at the next step. Esc stops.
 
 Files, commands, skills and MCP servers are only for a user on the computer of the server. On another
 computer Agent Chat is a plain chat. The conversation, including files the agent reads, goes to the provider
-of the selected model. Chats are saved in `DATA_DIR/agent` until you delete them.
+of the selected model. Chats are saved in `DATA_DIR/agent` until you delete them with the button
+on each one in the list.
 
 ## Run the server
 
@@ -130,13 +140,13 @@ until you set one in the dashboard.
 ```
 
 Open `http://127.0.0.1:20128/dashboard`. Keep the loopback address for local use. Without
-`HOSTNAME`, the server listens on all interfaces. Without a saved password or `INITIAL_PASSWORD`,
+`HOSTNAME`, or when it is a name and not an IP address or `localhost`, the server listens on all interfaces. Without a saved password or `INITIAL_PASSWORD`,
 local login uses the public default `123456`. If you used a password from an earlier example,
 change it in the dashboard.
 
 The command-line server reads an optional `.env` in the directory where you start it. Exported
 variables and inline assignments take precedence. Keep this file private and start the server
-only from a trusted directory. Set `DATA_DIR` to choose the data directory. On Unix it defaults to `~/.rorchestrator`. If that directory is absent and `~/.9router` already exists, ROrchestrator continues to use it. The same rule applies under `%APPDATA%` on Windows. Relative paths start in that same launch directory. Use an absolute path
+only from a trusted directory. Set `DATA_DIR` to choose the data directory. On Unix it defaults to `~/.rorchestrator`. As long as that directory has no database but `~/.9router` has one, ROrchestrator continues to use `~/.9router`. The same rule applies under `%APPDATA%` on Windows. Relative paths start in that same launch directory. Use an absolute path
 if you start from different directories. The server generates and saves a session secret there
 unless you set `JWT_SECRET`.
 
@@ -160,13 +170,13 @@ target/release/rorchestrator connect --reset --tools codex
 target/release/rorchestrator xai video --help
 ```
 
-`connect` edits local tool settings. Back them up first and replace `YOUR_MODEL` with
-a configured model or combo. The password prompt avoids putting a password in shell
+`connect` edits local tool settings and keeps a copy of each file as it was before the first time, with the ending `.bak-rorchestrator`. Replace `YOUR_MODEL` with
+a configured model or combo, or leave `--model` out to use the model that the server has for each tool. The password prompt avoids putting a password in shell
 history. The optional `--save` stores the dashboard password in plain text.
 
 ## Desktop and updates
 
-Download the desktop program for Windows, macOS or Linux from
+Download the desktop program for Windows or Linux from
 [ROrchestrator releases](https://github.com/RidTheWann/ROrchestrator/releases). Updates refer to the same page.
 See [desktop/README.md](desktop/README.md) to build the installers yourself.
 The update endpoint does not install upstream npm packages.

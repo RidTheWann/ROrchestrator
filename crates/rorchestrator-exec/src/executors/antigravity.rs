@@ -4,8 +4,7 @@
 use super::{ExecRequest, ExecResponse, base};
 use crate::error::{UpstreamError, error_response};
 use crate::gemini_long_decode;
-use crate::http::{ExecError, Response, once};
-use bytes::Bytes;
+use crate::http::{ExecError, Response};
 use futures_util::{StreamExt, stream};
 use http::HeaderMap;
 use indexmap::IndexMap;
@@ -570,21 +569,11 @@ fn reset_in_words(message: &str) -> Option<f64> {
     Some(part(1, 3_600_000.0) + part(2, 60_000.0) + part(3, 1000.0)).filter(|ms| *ms > 0.0)
 }
 
-/// The body, which stays there for the next reader.
-async fn peek(response: &mut Response) -> String {
-    let body = std::mem::replace(&mut response.body, once(Bytes::new()));
-    let whole = Response { status: response.status, headers: HeaderMap::new(), body };
-    let bytes = whole.bytes().await.unwrap_or_default();
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    response.body = once(bytes);
-    text
-}
-
 /// `computeRetryDelay(response, attempt)`: how long to wait before the same
 /// request may do better; `None` when it will not soon.
 pub async fn retry_delay(response: &mut Response, attempt: u32) -> Option<Duration> {
     let status = response.status;
-    let text = peek(response).await;
+    let text = base::peek(response).await;
     if is_refusal(status, &text) {
         return None;
     }
@@ -694,7 +683,7 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
     }
     let mut limited = 0usize;
     let mut sent = base::execute_with_limit(&mut req, &mut limited).await?;
-    if sent.response.status == 429 && is_refusal(429, &peek(&mut sent.response).await) {
+    if sent.response.status == 429 && is_refusal(429, &base::peek(&mut sent.response).await) {
         tracing::warn!("[Antigravity] the content of a request was refused");
         remember(key, retry_after(&sent.response.headers));
         if !is_image_model(&req.model)
@@ -703,7 +692,7 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
             tracing::warn!("[Antigravity] retrying refused request with systemInstruction moved to first user turn");
             req.body = moved;
             sent = base::execute_with_limit(&mut req, &mut limited).await?;
-            if sent.response.status == 429 && is_refusal(429, &peek(&mut sent.response).await) {
+            if sent.response.status == 429 && is_refusal(429, &base::peek(&mut sent.response).await) {
                 let moved_key = fingerprint(&req.credentials, &sent.body);
                 remember(moved_key, retry_after(&sent.response.headers));
             }

@@ -1,4 +1,5 @@
 use super::*;
+use rorchestrator_exec::refresh_providers::{kiro_profile, kiro_profiles};
 
 const QODER_FETCH_TIMEOUT_SECS: u64 = 15;
 const QODER_USER_AGENT: &str = "Go-http-client/2.0";
@@ -245,7 +246,14 @@ pub(crate) async fn poll(key: &str, code: &str, verifier: &Value) -> Result<Outc
             if status != 200 {
                 return Err("AWS declined sign-in or the code expired".into());
             }
-            info.set("profileArn", d.at("profileArn").clone());
+            let mut profile = d.at("profileArn").clone();
+            // Kiro refuses the accounts of an organization without it.
+            if !profile.truthy()
+                && let Ok(answer) = checked(kiro_profiles(d.at("accessToken").text())).await
+            {
+                profile = kiro_profile(&answer).into();
+            }
+            info.set("profileArn", profile);
             let mut t = d;
             if let Some(email) = jwt_email(t.at("accessToken")) {
                 t.set("email", email)
@@ -274,31 +282,27 @@ pub(crate) async fn poll(key: &str, code: &str, verifier: &Value) -> Result<Outc
                     .unwrap_or_else(|| format!("Qoder device token poll failed: HTTP {status}"));
                 return Err(msg.into());
             }
-            let access_token = d
-                .at("token")
-                .non_empty()
-                .ok_or("Qoder device token poll returned 200 but no token")?;
+            let access = required(&d, "token")?;
             let expire_ms = parse_qoder_expiry(d.at("expires_at"), d.at("expires_in"));
             let expires_in = ((expire_ms - jsval::env::now_ms()) / 1000).max(0);
-            let mut t = json!({
-                "accessToken": access_token,
-                "refreshToken": d.at("refresh_token").non_empty().unwrap_or(""),
-                "expiresIn": expires_in,
-            });
-            if let Some(id) = d.at("user_id").non_empty() {
-                info.set("userId", id);
-                t.set("displayName", id);
-            }
-            let (name, email, org_id) =
-                fetch_qoder_user_info(c.at("userInfoUrl").text(), access_token).await;
+            let mut t = json!({"accessToken":access,"refreshToken":d.at("refresh_token"),"expiresIn":expires_in});
+            // The sign-in counts without the profile as well.
+            let (name, email, organization) = fetch_qoder_user_info(c.at("userInfoUrl").text(), access).await;
             if !name.is_empty() {
-                t.set("displayName", name);
+                t.set("displayName", name)
             }
+            if !organization.is_empty() {
+                info.set("organizationId", organization)
+            }
+            let id = d.at("user_id").non_empty();
+            if let Some(id) = id {
+                info.set("userId", id)
+            }
+            // An account is known by its email: without one, the next sign-in would add it again.
             if !email.is_empty() {
-                t.set("email", email);
-            }
-            if !org_id.is_empty() {
-                info.set("organizationId", org_id);
+                t.set("email", email)
+            } else if let Some(id) = id {
+                t.set("email", format!("qoder-user-{id}"))
             }
             t
         }

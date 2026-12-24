@@ -21,7 +21,8 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 /// Where a request is inside nested combos.
 #[derive(Clone, Default)]
 pub struct Branch {
-    /// A planner or panel already owns the parallel work on this path.
+    /// A planner or panel is at work on this path: another planner does not
+    /// start inside it.
     pub parallel: bool,
     /// Combos being expanded, so none is entered twice.
     pub path: BTreeSet<String>,
@@ -76,7 +77,8 @@ pub fn combo<'a>(ctx: &'a Arc<Ctx>, body: Value, name: &'a str, members: &Value,
         }
         let nested = branch.parallel;
         branch.parallel |= matches!(strategy, "orchestrator" | "fusion");
-        if strategy == "fusion" && !nested {
+        // A nested combo keeps its strategy. `path` ends the nesting.
+        if strategy == "fusion" {
             return fusion_combo(ctx, body, name, members, own, &required, branch, later).await;
         }
         let orchestrated = strategy == "orchestrator";
@@ -110,7 +112,7 @@ pub fn combo<'a>(ctx: &'a Arc<Ctx>, body: Value, name: &'a str, members: &Value,
         }
         let mut sticky = None;
         let models = match strategy {
-            "smart" if !nested => smart_order(ctx, &body, name, models, own, &mut sticky).await,
+            "smart" => smart_order(ctx, &body, name, models, own, &mut sticky).await,
             "round-robin" => combo::rotate(&models, name, sticky_limit),
             _ => models,
         };

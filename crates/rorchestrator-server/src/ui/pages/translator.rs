@@ -134,7 +134,7 @@ pub(in crate::ui) async fn submit(c: &Context, action: &str, f: &Form) -> Result
         }
         "save" => {
             save(c, step, &state.contents[step]).await?;
-            return Ok(Some(c.notice(&format!("Saved {}", FILES[step]), true)));
+            return Ok(Some(c.tell(&format!("<span>{}</span> {}", lit("Saved"), esc(FILES[step])), true, false)));
         }
         "format" => state.contents[step] = pretty(&jsval::parse(&state.contents[step]).ok_or("This step is not JSON")?),
         "openai" => {
