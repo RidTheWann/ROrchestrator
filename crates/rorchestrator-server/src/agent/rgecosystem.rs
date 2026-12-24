@@ -1,30 +1,29 @@
-//! RGEcosystem (<https://github.com/RidTheWann/RGEcosystem>, MIT) for the agent: it tells the
-//! model which computer, shell and tools it has, turns back commands that cannot work in that
-//! shell before anybody is asked about them, and explains errors that come from the computer.
+//! RGEcosystem, a part of Agent Chat: the model knows which computer, shell and tools it has,
+//! commands that cannot work in that shell are turned back before anybody is asked about them,
+//! and errors that come from the computer are explained.
 //!
-//! `assets/rgecosystem` has copies of its rules, cards, guides and test cases, at 7cec404. To
-//! bring them up to date, copy them again. What the plugin does with scripts is done here in
-//! Rust. Nothing here permits a command: one that passes still goes through
-//! [`super::tools::permit`]. Every problem lets the command through.
+//! The rules, cards and guides are in `assets/rgecosystem`, with the cases that test them. They
+//! began as those of <https://github.com/RidTheWann/RGEcosystem> at 7cec404. Nothing here permits
+//! a command: one that passes still goes through [`super::tools::permit`]. Every problem lets the
+//! command through.
 
 use super::tools;
 use crate::api::system::process::{command, output, which};
-use jsval::re;
+use jsval::{Js, Value, json, re};
 use regex::{Regex, RegexBuilder};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::OnceCell;
 
-/// Its entry in the list of plugins; switched off there, all of it is off.
-pub const ID: &str = "ROrchestrator:rgecosystem";
-pub const NAME: &str = "RGEcosystem";
-pub const VERSION: &str = "0.1.0";
-pub const SKILL: &str = "rgecosystem:run-commands-for-this-os-and-shell";
-pub const SKILL_TEXT: &str = include_str!("../../assets/rgecosystem/SKILL.md");
-/// For the panel.
-pub const ABOUT: &str = "Tells the agent which system, shell and tools this computer has, stops commands that cannot work in that shell, and explains errors that come from the computer. Built into ROrchestrator.";
-pub const ABOUT_SKILL: &str = "The right commands for the shell of this computer, and what its error messages mean.";
+/// The switch on the Settings page. On until somebody turns it off.
+pub const SETTING: &str = "rgecosystemEnabled";
+/// The tool that shows a guide.
+pub const GUIDE: &str = "shell_guide";
+
+pub fn is_on(settings: &Value) -> bool {
+    settings.at(SETTING) != &Value::Bool(false)
+}
 
 const ALLOW: &str = "rgecosystem:allow";
 const MAX_COMMAND: usize = 20_000;
@@ -432,8 +431,7 @@ pub struct Help {
 }
 
 impl Help {
-    /// `skill`: the model can load [`SKILL`].
-    pub async fn new(folder: &Path, skill: bool) -> Self {
+    pub async fn new(folder: &Path) -> Self {
         let (machine, folder) = (machine().await, folder.to_path_buf());
         // Looks into every folder of PATH.
         let found = tokio::task::spawn_blocking(move || {
@@ -447,16 +445,14 @@ impl Help {
             (there(known, true), there(missed, false), project(&folder))
         });
         let (installed, missing, project) = found.await.unwrap_or_default();
-        let mut card = format!("Facts about this machine, detected by {NAME}:\nOS: {}\nrun_command: runs {}.\n", machine.system, machine.runs);
+        let mut card = format!("Facts about this machine:\nOS: {}\nrun_command: runs {}.\n", machine.system, machine.runs);
         card.extend(machine.cards.iter().map(|c| points(c)));
         card += &format!("Installed: {installed}\n");
         if !missing.is_empty() {
             card += &format!("Not installed: {missing}\n");
         }
         card += &project;
-        if skill {
-            card += &format!("Full command tables for this shell: skill {SKILL}.\n");
-        }
+        card += &format!("Full command tables for this shell: {GUIDE}.\n");
         Self { card, shell: &machine.shell }
     }
 
@@ -476,18 +472,35 @@ impl Help {
     }
 }
 
-/// The skill with the guides for this system, which the plugin has in files of their own.
-pub fn skill() -> String {
-    let own: &[(&str, &str)] = if cfg!(windows) {
-        &[("powershell", asset!("guides/powershell.md")), ("cmd", asset!("guides/cmd.md")), ("git-bash-and-wsl", asset!("guides/git-bash-and-wsl.md"))]
-    } else if cfg!(target_os = "macos") {
-        &[("macos-and-zsh", asset!("guides/macos-and-zsh.md"))]
-    } else {
-        &[("linux-variants", asset!("guides/linux-variants.md")), ("git-bash-and-wsl", asset!("guides/git-bash-and-wsl.md"))]
-    };
-    let all = [("rust", asset!("guides/rust.md")), ("other-toolchains", asset!("guides/other-toolchains.md")), ("error-fixes", asset!("guides/error-fixes.md"))];
-    let guides: String = own.iter().chain(&all).map(|(name, text)| format!("\n\n<file name=\"references/{name}.md\">\n{}\n</file>", text.trim())).collect();
-    format!("<skill name=\"{SKILL}\">\n{}\n</skill>\nThe guides for this system follow. There are no scripts to run.{guides}", super::extensions::front(SKILL_TEXT).1.trim())
+/// Name and text of the guides for this system.
+const GUIDES: &[(&str, &str)] = &[
+    #[cfg(windows)]
+    ("powershell", asset!("guides/powershell.md")),
+    #[cfg(windows)]
+    ("cmd", asset!("guides/cmd.md")),
+    #[cfg(target_os = "macos")]
+    ("macos-and-zsh", asset!("guides/macos-and-zsh.md")),
+    #[cfg(not(any(windows, target_os = "macos")))]
+    ("linux-variants", asset!("guides/linux-variants.md")),
+    #[cfg(not(target_os = "macos"))]
+    ("git-bash-and-wsl", asset!("guides/git-bash-and-wsl.md")),
+    ("rust", asset!("guides/rust.md")),
+    ("other-toolchains", asset!("guides/other-toolchains.md")),
+    ("error-fixes", asset!("guides/error-fixes.md")),
+];
+
+pub fn tool() -> Value {
+    let names: Vec<&str> = GUIDES.iter().map(|g| g.0).collect();
+    tools::tool(
+        GUIDE,
+        "Command tables for the shells and build tools of this computer, and what error messages mean. Read one when you are not sure how a command is written here, or when one failed for a reason you do not see.",
+        json!({"topic": {"type": "string", "enum": names}}),
+        &["topic"],
+    )
+}
+
+pub fn guide(topic: &str) -> Option<&'static str> {
+    GUIDES.iter().find(|g| g.0 == topic).map(|g| g.1)
 }
 
 #[cfg(test)]
@@ -574,18 +587,21 @@ mod tests {
         for file in ["Cargo.toml", "web/package.json", "web/pnpm-lock.yaml", "web/justfile"] {
             std::fs::write(dir.join(file), "").unwrap();
         }
-        let help = Help::new(&dir, true).await;
-        assert!(help.card.contains("Project: Rust") && !help.card.contains("Node") && help.card.contains(SKILL), "{}", help.card);
+        let help = Help::new(&dir).await;
+        assert!(help.card.contains("Project: Rust") && !help.card.contains("Node") && help.card.contains(GUIDE), "{}", help.card);
         // The nearest project, from a folder below it.
-        let card = Help::new(&dir.join("web/src"), false).await.card;
-        assert!(card.contains("Package manager: pnpm") && card.contains("defined in: justfile") && !card.contains("Rust") && !card.contains(SKILL), "{card}");
+        let card = Help::new(&dir.join("web/src")).await.card;
+        assert!(card.contains("Package manager: pnpm") && card.contains("defined in: justfile") && !card.contains("Rust"), "{card}");
         let (wrong, fine) = if cfg!(windows) { ("ls -la /x 2>/dev/null", "Get-ChildItem") } else { ("Get-ChildItem -Force", "ls -la") };
         assert!(help.refusal(wrong).is_some_and(|r| r.starts_with("Not run") && r.contains("\n- ")) && help.refusal(fine).is_none());
         assert!(help.refusal(&format!("{wrong} # {ALLOW}")).is_none());
         assert!(help.explain("error: externally-managed-environment").is_some_and(|e| e.contains("virtual environment")) && help.explain("1 test failed").is_none());
         let system = if cfg!(windows) { "OS: Windows 1" } else if cfg!(target_os = "macos") { "OS: macOS " } else { "OS: " };
         assert!(help.card.contains(system) && help.card.contains("Installed: "), "{}", help.card);
-        assert!(skill().contains("references/error-fixes.md\">") && !skill().contains("---\nname:"));
+        // Every guide that the model is offered is there.
+        let offered = tool().at("function").at("parameters").at("properties").at("topic").at("enum").clone();
+        assert!(offered.items().len() >= 4 && offered.items().iter().all(|t| guide(t.text()).is_some_and(|g| g.starts_with("# "))), "{offered}");
+        assert!(guide("nothing").is_none() && is_on(&Value::Null) && !is_on(&json!({SETTING: false})));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -191,6 +191,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                     | "ponytailEnabled"
                     | "headroomEnabled"
                     | "enableObservability"
+                    | "rgecosystemEnabled"
                     | "enableTranslator"
                     | "tunnelDashboardAccess"
                     | "outboundProxyEnabled"

@@ -101,11 +101,11 @@ Commands run with your rights and can reach further, so use Full access only wit
   Their files are only read. An MCP server starts after you switch it on, and needs a new yes when its command
   changes. Hooks of plugins are not run. Servers that need a sign-in through a browser, or the retired SSE
   transport, are not supported.
-- [RGEcosystem](https://github.com/RidTheWann/RGEcosystem) is built in. It tells the model which system, shell,
-  tools and kind of project it works with. A command that cannot work in that shell, such as `rm -rf` in
+- **RGEcosystem** makes the agent write commands that fit your computer. The model knows the system, the shell,
+  the tools and the kind of project it works with. A command that cannot work in that shell, such as `rm -rf` in
   PowerShell, goes back to the model with the right one before you are asked, and errors that come from the
-  computer are explained. It permits nothing: every command still follows the mode. Switch it off under
-  **Extensions → Plugins**. For Claude Code, Codex and others, install it from its own page.
+  computer are explained. It permits nothing: every command still follows the mode. It is a part of Agent Chat
+  with nothing to install; the switch is under **Settings → Agent Chat**.
 - Type `/` for commands and skills and `@` for files. Attach text files and pictures, or drop them on the page.
   A message sent during work is read at the next step. Esc stops.
 

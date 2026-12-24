@@ -19,7 +19,7 @@ Bash syntax and GNU tools, but Windows programs behind them.
 - `ln -s` makes a copy by default, and `chmod` changes nothing on Windows files.
 - `findstr` without the doubled slash fails quietly: it looks for the wrong text and reports "no match".
 - If you also have a PowerShell tool, use it for `taskkill`, `reg`, `icacls`, `schtasks` and `robocopy`.
-- Rust error `link: extra operand`: see [error-fixes.md](error-fixes.md).
+- Rust error `link: extra operand`: see the guide `error-fixes`.
 
 ## WSL
 

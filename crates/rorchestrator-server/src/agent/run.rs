@@ -3,7 +3,7 @@
 use super::chats::{Answer, Chat, Input, Undo};
 use super::extensions::{self, Catalog};
 use super::mcp::{self, Connection};
-use super::rgecosystem::Help;
+use super::rgecosystem::{self, Help};
 use super::tools::{self, Done, Permit};
 use super::{enhance, files};
 use crate::api::system::process::{command, output, which};
@@ -357,15 +357,11 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
         return Err(format!("The working folder is not there any more: {}", f.display()));
     }
     let key = key(&key_id)?;
-    let mut catalog = if local { extensions::scan(folder.clone()).await } else { Catalog::default() };
+    let catalog = if local { extensions::scan(folder.clone()).await } else { Catalog::default() };
     let help = match &folder {
-        Some(f) if catalog.helps_with_shell() => Some(Help::new(f, catalog.skills.iter().any(|s| s.on && s.is_built_in())).await),
+        Some(f) if rgecosystem::is_on(&crate::settings().unwrap_or_default()) => Some(Help::new(f).await),
         _ => None,
     };
-    if folder.is_none() {
-        // It is about commands, and there are none.
-        catalog.skills.retain(|s| !s.is_built_in());
-    }
     let wanted: Vec<_> = catalog.servers.iter().filter(|s| s.on).collect();
     let servers: Vec<Arc<Connection>> = join_all(wanted.iter().map(|s| async move { (s, mcp::connect(s, false).await) }))
         .await
@@ -377,7 +373,10 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
         take_queue(chat);
         let mode = chat.with(|l| l.thread.mode.clone());
         let intro = system(folder.as_deref(), &mode, &catalog, help.as_ref(), local).await;
-        let (list, remote) = tools::list(folder.is_some(), &mode, &catalog, &servers);
+        let (mut list, remote) = tools::list(folder.is_some(), &mode, &catalog, &servers);
+        if help.is_some() && mode != "plan" {
+            list.push(rgecosystem::tool());
+        }
         let extra = intro.len() + stringify(&Value::Array(list.clone())).len();
         compact(chat, &model, key.as_deref(), extra, false).await?;
 
@@ -564,6 +563,7 @@ async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog,
     // It would only fail, so nobody has to be asked.
     if let Some(why) = help.filter(|_| name == "run_command").and_then(|h| h.refusal(args.at("command").text())) {
         item.set("state", "denied");
+        item.set("unfit", true);
         item.set("output", why.clone());
         chat.push(item);
         return Done::error(why);
@@ -630,6 +630,9 @@ async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog,
             }
         }
         ("find_files" | "search" | "edit_file" | "write_file" | "run_command" | "command_output", None) => none(),
+        (rgecosystem::GUIDE, Some(_)) if help.is_some() => {
+            rgecosystem::guide(args.at("topic").text()).map_or_else(|| Done::error("There is no guide for that"), Done::ok)
+        }
         ("use_skill", _) => match catalog.skills.iter().find(|s| s.on && s.name == args.at("name").text()) {
             Some(skill) => use_skill(chat, skill),
             None => Done::error("There is no such skill"),
@@ -665,7 +668,7 @@ async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog,
     chat.update(i, |item| {
         item.set("state", if done.failed { "failed" } else { "done" });
         item.set("ms", now_ms() - started);
-        let text = if name == "use_skill" { "" } else { &done.text };
+        let text = if name == "use_skill" || (name == rgecosystem::GUIDE && !done.failed) { "" } else { &done.text };
         item.set("output", tools::shorten(text, MAX_ITEM));
         if let Some(diff) = &done.diff {
             item.set("diff", diff.clone());

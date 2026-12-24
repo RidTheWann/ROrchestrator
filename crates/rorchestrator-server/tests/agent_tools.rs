@@ -47,7 +47,8 @@ async fn model(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
         let wrong = if cfg!(windows) { "ls -la; echo x" } else { "Get-ChildItem; echo x" };
         match results.len() {
             0 => (String::new(), vec![call("s1", "run_command", json!({"command": wrong, "why": "List"}))]),
-            1 => (String::new(), vec![call("s2", "run_command", json!({"command": "echo externally-managed-environment; exit 1", "why": "Install"}))]),
+            1 => (String::new(), vec![call("s0", "shell_guide", json!({"topic": "error-fixes"}))]),
+            2 => (String::new(), vec![call("s2", "run_command", json!({"command": "echo externally-managed-environment; exit 1", "why": "Install"}))]),
             _ => (results.join(" | "), vec![]),
         }
     } else if request == "wait" {
@@ -176,9 +177,9 @@ async fn agent_child() {
     // What is installed, without values from the configuration. A server is off until it is switched on.
     let (_, all) = p.ask(Method::GET, "/api/agent/extensions", Value::Null).await;
     let named = |kind: &str, name: &str| all.at(kind).items().iter().find(|e| e.at("name").eq_str(name)).unwrap_or_else(|| panic!("{all}")).clone();
-    assert!(named("skills", "tidy").at("on").truthy() && !named("skills", "tidy").at("builtIn").truthy());
-    let shells = named("plugins", "RGEcosystem");
-    assert!(shells.at("on").truthy() && shells.at("builtIn").truthy());
+    assert!(named("skills", "tidy").at("on").truthy());
+    // The help with the shell is a part of the agent, not something that is installed.
+    assert!(!all.to_string().to_lowercase().contains("rgecosystem"), "{all}");
     let server = all.at("servers").nth(0);
     assert_eq!((server.at("name"), server.at("on"), server.at("status").at("state")), (&json!("sums"), &json!(false), &json!("off")));
     assert!(!all.to_string().contains("from-the-config"));
@@ -208,7 +209,7 @@ async fn agent_child() {
         assert!(system.contains("Always be kind to a.txt.") && system.contains("- tidy: Tidies up"), "{system}");
         assert!(system.contains("Facts about this machine") && system.contains("\nrun_command: runs "), "{system}");
         let names: Vec<&str> = first.at("tools").items().iter().map(|t| t.at("function").at("name").text()).collect();
-        assert!(names.contains(&"run_command") && names.contains(&"mcp__sums__add"), "{names:?}");
+        assert!(names.contains(&"run_command") && names.contains(&"shell_guide") && names.contains(&"mcp__sums__add"), "{names:?}");
     }
 
     // A later change by the user is not overwritten by undo.
@@ -229,17 +230,16 @@ async fn agent_child() {
     assert!(!tools.to_string().contains("edit_file") && tools.to_string().contains("read_file"));
 
     // A command that does not fit the shell is turned back before the user is asked, and an
-    // error that comes from the computer is explained. Both end when the plugin is switched off.
+    // error that comes from the computer is explained. Both end when the setting is off.
     p.send("shell", "ask").await;
     p.waiting("s2").await;
     p.answer("s2", "once").await;
     let items = p.idle().await;
     let first = items.iter().find(|i| i.at("id").eq_str("s1")).unwrap();
-    assert!(first.at("state").eq_str("denied") && first.at("output").text().starts_with("Not run: "), "{first}");
+    assert!(first.at("state").eq_str("denied") && first.at("unfit").truthy() && first.at("output").text().starts_with("Not run: "), "{first}");
     let said = items.last().unwrap().at("text").text();
-    assert!(said.contains("Send the corrected command") && said.contains("(Exit code 1)\n\nAbout that error: "), "{said}");
-    let off = json!({"kind": "plugins", "id": shells.at("id"), "on": false});
-    assert_eq!(p.ask(Method::POST, "/api/agent/extensions", off).await.0, 200);
+    assert!(said.contains("Send the corrected command") && said.contains("# From error message to fix") && said.contains("(Exit code 1)\n\nAbout that error: "), "{said}");
+    rorchestrator_db::settings::update_settings(&json!({"rgecosystemEnabled": false})).unwrap();
     seen.lock().unwrap().clear();
     p.send("shell", "ask").await;
     p.waiting("s1").await;
@@ -247,7 +247,8 @@ async fn agent_child() {
     p.waiting("s2").await;
     p.answer("s2", "once").await;
     assert!(!p.idle().await.last().unwrap().at("text").text().contains("About that error"));
-    assert!(!seen.lock().unwrap()[0].at("messages").nth(0).to_string().contains("Facts about this machine"));
+    let first = seen.lock().unwrap()[0].clone();
+    assert!(!first.at("messages").nth(0).to_string().contains("Facts about this machine") && !first.at("tools").to_string().contains("shell_guide"));
 
     // Stop while it waits; the next message still gets a valid conversation.
     p.send("wait", "ask").await;

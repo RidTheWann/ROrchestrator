@@ -41,4 +41,3 @@ Verify: `curl $RORCHESTRATOR_URL/api/health` → `{"ok":true}`.
 
 - Source: https://github.com/RidTheWann/ROrchestrator
 - Dashboard: http://localhost:20128/dashboard
-- For commands that fit your system and shell: https://github.com/RidTheWann/RGEcosystem

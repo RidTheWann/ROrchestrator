@@ -56,6 +56,9 @@ pub fn routes() -> Router {
         .route_layer(from_fn(own_page))
 }
 
+/// The setting for [`rgecosystem`].
+pub use rgecosystem::{SETTING as SHELL_HELP, is_on as helps_with_shell};
+
 /// Before the server exits.
 pub fn stop() {
     mcp::end_all();

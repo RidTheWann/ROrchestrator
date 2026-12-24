@@ -16,7 +16,7 @@ ROrchestrator retains its own desktop and combo strategy.
 |---|---|
 | Gateway | Rust handles routing, translation, streaming, orchestration, fallback, SQLite, quota and scheduled refresh for supported accounts. |
 | Dashboard | Server-rendered pages, plain or with colours, wallpaper and a pet. Includes quota, usage, combos, providers, media tests, CLI tools, MITM, proxy pools, translator and settings. |
-| Agent Chat | Not from 9Router. The rules, cards and guides of [RGEcosystem](https://github.com/RidTheWann/RGEcosystem) 0.1.0 (7cec404) are in `rorchestrator-server/assets/rgecosystem`; `agent/rgecosystem.rs` does in Rust what its hooks do with scripts, and its test cases run with ours. |
+| Agent Chat | Not from 9Router. RGEcosystem, its help with the shell of the computer, is `agent/rgecosystem.rs` with the rules and guides in `rorchestrator-server/assets/rgecosystem`. |
 | CLI | Launcher, numbered terminal menus, `show`, `connect`, reset and xAI video. The terminal menus cover common actions. Tray mode and optional startup at login use the desktop executable. `rorchestrator update` installs the latest published release of this repository. |
 | Auth | Password, OIDC, SAML and supported provider sign-ins. Use a trusted base URL and verify the identity provider configuration before enabling SSO. SAML signature verification has automated tests but still needs independent review. |
 | Tools | CLI settings, quota checks, tunnel control, Headroom and MCP bridge routes run in Rust. External tools have their own prerequisites. The optional BrowserMCP bridge expects a trusted stdio executable named browsermcp on PATH. It never downloads packages. Remote relay deployment templates target the original JavaScript hosting platforms. |

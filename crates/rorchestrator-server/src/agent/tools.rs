@@ -19,7 +19,7 @@ const MAX_OUTPUT: usize = 30_000;
 /// Models take a limited number of tools.
 const MAX_REMOTE: usize = 100;
 
-fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+pub fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({"type": "function", "function": {"name": name, "description": description,
         "parameters": {"type": "object", "properties": properties, "required": required}}})
 }
@@ -170,6 +170,8 @@ pub fn permit(folder: Option<&Path>, mode: &str, name: &str, args: &Value, alway
                 _ => ask(Some(format!("run {command}")), ""),
             }
         }
+        // Text of this program.
+        super::rgecosystem::GUIDE => Permit::Run,
         name if name.starts_with("mcp__") && mode != "auto" => ask(Some(name.to_string()), ""),
         _ => Permit::Run,
     }
@@ -546,7 +548,7 @@ mod tests {
             ("ask", "run_command", run("git status; rm x"), true), ("ask", "run_command", run("ls && curl x"), true),
             ("auto", "read_file", json!({"path": ".env"}), true), ("auto", "write_file", json!({"path": ".git/hooks/post-commit"}), true),
             ("edits", "write_file", json!({"path": ".mcp.json"}), true), ("ask", "mcp__a__b", json!({}), true), ("auto", "mcp__a__b", json!({}), false),
-            ("plan", "read_file", edit.clone(), false), ("plan", "update_plan", json!({}), false),
+            ("plan", "read_file", edit.clone(), false), ("plan", "update_plan", json!({}), false), ("ask", "shell_guide", json!({}), false),
         ] {
             assert_eq!(asks(&permit(Some(&calm), mode, name, &args, &none)), expected, "{mode} {name} {args}");
         }

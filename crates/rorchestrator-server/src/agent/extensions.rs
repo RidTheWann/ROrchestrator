@@ -1,8 +1,7 @@
 //! What the user has installed in their coding agents: skills, commands, plugins and
 //! MCP servers. Files are only read. Nothing in them runs before the user switches a
-//! server on here, and hooks never do. One plugin is built in: [`rgecosystem`].
+//! server on here, and hooks never do.
 
-use super::rgecosystem;
 use crate::api::cli_tools::{config, toml};
 use jsval::{Js, Value, json, re};
 use sha2::{Digest, Sha256};
@@ -101,7 +100,7 @@ const PROJECT_SERVER_FILES: [(&str, &str, &str); 8] = [
 pub struct Skill {
     pub name: String,
     pub description: String,
-    /// Its `SKILL.md`. Empty for the one that is built in.
+    /// Its `SKILL.md`.
     pub file: PathBuf,
     pub sources: Vec<&'static str>,
     pub plugin: Option<String>,
@@ -199,19 +198,6 @@ pub struct Catalog {
     pub servers: Vec<Server>,
 }
 
-impl Skill {
-    pub fn is_built_in(&self) -> bool {
-        self.file.as_os_str().is_empty()
-    }
-}
-
-impl Catalog {
-    /// Whether the agent gets help with the shell of this computer.
-    pub fn helps_with_shell(&self) -> bool {
-        self.plugins.iter().any(|p| p.on && p.id == rgecosystem::ID)
-    }
-}
-
 /// The choices of the user: `{off: {skills: [name], plugins: [id]}, servers: {id: fingerprint}}`.
 pub fn choices() -> Value {
     crate::settings().map(|s| s.at("agentChat").clone()).unwrap_or_default()
@@ -259,8 +245,6 @@ impl<'a> Scan<'a> {
     }
 
     fn run(mut self) -> Catalog {
-        // First, so that a copy of its skill in another agent is not listed again.
-        self.built_in();
         let codex = toml::load(&self.at_home(".codex/config.toml")).ok().flatten().map(|d| d.value).unwrap_or_default();
         for host in &HOSTS {
             if let Some(folder) = self.folder {
@@ -331,35 +315,6 @@ impl<'a> Scan<'a> {
         self.out.commands.sort_by_key(|c| c.name.to_lowercase());
         self.out.servers.sort_by_key(|s| (!s.project, s.name.to_lowercase()));
         self.out
-    }
-
-    fn built_in(&mut self) {
-        let on = !self.off("plugins", rgecosystem::ID);
-        let (front, body) = front(rgecosystem::SKILL_TEXT);
-        if on {
-            self.out.skills.push(Skill {
-                on: !self.off("skills", rgecosystem::SKILL),
-                name: rgecosystem::SKILL.into(),
-                description: front.at("description").text().into(),
-                file: PathBuf::new(),
-                sources: vec!["ROrchestrator"],
-                plugin: Some(rgecosystem::NAME.into()),
-                project: false,
-                auto: true,
-                content: Sha256::digest(body.trim()).into(),
-            });
-        }
-        self.out.plugins.push(Plugin {
-            id: rgecosystem::ID.into(),
-            name: rgecosystem::NAME.into(),
-            description: rgecosystem::ABOUT.into(),
-            version: rgecosystem::VERSION.into(),
-            source: "ROrchestrator",
-            skills: 1,
-            commands: 0,
-            servers: 0,
-            on,
-        });
     }
 
     /// `installed_plugins.json`, and the switches in `settings.json`.
@@ -715,9 +670,6 @@ pub fn fill_command(text: &str, args: &str) -> String {
 impl Skill {
     /// What the model gets when the skill is used.
     pub fn load(&self) -> Option<String> {
-        if self.is_built_in() {
-            return Some(rgecosystem::skill());
-        }
         let dir = self.file.parent()?;
         let text = read(&self.file)?;
         let shown = dir.to_string_lossy().replace('\\', "/");
@@ -744,13 +696,13 @@ impl Skill {
 pub fn public(c: &Catalog) -> Value {
     json!({
         "skills": c.skills.iter().map(|s| json!({
-            "id": s.name, "name": s.name, "description": if s.is_built_in() { rgecosystem::ABOUT_SKILL } else { &s.description }, "sources": s.sources,
-            "plugin": s.plugin, "project": s.project, "auto": s.auto, "on": s.on, "builtIn": s.is_built_in(),
+            "id": s.name, "name": s.name, "description": s.description, "sources": s.sources, "plugin": s.plugin,
+            "project": s.project, "auto": s.auto, "on": s.on,
         })).collect::<Vec<_>>(),
         "commands": c.commands.iter().map(|c| json!({"name": c.name, "description": c.description, "hint": c.hint, "source": c.source})).collect::<Vec<_>>(),
         "plugins": c.plugins.iter().map(|p| json!({
             "id": p.id, "name": p.name, "description": p.description, "version": p.version, "sources": [p.source], "on": p.on,
-            "skills": p.skills, "commands": p.commands, "servers": p.servers, "builtIn": p.id == rgecosystem::ID,
+            "skills": p.skills, "commands": p.commands, "servers": p.servers,
         })).collect::<Vec<_>>(),
         "servers": c.servers.iter().map(|s| json!({
             "id": s.id, "name": s.name, "sources": s.sources, "plugin": s.plugin, "project": s.project, "on": s.on,
@@ -798,7 +750,7 @@ mod tests {
 
         let found = Scan::new(&home, Some(&work), json!({"off": {"skills": ["pdf"]}})).run();
         let names: Vec<&str> = found.skills.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["deploy", "kit", "pdf", rgecosystem::SKILL, "tools:extra", "tools:query"]);
+        assert_eq!(names, ["deploy", "kit", "pdf", "tools:extra", "tools:query"]);
         let skill = |n: &str| found.skills.iter().find(|s| s.name == n).unwrap();
         assert_eq!(skill("pdf").sources, ["Claude Code", "Codex"]);
         assert_eq!((skill("pdf").description.as_str(), skill("pdf").on), ("Read: PDF files", false));
@@ -812,7 +764,7 @@ mod tests {
         assert_eq!(fill_command("Review", "this"), "Review\n\nthis");
 
         let plugins: Vec<_> = found.plugins.iter().map(|p| (p.id.as_str(), p.skills, p.servers)).collect();
-        assert_eq!(plugins, [(rgecosystem::ID, 1, 0), ("Claude Code:tools@m", 2, 1), ("Codex:kit@m", 1, 0)]);
+        assert_eq!(plugins, [("Claude Code:tools@m", 2, 1), ("Codex:kit@m", 1, 0)]);
         let server = |n: &str| found.servers.iter().find(|s| s.name == n).unwrap();
         assert_eq!(server("same").sources, ["Claude Code", "Codex"]);
         assert!(server("repo").project && found.servers.iter().all(|s| !s.on));
@@ -829,17 +781,6 @@ mod tests {
         assert!(Scan::new(&home, Some(&work), yes.clone()).run().servers.iter().any(|s| s.name == "repo" && s.on));
         write(&work, ".mcp.json", r#"{"mcpServers":{"repo":{"command":"./other.sh"}}}"#);
         assert!(!Scan::new(&home, Some(&work), yes).run().servers.iter().any(|s| s.on));
-
-        // The plugin that is built in can be off, and its skill alone. A copy elsewhere is the same skill.
-        write(&home, ".agents/skills/shells/SKILL.md", rgecosystem::SKILL_TEXT);
-        let scan = |off: Value| Scan::new(&home, None, json!({"off": off})).run();
-        let built_in = |c: &Catalog| c.skills.iter().find(|s| s.is_built_in()).map(|s| (s.on, s.sources.clone()));
-        let all = scan(json!({}));
-        assert!(all.helps_with_shell() && built_in(&all) == Some((true, vec!["ROrchestrator", "Codex"])));
-        let all = scan(json!({"skills": [rgecosystem::SKILL]}));
-        assert!(all.helps_with_shell() && built_in(&all).is_some_and(|s| !s.0));
-        let all = scan(json!({"plugins": [rgecosystem::ID]}));
-        assert!(!all.helps_with_shell() && built_in(&all).is_none() && all.skills.iter().any(|s| s.name.starts_with("run-commands")));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

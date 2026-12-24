@@ -2112,8 +2112,9 @@
   "Close it yourself and start MITM again, or let ROrchestrator end it now. What is not saved in that program gets lost, and a web server or VPN stops working.": "Tutup sendiri lalu mulai MITM lagi, atau biarkan ROrchestrator menghentikannya sekarang. Yang belum disimpan di program itu akan hilang, dan server web atau VPN akan berhenti bekerja.",
   "End this program and start MITM": "Hentikan program ini dan mulai MITM",
   "This is a part of the system and cannot be ended. On Windows, turn off the web server (IIS) or the other feature that uses port 443.": "Ini bagian dari sistem dan tidak bisa dihentikan. Di Windows, matikan server web (IIS) atau fitur lain yang memakai port 443.",
-  "Tells the agent which system, shell and tools this computer has, stops commands that cannot work in that shell, and explains errors that come from the computer. Built into ROrchestrator.": "Memberi tahu agen sistem, shell, dan alat apa yang ada di komputer ini, mencegah perintah yang tidak mungkin berjalan di shell itu, dan menjelaskan galat yang berasal dari komputer. Sudah tertanam di ROrchestrator.",
-  "The right commands for the shell of this computer, and what its error messages mean.": "Perintah yang tepat untuk shell di komputer ini, dan arti pesan galatnya.",
-  "For other agents": "Untuk agen lain",
-  "RGEcosystem makes Claude Code, Codex and others use the commands that work on your computer. Agent Chat has it built in.": "RGEcosystem membuat Claude Code, Codex, dan lainnya memakai perintah yang bisa berjalan di komputer Anda. Di Agent Chat fitur ini sudah tertanam."
+  "The agent knows the system, the shell and the tools of this computer. Commands that cannot work here are corrected before you are asked, and errors that come from the computer are explained.": "Agen mengenali sistem, shell, dan alat di komputer ini. Perintah yang tidak bisa berjalan di sini dikoreksi sebelum Anda dimintai izin, dan galat yang berasal dari komputer dijelaskan.",
+  "This command cannot work in the shell of this computer. The agent was told how to write it, and nothing was run.": "Perintah ini tidak bisa berjalan di shell komputer ini. Agen sudah diberi tahu penulisan yang benar, dan tidak ada yang dijalankan.",
+  "Not run": "Tidak dijalankan",
+  "Looking up commands": "Mencari perintah",
+  "Looked up commands": "Perintah dicari"
 }

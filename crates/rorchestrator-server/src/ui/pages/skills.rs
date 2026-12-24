@@ -57,10 +57,6 @@ pub(in crate::ui) fn skills() -> String {
         r#"<div class="flex items-center justify-between gap-3 flex-wrap"><div><h2 class="text-sm font-semibold text-text-main">More on GitHub</h2><p class="text-xs text-text-muted mt-0.5">Browse source, README, and examples.</p></div><a href="{REPO}/tree/main/skills" target="_blank" rel="noopener noreferrer" class="text-sm text-primary hover:underline inline-flex items-center gap-1">{}<span>View on GitHub</span></a></div>"#,
         symbol("open_in_new", "text-[16px]")
     ));
-    html += &card(&format!(
-        r#"<div class="flex items-center justify-between gap-3 flex-wrap"><div class="min-w-0 flex-1"><h2 class="text-sm font-semibold text-text-main">For other agents</h2><p class="text-xs text-text-muted mt-0.5">RGEcosystem makes Claude Code, Codex and others use the commands that work on your computer. Agent Chat has it built in.</p></div><a href="https://github.com/RidTheWann/RGEcosystem#install" target="_blank" rel="noopener noreferrer" class="text-sm text-primary hover:underline inline-flex items-center gap-1">{}<span>View on GitHub</span></a></div>"#,
-        symbol("open_in_new", "text-[16px]")
-    ));
     html + "</div>"
 }
 

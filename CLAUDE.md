@@ -18,7 +18,7 @@ The sources of 9Router are **not** in this repository. Never copy them into it.
 | `crates/rorchestrator-server/src/ui`, `crates/rorchestrator-server/ui` | server-rendered dashboard: one Rust module, script and style sheet per page. `ui/css/00-tokens.css` holds the colours and themes, `shell.css` the menu, `look.rs` and `look.js` what a person can choose. `build.rs` takes only the used rules of `ui/source.css`, joins and compresses everything |
 | `crates/rorchestrator-server/assets/benchmarks.json` | places of models on public leaderboards, for the ready-made combos (`ui/pages/ready.rs`). Every number needs a source and a day |
 | `crates/rorchestrator-server/src/agent` | Agent Chat: `run.rs` the loop, `tools.rs` tools and permissions, `extensions.rs` what other agents have installed, `mcp.rs` MCP client, `rgecosystem.rs` what the model learns about the shell of this computer, `enhance.md` the rules for prompts |
-| `crates/rorchestrator-server/assets/rgecosystem` | copies from [RGEcosystem](https://github.com/RidTheWann/RGEcosystem). Change a rule there, with its proof, and copy the files again |
+| `crates/rorchestrator-server/assets/rgecosystem` | rules, cards and guides of RGEcosystem, a feature of Agent Chat and not a plugin. Every rule needs a case in `tests/` |
 | `crates/rorchestrator-server/src/mitm` | optional MITM service; `system.rs` is the only file that changes the computer |
 | `crates/rorchestrator-exec` | upstream calls, token refresh, quota |
 | `crates/rorchestrator-translator`, `rorchestrator-stream`, `rorchestrator-rtk` | request translation, streaming, token savers |
