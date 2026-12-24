@@ -36,12 +36,34 @@ fn pick_ua() -> &'static str {
     USER_AGENTS[idx]
 }
 
+fn cpu_model() -> String {
+    if let Ok(id) = std::env::var("PROCESSOR_IDENTIFIER")
+        && !id.trim().is_empty()
+    {
+        return id.trim().to_string();
+    }
+    if let Ok(cpuinfo) = std::fs::read_to_string("/proc/cpuinfo") {
+        for line in cpuinfo.lines() {
+            if let Some((_, val)) = line.split_once(':')
+                && line.trim_start().starts_with("model name")
+            {
+                let v = val.trim();
+                if !v.is_empty() {
+                    return v.to_string();
+                }
+            }
+        }
+    }
+    "unknown-cpu".into()
+}
+
 pub fn generate_fingerprint() -> String {
     let host = gethostname::gethostname().to_string_lossy().to_string();
     let user = std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
         .unwrap_or_else(|_| "unknown-user".into());
-    let seed = format!("{host}|{}|{}|rust-cpu|{user}", std::env::consts::OS, std::env::consts::ARCH);
+    let cpu = cpu_model();
+    let seed = format!("{host}|{}|{}|{cpu}|{user}", std::env::consts::OS, std::env::consts::ARCH);
     Sha256::digest(seed.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 

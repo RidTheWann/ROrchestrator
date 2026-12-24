@@ -49,8 +49,8 @@ When running it directly, supply your own `INITIAL_PASSWORD`, publish
 `127.0.0.1:20128:20128`, and mount persistent storage at `/app/data`.
 The minimal image omits host CLI tools, desktop features and optional
 helper executables: `ffmpeg`, which [transcription with Codex](docs/CODEX_STT.md)
-and with the live models of Gemini needs, and Node.js, which runs
-[newer code of 9Router](crates/README.md#code-of-9router). See [coverage](crates/README.md) for provider limitations.
+and with the live models of Gemini needs, and Node.js, which runs the
+[code of 9Router](crates/README.md#code-of-9router). Code in Rust does its work. See [coverage](crates/README.md) for provider limitations.
 
 ## Networks with a private certificate authority
 

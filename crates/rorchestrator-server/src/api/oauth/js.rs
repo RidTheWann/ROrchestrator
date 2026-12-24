@@ -1,15 +1,15 @@
-//! The steps of a sign-in with the JavaScript of 9Router, see `rorchestrator_exec::js_engine`.
+//! The steps of a sign-in with the JavaScript of 9Router, see `rorchestrator_exec::js_bridge`.
 //! What must not reach a browser stays here between the steps.
 
 use super::direct::{lookup, store};
 use super::flow::{Grant, Outcome, sha256_base64url};
 use super::{Fail, Literal, Result, Tokens};
 use jsval::{Js, JsMut, Value, json};
-use rorchestrator_exec::js_engine;
+use rorchestrator_exec::js_bridge;
 
 /// The answers of a service can hold parts of an account, so they are not repeated as they are.
 async fn call(name: &str, args: Value) -> Result<Value> {
-    js_engine::call(name, args).await.map_err(|e| {
+    js_bridge::call(name, args).await.map_err(|e| {
         let text: String = e.message.chars().take_while(|c| !matches!(c, '{' | '<' | '\n')).take(160).collect();
         Fail::from(text.trim_end_matches([' ', ':']).to_string())
     })

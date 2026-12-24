@@ -7,7 +7,7 @@ use super::js;
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use jsval::{Js, JsMut, Value, env, js_string, obj};
-use rorchestrator_exec::js_engine;
+use rorchestrator_exec::js_bridge;
 use sha2::{Digest, Sha256};
 
 const CODE_PKCE: &str = "authorization_code_pkce";
@@ -40,7 +40,7 @@ pub fn provider(name: &str) -> Result<(&str, &'static str)> {
         | "codebuddy-intl"
         | "qoder"
         | "qoder-cn" => DEVICE,
-        _ => js_engine::flow(key).ok_or_else(|| Fail::from(format!("Unknown provider: {name}")))?,
+        _ => js_bridge::flow(key).filter(|_| js_bridge::is_only_here(key)).ok_or_else(|| Fail::from(format!("Unknown provider: {name}")))?,
     };
     Ok((key, flow))
 }
@@ -60,7 +60,7 @@ pub fn sha256_base64url(text: &str) -> String {
 /// `generateAuthData`; `meta` holds the other query parameters.
 pub async fn auth_data(name: &str, redirect: &str, meta: &Value) -> Result<Value> {
     let (key, flow) = provider(name)?;
-    if js_engine::serves(key).await.map_err(|e| Fail::from(e.message))? {
+    if js_bridge::makes_sign_in(key).await.map_err(|e| Fail::from(e.message))? {
         return js::authorize(key, redirect, meta).await;
     }
     let mut verifier = random_token(if key == "xai" { 96 } else { 32 });
@@ -140,7 +140,7 @@ pub struct Grant<'a> {
 /// `exchangeTokens`
 pub async fn exchange(name: &str, grant: &Grant<'_>) -> Result<Tokens> {
     let key = provider(name)?.0;
-    if js_engine::serves(key).await.map_err(|e| Fail::from(e.message))? {
+    if js_bridge::makes_sign_in(key).await.map_err(|e| Fail::from(e.message))? {
         return js::exchange(key, grant).await;
     }
     match key {
@@ -196,7 +196,7 @@ pub async fn poll(
     if flow != DEVICE {
         return Err(format!("Provider {name} does not support device code flow").into());
     }
-    if js_engine::serves(key).await.map_err(|e| Fail::from(e.message))? {
+    if js_bridge::makes_sign_in(key).await.map_err(|e| Fail::from(e.message))? {
         return js::poll(key, device_code, verifier, extra).await;
     }
     if matches!(

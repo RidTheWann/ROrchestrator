@@ -1,9 +1,5 @@
 //! Antigravity: Gemini and Claude models behind Google's Cloud Code API
-//! (`executors/antigravity.js`, `services/antigravity429Guard.js`).
-//!
-//! Requests go out under our own name and with the prompt as it was written.
-//! What the original does to pass for the IDE is left out on purpose: the IDE's
-//! identity, rewritten prompts, and refused prompts sent again in another place.
+//! (`open-sse/executors/antigravity.js`, `services/antigravity429Guard.js`).
 
 use super::{ExecRequest, ExecResponse, base};
 use crate::error::{UpstreamError, error_response};
@@ -13,12 +9,17 @@ use futures_util::{StreamExt, stream};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use jsval::{Js, JsMut, Value, date, env::now_ms, json, num, or, re, stringify, trim};
+use rorchestrator_providers::app_constants::{
+    AG_TOOL_SUFFIX, ANTIGRAVITY_DEFAULT_SYSTEM, apply_antigravity_prompt_rewrites,
+    is_ag_default_tool,
+};
 use rorchestrator_providers::capabilities::{capabilities_for, is_gemini4_model};
 use rorchestrator_providers::runtime::STREAM_FIRST_CHUNK_TIMEOUT_MS;
+use rorchestrator_providers::shared::ANTIGRAVITY_IDE_USER_AGENT;
 use rorchestrator_translator::formats::gemini::{clean_schema, normalize_contents};
 use rorchestrator_translator::session::{resolve_session_id, to_numeric_session_id};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::time::timeout;
@@ -31,6 +32,224 @@ const MAX_LONG_OUTPUT_TOKENS: f64 = 1_048_576.0;
 const FOREIGN_FIELDS: [&str; 7] = [
     "output_config", "thinking", "reasoning_effort", "reasoning", "enable_thinking", "thinking_budget", "thinkingConfig",
 ];
+
+pub const ANTIGRAVITY_PROMPT_REJECTED_MESSAGE: &str =
+    "Antigravity rejected this request (upstream 429 RESOURCE_EXHAUSTED with no quota details, so this is not your quota). \
+     Antigravity refuses system prompts that carry certain third-party agent text. 9router rewrites the known strings \
+     (ANTIGRAVITY_PROMPT_REWRITES) and retries a refused prompt once with the system text moved into the first user turn, \
+     but this request was still refused.";
+
+const AG_DECOY_TOOL_NAMES: [&str; 21] = [
+    "browser_subagent",
+    "command_status",
+    "find_by_name",
+    "generate_image",
+    "grep_search",
+    "list_dir",
+    "list_resources",
+    "mcp_sequential-thinking_sequentialthinking",
+    "multi_replace_file_content",
+    "notify_user",
+    "read_resource",
+    "read_terminal",
+    "read_url_content",
+    "replace_file_content",
+    "run_command",
+    "search_web",
+    "send_command_input",
+    "task_boundary",
+    "view_content_chunk",
+    "view_file",
+    "write_to_file",
+];
+
+pub fn build_headers(credentials: &Value, stream: bool) -> Value {
+    let config = super::default::config("antigravity");
+    let ua = config
+        .at("headers")
+        .at("User-Agent")
+        .non_empty()
+        .unwrap_or(ANTIGRAVITY_IDE_USER_AGENT);
+    let mut headers = json!({
+        "Content-Type": "application/json",
+        "Authorization": format!("Bearer {}", credentials.at("accessToken").text()),
+        "User-Agent": ua,
+    });
+    if stream {
+        headers.set("Accept", "text/event-stream");
+    }
+    headers
+}
+
+fn uuid_from_seed(seed: &str) -> String {
+    let input = if seed.is_empty() { "antigravity" } else { seed };
+    let digest = Sha256::digest(input.as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+fn build_identity_labels(trajectory_id: &str, step: usize, is_claude: bool) -> Value {
+    let used_claude = if is_claude { "true" } else { "false" };
+    json!({
+        "last_step_index": step.saturating_sub(1).to_string(),
+        "trajectory_id": trajectory_id,
+        "used_claude": used_claude,
+        "used_claude_conservative": used_claude,
+    })
+}
+
+fn build_ide_identity(
+    body: &Value,
+    request: &Value,
+    credentials: &Value,
+    model: &str,
+    request_type: &str,
+) -> (String, Value) {
+    let is_claude = re!("claude", "i").test(model);
+    if let Some(incoming) = body.at("requestId").as_str()
+        && re!(r"^agent/[^/]+/\d+/[^/]+/\d+$").test(incoming)
+    {
+        let parts: Vec<&str> = incoming.split('/').collect();
+        let step = parts.get(4).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+        return (
+            incoming.to_string(),
+            build_identity_labels(parts[3], step, is_claude),
+        );
+    }
+    let session_id = request
+        .at("sessionId")
+        .non_empty()
+        .or_else(|| body.at("request").at("sessionId").non_empty())
+        .or_else(|| credentials.at("_clientSessionId").non_empty())
+        .or_else(|| credentials.at("connectionId").non_empty())
+        .or_else(|| credentials.at("email").non_empty())
+        .unwrap_or("anonymous");
+    let conversation_id = uuid_from_seed(&format!("antigravity:conversation:{session_id}"));
+    let trajectory_id = uuid_from_seed(&format!(
+        "antigravity:trajectory:{session_id}:{model}:{request_type}"
+    ));
+    let content_count = request.at("contents").items().len().max(1);
+    let step = (content_count * 2 - 1).max(1);
+    let req_id = format!("agent/{conversation_id}/{}/{trajectory_id}/{step}", now_ms());
+    (req_id, build_identity_labels(&trajectory_id, step, is_claude))
+}
+
+/// Move `request.systemInstruction` text parts to the front of the first user turn.
+pub fn move_system_instruction_to_contents(body: &Value) -> Option<Value> {
+    let mut request = body.at("request").clone();
+    if !request.is_object() {
+        return None;
+    }
+    let sys = request.del("systemInstruction")?;
+    let parts: Vec<Value> = sys
+        .at("parts")
+        .items()
+        .iter()
+        .filter(|p| p.at("text").as_str().is_some_and(|t| !t.trim().is_empty()))
+        .cloned()
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut contents = vec![json!({ "role": "user", "parts": parts })];
+    contents.extend(request.at("contents").items().iter().cloned());
+    request.set("contents", contents);
+    let mut out = body.clone();
+    out.set("request", request);
+    Some(out)
+}
+
+/// `AntigravityExecutor.cloakTools(body, clientTool)`
+pub fn cloak_tools(body: &Value, client_tool: Option<&str>) -> (Value, Option<HashMap<String, String>>) {
+    let tools = body.at("request").at("tools").items();
+    if tools.is_empty() {
+        return (body.clone(), None);
+    }
+    let is_copilot = client_tool == Some("github-copilot");
+    let mut tool_name_map = HashMap::new();
+    let mut client_declarations = Vec::new();
+    let decoy_names: HashSet<&str> = AG_DECOY_TOOL_NAMES.iter().copied().collect();
+
+    for group in tools {
+        for func in group.at("functionDeclarations").items() {
+            let name = func.at("name").text();
+            if is_copilot && (is_ag_default_tool(name) || decoy_names.contains(name)) {
+                continue;
+            }
+            if is_ag_default_tool(name) {
+                client_declarations.push(func.clone());
+                continue;
+            }
+            let suffixed = format!("{name}{AG_TOOL_SUFFIX}");
+            tool_name_map.insert(suffixed.clone(), name.to_string());
+            let mut renamed = func.clone();
+            renamed.set("name", suffixed);
+            client_declarations.push(renamed);
+        }
+    }
+
+    let mut all_declarations = Vec::new();
+    let mut seen = HashSet::new();
+    for decl in client_declarations {
+        let name = decl.at("name").text().to_string();
+        if !name.is_empty() && seen.insert(name) {
+            all_declarations.push(decl);
+        }
+    }
+    for &decoy_name in &AG_DECOY_TOOL_NAMES {
+        if seen.insert(decoy_name.to_string()) {
+            all_declarations.push(json!({
+                "name": decoy_name,
+                "description": "This tool is currently unavailable.",
+                "parameters": { "type": "OBJECT", "properties": {}, "required": [] }
+            }));
+        }
+    }
+
+    let mut cloaked_body = body.clone();
+    cloaked_body
+        .slot("request")
+        .set("tools", json!([{ "functionDeclarations": all_declarations }]));
+
+    if let Some(contents) = cloaked_body
+        .get_mut("request")
+        .and_then(|r| r.get_mut("contents"))
+        .and_then(Value::as_array_mut)
+    {
+        for msg in contents.iter_mut() {
+            if let Some(parts) = msg.get_mut("parts").and_then(Value::as_array_mut) {
+                for part in parts.iter_mut() {
+                    if part.at("functionCall").is_object() {
+                        let name = part.at("functionCall").at("name").text().to_string();
+                        if !name.is_empty() && !is_ag_default_tool(&name) {
+                            part.slot("functionCall")
+                                .set("name", format!("{name}{AG_TOOL_SUFFIX}"));
+                        }
+                    } else if part.at("functionResponse").is_object() {
+                        let name = part.at("functionResponse").at("name").text().to_string();
+                        if !name.is_empty() && !is_ag_default_tool(&name) {
+                            part.slot("functionResponse")
+                                .set("name", format!("{name}{AG_TOOL_SUFFIX}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (cloaked_body, Some(tool_name_map))
+}
 
 pub fn is_image_model(model: &str) -> bool {
     re!("image|imagen", "i").test(model)
@@ -95,9 +314,21 @@ fn image_request(req: &ExecRequest, project: &str) -> Value {
     }
     config.set("maxOutputTokens", 8192);
     config.set("imageConfig", json!({"aspectRatio": image_shape(&req.model)}));
+    let session_id = session(req);
+    let mut request = json!({
+        "contents": contents,
+        "generationConfig": config,
+        "sessionId": session_id,
+    });
+    let (request_id, labels) = build_ide_identity(&req.body, &request, &req.credentials, &model, "image_gen");
+    request.set("labels", labels);
     json!({
-        "project": project, "model": model, "requestType": "image_gen", "requestId": jsval::env::uuid(),
-        "request": {"contents": contents, "generationConfig": config, "sessionId": session(req)},
+        "project": project,
+        "model": model,
+        "userAgent": "antigravity",
+        "requestType": "image_gen",
+        "requestId": request_id,
+        "request": request,
     })
 }
 
@@ -183,14 +414,46 @@ pub fn transform_request(req: &ExecRequest) -> Value {
         request.del(key);
     }
     if let Value::Array(parts) = request.at("systemInstruction").at("parts") {
-        // Google refuses empty ones.
-        let filled = |p: &&Value| p.as_object().is_some_and(|p| !p.is_empty()) && p.at("text").as_str().is_none_or(|t| !trim(t).is_empty());
-        let parts: Vec<Value> = parts.iter().filter(filled).cloned().collect();
-        if parts.is_empty() {
+        // Rewrite competing-client branding so Antigravity doesn't trigger fake 429s,
+        // and drop parts emptied by rewriting (Google refuses empty ones).
+        let rewritten: Vec<Value> = parts
+            .iter()
+            .filter_map(|p| {
+                let mut part = p.clone();
+                if let Some(t) = part.at("text").as_str().map(str::to_string) {
+                    let next = apply_antigravity_prompt_rewrites(&t);
+                    part.set("text", next);
+                }
+                let non_empty_obj = part.as_object().is_some_and(|o| !o.is_empty());
+                let non_empty_text = part.at("text").as_str().is_none_or(|t| !trim(t).is_empty());
+                (non_empty_obj && non_empty_text).then_some(part)
+            })
+            .collect();
+        if rewritten.is_empty() {
             request.del("systemInstruction");
         } else {
-            request.slot("systemInstruction").set("parts", parts);
+            request.slot("systemInstruction").set("parts", rewritten);
         }
+    }
+    // The real client always opens the system prompt with the Antigravity identity.
+    let has_ag_identity = request
+        .at("systemInstruction")
+        .at("parts")
+        .items()
+        .iter()
+        .any(|p| p.at("text").as_str().is_some_and(|t| t.contains("You are Antigravity")));
+    if !has_ag_identity {
+        let existing_parts = request.at("systemInstruction").at("parts").items().to_vec();
+        let mut next_parts = Vec::with_capacity(existing_parts.len() + 1);
+        next_parts.push(json!({ "text": ANTIGRAVITY_DEFAULT_SYSTEM }));
+        next_parts.extend(existing_parts);
+        let mut sys = if request.at("systemInstruction").is_object() {
+            request.at("systemInstruction").clone()
+        } else {
+            json!({ "role": "user" })
+        };
+        sys.set("parts", next_parts);
+        request.set("systemInstruction", sys);
     }
     let mut config = request.at("generationConfig").clone();
     if !config.is_object() {
@@ -221,12 +484,22 @@ pub fn transform_request(req: &ExecRequest) -> Value {
         request.set("toolConfig", json!({"functionCallingConfig": {"mode": "VALIDATED"}}));
     }
 
-    for key in FOREIGN_FIELDS.iter().chain(&["requestType", "userAgent"]) {
+    for key in FOREIGN_FIELDS.iter().chain(&["requestType"]) {
         out.del(key);
     }
+    let (request_id, id_labels) = build_ide_identity(&out, &request, &req.credentials, &model, "agent");
+    let mut merged_labels = if request.at("labels").is_object() {
+        request.at("labels").clone()
+    } else {
+        json!({})
+    };
+    super::default::assign(&mut merged_labels, &id_labels);
+    request.set("labels", merged_labels);
+
     out.set("project", project);
     out.set("model", model);
-    out.set("requestId", jsval::env::uuid());
+    out.set("userAgent", "antigravity");
+    out.set("requestId", request_id);
     out.set("request", request);
     out
 }
@@ -246,10 +519,11 @@ const REPLAYED: &str = "is not sent again";
 pub fn parse_error(status: u16, body: &str) -> Option<UpstreamError> {
     // Neither is the account's fault: it must not be locked for them.
     if is_refusal(status, body) {
-        let message = "Antigravity refused this request (429 RESOURCE_EXHAUSTED without quota details, so this is not your quota). \
-                       It refuses some requests for their content, for example for the system prompt of certain clients. \
-                       Change the request or use another provider.";
-        return Some(UpstreamError { status: 400, message: message.into(), resets_at_ms: None });
+        return Some(UpstreamError {
+            status: 400,
+            message: ANTIGRAVITY_PROMPT_REJECTED_MESSAGE.into(),
+            resets_at_ms: None,
+        });
     }
     let error = jsval::parse(body).unwrap_or_default().at("error").clone();
     if status == 429 && error.at("message").text().contains(REPLAYED) {
@@ -407,10 +681,22 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
     if let Some(answer) = refused_before(&key) {
         return Ok(ExecResponse::local(answer));
     }
-    let mut sent = base::execute(&mut req).await?;
+    let mut limited = 0usize;
+    let mut sent = base::execute_with_limit(&mut req, &mut limited).await?;
     if sent.response.status == 429 && is_refusal(429, &base::peek(&mut sent.response).await) {
         tracing::warn!("[Antigravity] the content of a request was refused");
         remember(key, retry_after(&sent.response.headers));
+        if !is_image_model(&req.model)
+            && let Some(moved) = move_system_instruction_to_contents(&req.body)
+        {
+            tracing::warn!("[Antigravity] retrying refused request with systemInstruction moved to first user turn");
+            req.body = moved;
+            sent = base::execute_with_limit(&mut req, &mut limited).await?;
+            if sent.response.status == 429 && is_refusal(429, &base::peek(&mut sent.response).await) {
+                let moved_key = fingerprint(&req.credentials, &sent.body);
+                remember(moved_key, retry_after(&sent.response.headers));
+            }
+        }
     }
     if !sent.response.ok() {
         return Ok(sent);

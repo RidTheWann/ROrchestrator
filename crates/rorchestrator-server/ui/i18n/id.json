@@ -2117,6 +2117,5 @@
   "Not run": "Tidak dijalankan",
   "Looking up commands": "Mencari perintah",
   "Looked up commands": "Perintah dicari",
-  "This service needs Node.js 22.13 or newer on this computer.": "Layanan ini memerlukan Node.js 22.13 atau lebih baru di komputer ini.",
-  "There is newer code for this service, which needs Node.js 22.13 or newer on this computer. Until then the older one is used.": "Ada kode yang lebih baru untuk layanan ini, dan itu memerlukan Node.js 22.13 atau lebih baru di komputer ini. Sebelum itu ada, kode yang lama tetap dipakai."
+  "This service needs Node.js 20.18 or newer on this computer.": "Layanan ini memerlukan Node.js 20.18 atau lebih baru di komputer ini."
 }

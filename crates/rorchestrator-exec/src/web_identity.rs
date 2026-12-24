@@ -1,16 +1,15 @@
 //! Identity and liveness probes + cookie helpers for web-cookie providers
 //! (`open-sse/services/webIdentity.js`, `grokTlsClient.js`).
 
+use crate::grok_tls_client::grok_tls_fetch;
+pub use crate::grok_tls_client::{GROK_TLS_USER_AGENT, is_cloudflare_challenge};
 use crate::http::{Request, fetch};
 use base64::Engine;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
 use base64::engine::DecodePaddingMode;
-use jsval::{Js, Value, json, re};
+use jsval::{Js, Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
-
-pub const GROK_TLS_USER_AGENT: &str =
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36";
 
 const UA: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36";
@@ -41,10 +40,6 @@ impl IdentityProbeResult {
     fn unknown(error: impl Into<String>) -> Self {
         Self { ok: false, status: ProbeStatus::Unknown, email: String::new(), error: Some(error.into()) }
     }
-}
-
-pub fn is_cloudflare_challenge(text: &str) -> bool {
-    re!(r"just a moment|attention required|cf-mitigated", "i").test(text)
 }
 
 pub fn cookie_jar(raw: &str) -> BTreeMap<String, String> {
@@ -232,10 +227,25 @@ async fn probe_grok(credential: &str) -> IdentityProbeResult {
         "Origin": "https://grok.com",
         "Referer": "https://grok.com/",
     });
-    let (status, text) = match send_req(Request::get("https://grok.com/api/auth/session", headers)).await {
-        Ok(r) => r,
-        Err(e) => return IdentityProbeResult::unknown(e),
+    let resp = match tokio::time::timeout(
+        TIMEOUT,
+        grok_tls_fetch(
+            "https://grok.com/api/auth/session",
+            "GET",
+            &headers,
+            None,
+            TIMEOUT.as_millis() as u64,
+            &Value::Null,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return IdentityProbeResult::unknown(e.message),
+        Err(_) => return IdentityProbeResult::unknown("timeout"),
     };
+    let status = resp.status;
+    let text = resp.text().await.unwrap_or_default();
     if matches!(status, 401 | 403) {
         return IdentityProbeResult::invalid("sso cookie is invalid or expired");
     }

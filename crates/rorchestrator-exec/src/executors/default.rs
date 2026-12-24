@@ -2,7 +2,11 @@
 //! needs nothing special.
 
 use crate::attribution::{cline_headers, kimi_headers};
-use crate::claude_beta::{is_official_anthropic_base, select_claude_beta};
+use crate::claude_cli_version::apply_claude_cli_version;
+use crate::claude_cloaking::{
+    apply_claude_request_headers, extract_claude_session_id_from_user_id, finalize_claude_request,
+    is_official_anthropic_base,
+};
 use crate::http::ExecError;
 use jsval::{Js, JsMut, js_string, or, stringify_pretty, trim};
 use rorchestrator_providers::provider::{
@@ -77,10 +81,15 @@ fn set_auth(headers: &mut Value, spec: &Value, token: &Value) {
     headers.set(name, if bearer { format!("Bearer {token}") } else { token });
 }
 
-fn apply_auth(headers: &mut Value, desc: &Value, credentials: &Value) {
+fn apply_auth(provider: &str, headers: &mut Value, desc: &Value, credentials: &Value) {
     let (key, token) = (credentials.at("apiKey"), credentials.at("accessToken"));
+    let prefer_oauth = credentials.at("authType").eq_str("oauth")
+        || matches!(provider, "claude" | "codebuddy-cn" | "codebuddy-intl" | "grok-cli");
     if desc.at("combined").truthy() {
-        set_auth(headers, desc, or(key, token));
+        let chosen = if prefer_oauth && token.truthy() { token } else { or(key, token) };
+        set_auth(headers, desc, chosen);
+    } else if prefer_oauth && token.truthy() {
+        set_auth(headers, desc.at("oauth"), token);
     } else if key.truthy() {
         set_auth(headers, desc.at("apiKey"), key);
     } else if token.truthy() {
@@ -125,6 +134,13 @@ pub fn json_headers(headers: &Value) -> Value {
 fn apply_hook(name: &str, headers: &mut Value, credentials: &Value) {
     let data = credentials.at("providerSpecificData");
     match name {
+        "codebuddyHeaders" => {
+            let request_id = jsval::env::uuid();
+            headers.set("X-Request-ID", request_id.as_str());
+            headers.set("X-Conversation-ID", jsval::env::uuid());
+            headers.set("X-Conversation-Request-ID", request_id.as_str());
+            headers.set("X-Conversation-Message-ID", request_id);
+        }
         "kimiHeaders" => assign(headers, &kimi_headers(data.at("deviceId"))),
         "minimaxHeaders" => {
             // Sent next to the token; the same for everyone.
@@ -170,32 +186,47 @@ pub fn build_headers(
     for hook in desc.at("hooks").items() {
         apply_hook(hook.text(), &mut headers, credentials);
     }
-    apply_auth(&mut headers, &desc, credentials);
+    apply_auth(provider, &mut headers, &desc, credentials);
 
     let client_beta = credentials.at("rawHeaders").at("anthropic-beta").text();
     if provider == "anthropic" && !client_beta.is_empty() {
         let merged = merge_anthropic_beta(&[headers.at("Anthropic-Beta").text(), client_beta]);
         headers.set("Anthropic-Beta", merged);
+    } else {
+        apply_claude_request_headers(&mut headers, provider, model, body, credentials);
     }
+
+    if provider == "claude" && !headers.at("x-claude-code-session-id").truthy() {
+        let token = credentials
+            .at("accessToken")
+            .non_empty()
+            .or_else(|| credentials.at("apiKey").non_empty())
+            .unwrap_or("");
+        if token.contains("sk-ant-oat")
+            && let Some(sid) = extract_claude_session_id_from_user_id(body.at("metadata").at("user_id"))
+        {
+            headers.set("x-claude-code-session-id", sid);
+        }
+    }
+
     if is_anthropic_compatible(provider) {
         let base = or(rt.at("baseUrl"), credentials.at("providerSpecificData").at("baseUrl"));
         let official = is_official_anthropic_base(base.text());
-        if model.starts_with("claude-") {
-            if official {
-                headers.set("Accept", "application/json");
-                headers.set("Accept-Encoding", "gzip, deflate, br, zstd");
-            }
-            headers.set("Anthropic-Beta", select_claude_beta(model, body, client_beta));
-        }
         if !official {
             // Gateways read either header, so both go out.
             if credentials.at("apiKey").truthy() && !headers.at("Authorization").truthy() {
                 let key = js_string(credentials.at("apiKey"));
                 headers.set("Authorization", format!("Bearer {key}"));
             }
+            headers.del("anthropic-dangerous-direct-browser-access");
+            headers.del("Anthropic-Dangerous-Direct-Browser-Access");
+            headers.del("x-app");
+            headers.del("X-App");
             strip_client_beta(&mut headers);
         }
     }
+
+    apply_claude_cli_version(&mut headers);
 
     if stream && !headers.at("Accept").truthy() {
         headers.set("Accept", "text/event-stream");
@@ -253,6 +284,7 @@ pub fn transform_request(
         strip_unsupported_params(provider, model, &mut body);
     }
     inject_reasoning_content(provider, model, &mut body);
+    finalize_claude_request(&mut body, provider, config.at("format").text(), credentials);
     body
 }
 

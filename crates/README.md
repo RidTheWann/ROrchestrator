@@ -91,20 +91,34 @@ Base64 image, video and audio results can be downloaded. Remote links open separ
 
 ### Code of 9Router
 
-`tools/9router/sync.mjs` takes over a version of 9Router: the tables in `rorchestrator-providers/assets`, new logos, and the engine
-in `rorchestrator-exec/assets/9router`. The engine is its sign-in and request code as one file, with its license. `engine.json` lists
-the services that use it: those whose code is newer than 0.6.5, which the Rust code was written after. `js_engine.rs` starts it with
-`node --permission`, so it can read no file but itself, write nothing and start nothing. It gets the account that a call is about and
-none of the environment. It ends after ten minutes without a call.
+`rorchestrator-exec/open-sse-bridge` has the code of 9Router, and its `build.mjs` makes one file of it, `assets/open-sse-bridge.mjs`.
+`js_bridge.rs` unpacks that into the data folder, starts it with Node.js 20.18 or newer and speaks with it on 127.0.0.1, with a
+secret that is new each time. It gets the models and efforts of ROrchestrator at the start, so both sides know the same.
 
-- Tables are merged. Where 9Router and ROrchestrator changed the same thing, ROrchestrator stays as it is and the pull request says so.
-- These stay with the Rust code, and changes to them are carried over by hand: Codex and Cursor, which have something of their own
-  here; web sessions; and Claude, OpenCode and MiMo Free, where 9Router makes requests look like those of another program.
-- The part of 9Router that installs npm packages while it runs is left out.
+| What | Who does it |
+|---|---|
+| Requests | the bridge, except for the services in `assets/9router/own.json`, which gives the reasons: CodeBuddy, Grok CLI, Kiro, Google AI, Claude-compatible addresses, AWS Bedrock, MiniMax Code and most web sessions |
+| Sign-ins and renewals | the bridge, except for Antigravity, Google AI, Kiro, ChatGPT, Cursor, Trae and Windsurf |
+| Addresses on this computer, such as Ollama | the Rust code |
+| Everything, without Node.js or with `RO_JS_BRIDGE=0` | the Rust code. A service that came after it says that it needs Node.js |
+
+- A request never goes on to another address when a service redirects it, a certificate has to fit, and a renewal uses the proxy of
+  its account, as in the Rust code.
+- The bridge runs with the rights of the user. It can read files and sees the environment.
+- `tests/both_ways.rs` sends the same request both ways for each service that both can send and compares what arrives.
 - The Docker image has no Node.js and uses the Rust code.
 
+`tools/9router/sync.mjs` takes over a version of 9Router: the tables in `rorchestrator-providers/assets`, new logos, the copies of
+its code here and in `rorchestrator-server/connect-ui`, and both bundles.
+
+- Where 9Router and ROrchestrator changed the same thing, ROrchestrator stays as it is and the pull request says so.
+- Code that poses as another program or gets past checks is not taken over: that of Claude, Antigravity, OpenCode, MiMo Free and web
+  sessions. The pull request lists what changed there.
+- When the new code does not fit into the bundles, they stay as they are and only tables and logos are new.
+
 ```bash
-cd tools/9router && npm ci --ignore-scripts && node sync.mjs   # --source <clone> and --to <commit> choose another version
+for dir in tools/9router crates/rorchestrator-exec/open-sse-bridge crates/rorchestrator-server/connect-ui; do (cd $dir && npm ci --ignore-scripts); done
+node tools/9router/sync.mjs   # --source <clone> and --to <commit> choose another version
 ```
 
 Look at the new addresses in the pull request before you merge it: accounts are sent there. Tests that replay recordings keep the

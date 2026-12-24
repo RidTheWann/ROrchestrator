@@ -46,7 +46,9 @@ pub fn as_recorded() {
         // Tests that share this process want the same.
         unsafe {
             std::env::set_var("RORCHESTRATOR_TABLES", &to);
-            std::env::set_var("RORCHESTRATOR_JS", "");
+            if std::env::var_os("RO_JS_BRIDGE").is_none() {
+                std::env::set_var("RO_JS_BRIDGE", "0");
+            }
         }
     });
 }

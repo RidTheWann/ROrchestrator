@@ -28,15 +28,17 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: npm ci --ignore-scripts
-        working-directory: tools/9router
+      - run: |
+          for dir in tools/9router crates/rorchestrator-exec/open-sse-bridge crates/rorchestrator-server/connect-ui; do
+            (cd "$dir" && npm ci --ignore-scripts)
+          done
       - id: sync
         run: |
           mkdir out
           node tools/9router/sync.mjs --summary out/summary.md
           if [ -z "$(git status --porcelain -- crates)" ]; then exit 0; fi
           git add -- crates && git diff --cached --binary > out/change.patch
-          version=$(node -p "require('./crates/rorchestrator-exec/assets/9router/engine.json').version")
+          version=$(node -p "require('./crates/rorchestrator-exec/assets/9router/version.json').version")
           printf '%s' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - if: steps.sync.outputs.version
@@ -90,12 +92,17 @@ jobs:
         with:
           name: change
           path: out
-      # Tables, logos and the engine. Anything else has no place in such a change.
+      # Tables, logos, the copies of the code of 9Router and the bundles made of them. Anything
+      # else has no place in such a change.
       - name: Check what it changes
         run: |
           git apply --numstat out/change.patch | cut -f3- > files.txt
           test -s files.txt
-          if grep -vE '^crates/(rorchestrator-providers/assets/(registry|providers|capabilities|pricing|codebuddy)\.json|rorchestrator-exec/assets/9router/engine\.(json|mjs\.gz)|rorchestrator-server/ui/providers/[A-Za-z0-9._-]+\.(png|webp|jpe?g|svg))$' files.txt; then
+          tables='rorchestrator-providers/assets/(registry|providers|capabilities|pricing|codebuddy)\.json'
+          logos='rorchestrator-server/ui/providers/[A-Za-z0-9._-]+\.(png|webp|jpe?g|svg)'
+          copies='(rorchestrator-exec/open-sse-bridge/(open-sse|src)|rorchestrator-server/connect-ui/vendor/(open-sse|src))/[^"]+\.(js|jsx|mjs|cjs|json|css|md)'
+          bundles='rorchestrator-exec/assets/(9router/version\.json|open-sse-bridge\.mjs|deepseek-pow-worker\.mjs)|rorchestrator-server/ui/connect\.(js|css)'
+          if grep -vE "^crates/($tables|$logos|$copies|$bundles)\$" files.txt || grep -F '/../' files.txt; then
             echo "::error::The change has files that it must not touch."; exit 1
           fi
           if grep -qE '^(new file mode|new mode) (120000|160000|100755)' out/change.patch; then echo "::error::The change has a link or a program."; exit 1; fi

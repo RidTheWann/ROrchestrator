@@ -80,9 +80,9 @@ fn is_due(provider: &str, credentials: &Value, lead_ms: i64) -> bool {
 /// `refreshTokenByProvider(provider, credentials)`
 async fn refresh_by_provider(provider: &str, credentials: &Value) -> Option<Value> {
     let refresh = credentials.at("refreshToken").non_empty()?;
-    if crate::js_engine::serves(provider).await.ok()? {
+    if crate::js_bridge::renews(provider).await {
         let args = json!({"provider": provider, "credentials": credentials});
-        return crate::js_engine::call("refresh", args).await.ok().filter(Value::is_object);
+        return crate::js_bridge::call("refresh", args).await.ok().filter(Value::is_object);
     }
     match provider {
         "chatgpt" => providers::chatgpt(credentials).await,

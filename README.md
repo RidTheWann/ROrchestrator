@@ -11,8 +11,8 @@
 - **Agent Chat** is a coding agent for any of these models, with the skills, plugins and MCP servers you already use.
 - **Token Saver** sends less text to the models. It builds on [the work of others](#thanks).
 - **One program**: server, dashboard, scheduler and command line are a single Rust executable, also as a desktop program with a
-  tray icon. Your accounts, keys and history stay on your computer. Node.js is only used, if you have it, for services whose newest
-  code [comes from 9Router](#new-versions-of-9router).
+  tray icon. Your accounts, keys and history stay on your computer. With Node.js on it, most sign-ins and requests run on the
+  [code of 9Router](#new-versions-of-9router) itself; without it, on code of our own that does the same.
 
 > **ROrchestrator is a fork of [9Router](https://github.com/decolua/9router)** by [decolua and contributors](https://github.com/decolua/9router/graphs/contributors), used under the MIT license.
 > It began with [v0.6.5](https://github.com/decolua/9router/tree/e6214d74) and has its own dashboard, agent and combos. Services, models and sign-ins follow [new versions of 9Router](#new-versions-of-9router). Thank you to everyone who built 9Router.
@@ -47,11 +47,12 @@ The page of a service also has its models, which you can test, and **Thinking**:
 
 ## New versions of 9Router
 
+Sign-ins, renewals and the requests of most services run on the JavaScript of 9Router, which is part of the program. That needs
+Node.js 20.18 or newer. Without it, code in Rust does the same, except for services that came later.
+
 Every day a [workflow](.github/workflows/sync-9router.yml) looks for a new version of 9Router and opens a pull request with its
-services, models, prices and logos. What was changed here stays. Where the sign-in or the requests of a service have changed as
-well, ROrchestrator runs that JavaScript as it is, in a process of its own that can use the network but no files and no other
-programs. That needs Node.js 22.13 or newer; without it, the older code in Rust goes on and the page of the service says so.
-[What stays in Rust](crates/README.md#code-of-9router) lists the exceptions.
+services, models, prices, logos and code. What was changed here stays. Read the pull request before you merge it: the code runs
+with your rights. [What stays in Rust](crates/README.md#code-of-9router) lists the exceptions.
 
 ## Combos from benchmarks
 

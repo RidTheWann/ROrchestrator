@@ -148,13 +148,7 @@ async fn replay(case: Value) -> Option<String> {
             diff += &format!("  error.{key}: JS {w}, here {g}\n");
         }
     }
-    // Left out on purpose for Claude-format nodes: these requests are not
-    // Claude Code's.
-    let flag = "anthropic-beta: claude-code-20250219,";
-    let node = call.at("provider").text().starts_with("anthropic-compatible-");
-    let mut wanted: Vec<String> = want.at("requests").items().iter().map(|r| common::expected_request(r.text()))
-        .map(|r| if node { r.replace(flag, "anthropic-beta: ") } else { r })
-        .collect();
+    let mut wanted: Vec<String> = want.at("requests").items().iter().map(|r| common::expected_request(r.text())).collect();
     // The original sends the custom API key across origins. Require the same
     // requests except for that leak, including the key on the first request.
     if case.at("name").text().ends_with("to another host") {

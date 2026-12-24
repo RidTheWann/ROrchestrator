@@ -1,37 +1,35 @@
 // Brings what ROrchestrator takes from 9Router (https://github.com/decolua/9router, MIT) up to date:
 // - the tables in `crates/rorchestrator-providers/assets`, without losing what was changed here,
 // - the logos of services,
-// - the engine: its sign-in and request code as one file, for the services where that code is
-//   newer than the Rust code (`crates/rorchestrator-exec/assets/9router`).
+// - the copies of its code in `open-sse-bridge` and `connect-ui`, and the two bundles made of them.
 //
 //   npm ci --ignore-scripts && node sync.mjs [--source <clone>] [--to <commit>] [--summary <file>]
 //
-// It runs code of 9Router, so give it no secrets. Nothing is written when there is no new version.
+// The folders of both bundles need `npm ci --ignore-scripts` as well. It runs code of 9Router, so
+// give it no secrets. Nothing is written when there is no new version.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
-import { build } from "esbuild";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
 const TABLES = path.join(ROOT, "crates/rorchestrator-providers/assets");
-const ENGINE = path.join(ROOT, "crates/rorchestrator-exec/assets/9router");
+const EXEC = path.join(ROOT, "crates/rorchestrator-exec");
+const INFO = path.join(EXEC, "assets/9router/version.json");
+const BRIDGE = path.join(EXEC, "open-sse-bridge");
+const PAGES = path.join(ROOT, "crates/rorchestrator-server/connect-ui");
 const LOGOS = path.join(ROOT, "crates/rorchestrator-server/ui/providers");
 const URL_ = "https://github.com/decolua/9router";
 /** The version that the Rust code was written after. */
 const PORTED = "e6214d74";
-/** Services that stay with the Rust code, and why. Changes to them have to be carried over by hand. */
-const OWN = {
-  codex: "effort levels and stored reasoning of its own", cursor: "its own protocol code",
-  claude: "9Router rewrites requests to look like Claude Code", opencode: "9Router imitates the OpenCode program",
-  "opencode-zen": "9Router imitates the OpenCode program", "mimo-free": "9Router imitates another program", mmf: "9Router imitates another program",
-};
-const own = (id) => OWN[id] || (/-web$|^veo-free$|^devin-cli$/.test(id) ? "a web session, which is used as it is" : "");
+/** Services whose requests the Rust code makes, and why. */
+const OWN = JSON.parse(fs.readFileSync(path.join(EXEC, "assets/9router/own.json"), "utf8"));
+const own = (id) => OWN[id] || (id.endsWith("-web") ? OWN["*-web"] : "");
+/** Code that poses as another program or gets past checks. It is not brought up to date by itself. */
+const BY_HAND = /^open-sse\/(executors|services|utils|lib)\/.*(claude(Cloaking|TlsClient|CliVersion)|executors\/antigravity|antigravity429Guard|executors\/opencode(-zen)?\.js|opencode(TlsClient|Fingerprint)|mimo-free|(chatgpt|deepseek|gemini|grok|muse|perplexity|uc)-web|chatgptWebTools|grokTlsClient|veoaifree|deepseek-pow|webIdentity|browserPool|browserExecutableCheck|obscura|virtualDisplay)/;
 
 const option = (name) => { const i = process.argv.indexOf(name); return i < 0 ? "" : process.argv[i + 1]; };
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "9router-sync-"));
@@ -49,7 +47,7 @@ if (!clone) {
 const git = (...args) => run("git", ["-C", clone, ...args]);
 /** A version is a commit called `# v1.2.3`; what comes after it is unfinished. */
 const newest = () => git("log", "-1", "--format=%H", "-E", "--grep=^#? ?v[0-9]+\\.[0-9]+\\.[0-9]+", "HEAD");
-const before = fs.existsSync(path.join(ENGINE, "engine.json")) ? json(path.join(ENGINE, "engine.json")) : null;
+const before = fs.existsSync(INFO) ? json(INFO) : null;
 const from = git("rev-parse", before?.commit || PORTED), ported = git("rev-parse", PORTED);
 const to = git("rev-parse", option("--to") || newest());
 if (before && from === to) {
@@ -137,82 +135,112 @@ function owners(file) {
   return [];
 }
 const files = git("diff", "--name-only", ported, to, "--", "open-sse/executors", "open-sse/services", "open-sse/shared", "open-sse/utils", "open-sse/config", "open-sse/lib", "src/lib/oauth").split("\n").filter(Boolean);
-const js = new Set(), byHand = {}, common = [];
+const changed = new Set(), byHand = {};
 
-// ---- the engine ----
-
-const find = (base) => ["", ".js", ".mjs", ".json", "/index.js"].map((e) => base + e).find((f) => fs.existsSync(f) && fs.statSync(f).isFile());
-const nothing = { path: path.join(HERE, "nothing.cjs") };
-const plugin = {
-  name: "9router",
-  setup(b) {
-    b.onResolve({ filter: /^(@\/|open-sse\/)/ }, ({ path: p }) => {
-      const file = find(p.startsWith("@/") ? path.join(next, "src", p.slice(2)) : path.join(next, p));
-      return file && place(file);
-    });
-    b.onResolve({ filter: /^\.\.?\// }, ({ path: p, resolveDir }) => {
-      const file = resolveDir.startsWith(next) && find(path.resolve(resolveDir, p));
-      return file ? place(file) : undefined;
-    });
-    // Not used here, and only there as an extra in 9Router.
-    b.onResolve({ filter: /^(got-scraping|wreq-js|better-sqlite3|bun:sqlite|sql\.js|chalk|ora|@aws-sdk\/.+|playwright.*|patchright.*|puppeteer.*)$/ }, () => nothing);
-    // Its packages come from here, in versions that are fixed in package-lock.json.
-    b.onResolve({ filter: /^[^./]/ }, ({ path: p, resolveDir, kind }) => (resolveDir.startsWith(next) && !p.startsWith("node:") ? b.resolve(p, { resolveDir: HERE, kind }) : undefined));
-  },
-};
-function place(file) {
-  const name = path.relative(next, file).replaceAll("\\", "/");
-  if (/^src\/lib\/(db\/|localDb|usageDb|requestDetailsDb)|^src\/models\//.test(name)) return nothing;
-  if (name === "open-sse/services/lazyRuntime.js") return { path: path.join(HERE, "no-loader.mjs") };
-  // The sign-ins only want the proxy settings of it. All of it imports them back, which a bundle cannot start.
-  if (name === "open-sse/index.js") return { path: path.join(next, "open-sse/utils/proxyFetch.js") };
-  return { path: file };
-}
-const license = fs.readFileSync(path.join(next, "LICENSE"), "utf8").trim().replaceAll("*/", "");
-const made = await build({
-  entryPoints: [path.join(HERE, "host.mjs")], bundle: true, platform: "node", format: "esm", target: "node22", minify: true, legalComments: "none", write: false, metafile: true, logLevel: "error", plugins: [plugin],
-  banner: { js: `/* 9Router ${version}, ${URL_}\n\n${license}\n\nwith undici, ajv, jose, uuid, open, node-machine-id and socks-proxy-agent (MIT) */\nimport { createRequire as __r } from "node:module"; const require = __r(import.meta.url);` },
-});
-const code = Buffer.from(made.outputFiles[0].contents);
-const used = new Set(Object.keys(made.metafile.inputs).map((f) => f.replaceAll("\\", "/").split(`${path.basename(next)}/`)[1]).filter(Boolean));
-for (const file of files.filter((f) => used.has(f))) {
-  const of = owners(file);
-  if (!of.length) common.push(file);
-  for (const id of of) {
-    if (own(id)) (byHand[id] ??= []).push(file);
-    else js.add(id);
+for (const file of files) {
+  for (const id of owners(file)) {
+    if (BY_HAND.test(file)) continue;
+    if (own(id) && !file.startsWith("src/lib/oauth/")) (byHand[id] ??= []).push(file);
+    else changed.add(id);
   }
 }
 
-/** Starts the engine the way ROrchestrator does, and returns what it says about its sign-ins. */
+// ---- the copies of its code ----
+
+const COPIES = [
+  // All of `open-sse` is there, of the rest only what is needed.
+  { here: path.join(BRIDGE, "open-sse"), there: "open-sse", all: true },
+  { here: path.join(BRIDGE, "src"), there: "src" },
+  { here: path.join(PAGES, "vendor/open-sse"), there: "open-sse" },
+  { here: path.join(PAGES, "vendor/src"), there: "src" },
+];
+const BUNDLES = [BRIDGE, PAGES];
+const MADE = [path.join(EXEC, "assets/open-sse-bridge.mjs"), path.join(EXEC, "assets/deepseek-pow-worker.mjs"), path.join(ROOT, "crates/rorchestrator-server/ui/connect.js"), path.join(ROOT, "crates/rorchestrator-server/ui/connect.css")];
+const walk = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)])) : []);
+const lines = (file) => { try { return fs.readFileSync(file).toString("latin1").replaceAll("\r\n", "\n"); } catch { return null; } };
+const left = new Set(), kept = [];
+function write(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, Buffer.from(text, "latin1"));
+}
+function copyOver() {
+  for (const { here, there, all } of COPIES) {
+    const names = new Set([...walk(here).map((f) => path.relative(here, f)), ...(all ? walk(path.join(next, there)).map((f) => path.relative(path.join(next, there), f)) : [])]);
+    for (const name of names) {
+      const shown = `${there}/${name.replaceAll("\\", "/")}`;
+      const [base, ours, theirs] = [lines(path.join(old, there, name)), lines(path.join(here, name)), lines(path.join(next, there, name))];
+      if (theirs === base || theirs === ours) continue;
+      if (BY_HAND.test(shown)) left.add(shown);
+      // Changed here, or only here.
+      else if (ours !== base) kept.push(shown);
+      else if (theirs === null) fs.rmSync(path.join(here, name));
+      else write(path.join(here, name), theirs);
+    }
+  }
+}
+/** Builds a bundle. A file that the new version needs as well is brought in, and it is tried again. */
+function bundle(dir) {
+  for (let n = 0; n < 200; n++) {
+    try {
+      return run(process.execPath, ["build.mjs"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (e) {
+      const said = String(e.stderr), found = /Could not resolve "([^"]+)"[\s\S]*?\n\s+(\S.*?):\d+:\d+:/.exec(said);
+      const copy = found && COPIES.find((c) => path.resolve(dir, found[2]).startsWith(c.here + path.sep));
+      const name = copy && (found[1].startsWith("@/") ? `src/${found[1].slice(2)}` : found[1].startsWith("open-sse/") ? found[1] : path.posix.join(copy.there, path.relative(copy.here, path.dirname(path.resolve(dir, found[2]))).replaceAll("\\", "/"), found[1]));
+      const file = name && ["", ".js", ".jsx", ".json", "/index.js"].map((end) => name + end).find((f) => fs.existsSync(path.join(next, f)) && fs.statSync(path.join(next, f)).isFile());
+      const to = file && COPIES.find((c) => c.here.startsWith(dir) && file.startsWith(`${c.there}/`));
+      const place = to && path.join(to.here, file.slice(to.there.length + 1));
+      if (!place || fs.existsSync(place)) throw new Error(said.split("\n").filter((l) => l.includes("ERROR")).slice(0, 5).join("\n") || said.slice(0, 600));
+      write(place, lines(path.join(next, file)));
+    }
+  }
+  throw new Error("Too many files are missing");
+}
+/** Starts the bridge the way ROrchestrator does, and returns what it says about its sign-ins. */
 async function start() {
-  const file = path.join(work, "engine.mjs");
-  fs.writeFileSync(file, code);
-  const [major] = process.versions.node.split(".").map(Number);
-  const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${file}`, ...(major >= 25 ? ["--allow-net"] : []), file], { cwd: work, env: { SystemRoot: process.env.SystemRoot || "" }, stdio: ["pipe", "pipe", "pipe"] });
+  const file = path.join(work, "bridge.mjs");
+  fs.copyFileSync(MADE[0], file);
+  const child = spawn(process.execPath, [file], { cwd: work, env: { SystemRoot: process.env.SystemRoot || "", DATA_DIR: work }, stdio: ["pipe", "pipe", "pipe"] });
   let trouble = "";
   child.stderr.on("data", (d) => (trouble += d));
+  child.stdin.write(JSON.stringify({ version: "0.0.0", folder: work, registry: json(path.join(TABLES, "registry.json")) }) + "\n");
   try {
-    return await new Promise((done, fail) => {
-      createInterface({ input: child.stdout }).once("line", (line) => done(JSON.parse(line).flows));
-      child.once("exit", () => fail(new Error(`The engine does not start: ${trouble.slice(0, 2000)}`)));
-      setTimeout(() => fail(new Error("The engine does not answer")), 30_000).unref();
+    const port = await new Promise((done, fail) => {
+      createInterface({ input: child.stdout }).on("line", (line) => line.startsWith("READY ") && done(line.slice(6)));
+      child.once("exit", () => fail(new Error(`The bridge does not start: ${trouble.slice(0, 2000)}`)));
+      setTimeout(() => fail(new Error("The bridge does not answer")), 30_000).unref();
     });
+    const answer = await fetch(`http://127.0.0.1:${port}/call`, { method: "POST", body: JSON.stringify({ call: "flows", args: {} }) });
+    return (await answer.json()).done;
   } finally {
     child.kill();
   }
 }
-const flows = await start();
+
+// When the new code does not fit, the old one stays and a person has to look.
+const safe = path.join(work, "safe");
+const places = [...COPIES.map((c) => c.here), ...MADE];
+places.forEach((p, i) => fs.cpSync(p, path.join(safe, String(i)), { recursive: true }));
+let flows = before?.flows ?? {}, trouble = "";
+try {
+  copyOver();
+  BUNDLES.forEach(bundle);
+  flows = await start();
+} catch (e) {
+  trouble = e.message;
+  places.forEach((p, i) => { fs.rmSync(p, { recursive: true, force: true }); fs.cpSync(path.join(safe, String(i)), p, { recursive: true }); });
+  changed.clear();
+}
 const added = ids.filter((id) => !before_.has(id));
 const info = {
-  version, commit: to, ported, js: [...js].sort(), new: added.filter((id) => js.has(id)),
-  // How a service signs in that the Rust code has never heard of.
-  flows: Object.fromEntries(added.filter((id) => js.has(id) && flows[id]).map((id) => [id, flows[id]])),
-  sha256: createHash("sha256").update(code).digest("hex"),
+  version, commit: to, ported,
+  // The JavaScript of these is newer than the Rust code; there is no Rust code for the second.
+  newer: [...changed].sort(),
+  only: added.filter((id) => changed.has(id)),
+  // How each service signs in.
+  flows,
 };
-fs.mkdirSync(ENGINE, { recursive: true });
-fs.writeFileSync(path.join(ENGINE, "engine.mjs.gz"), gzipSync(code, { level: 9 }));
-fs.writeFileSync(path.join(ENGINE, "engine.json"), JSON.stringify(info, null, 1) + "\n");
+fs.writeFileSync(INFO, JSON.stringify(info, null, 1) + "\n");
 
 // ---- what a person has to know ----
 
@@ -228,8 +256,8 @@ const summary = `Takes over [9Router ${version}](${URL_}/compare/${from.slice(0,
 
 - Services: ${registry.length}${added.length ? `, new since the Rust code: ${names(added)}` : ""}
 - Models: ${plus.length} new, ${minus.length} gone. Logos: ${logos}
-- Sign-in and requests in JavaScript: ${info.js.length ? names(info.js) : "none, the Rust code is up to date"}
-${list("Addresses that are new. Accounts can be sent there, so look at each one", newHosts.map(code_))}${list("To carry over by hand, because the Rust code has something of its own", Object.entries(byHand).map(([id, f]) => `${id} (${own(id)}): ${f.map(code_).join(", ")}`))}${list("Changed code that several services share. The Rust code may need the same", common.map(code_))}${list("Changed here and in 9Router; what is here stayed", conflicts.map(code_))}${list("Logos that were left out, because they are more than a picture", refused.map(code_))}${list("New models", plus.map(code_))}${list("Gone models", minus.map(code_))}`;
+- Changed sign-ins and requests: ${changed.size ? names([...changed].sort()) : "none"}
+${trouble ? `\n**The code of the new version does not fit into the bundles. It stayed as it was; only tables and logos are new**\n\n\`\`\`\n${trouble.replaceAll("`", "'").slice(0, 1500)}\n\`\`\`\n` : ""}${list("Addresses that are new. Accounts can be sent there, so look at each one", newHosts.map(code_))}${list("Changed in 9Router and not taken over: this code poses as another program or gets past checks. Whether to carry it over is up to you", [...left].sort().map(code_))}${list("The Rust code makes the requests of these. Look whether it has to follow", Object.entries(byHand).map(([id, f]) => `${id} (${own(id)}): ${f.map(code_).join(", ")}`))}${list("Changed here and in 9Router; what is here stayed", [...conflicts, ...new Set(kept)].map(code_))}${list("Logos that were left out, because they are more than a picture", refused.map(code_))}${list("New models", plus.map(code_))}${list("Gone models", minus.map(code_))}`;
 if (option("--summary")) fs.writeFileSync(option("--summary"), summary);
 console.log(summary);
 process.exit(0);

@@ -3,6 +3,7 @@
 //! everything else on to the real host. Connections for other tools are passed on
 //! unopened, and unknown names are refused. Nothing of a request is logged.
 
+use super::antigravity_ide_version;
 use super::ca::Ca;
 use super::kiro;
 use super::tools::{self, Tool};
@@ -241,7 +242,7 @@ impl Proxy {
             let has_body = !req.body().is_end_stream();
             let (parts, body) = req.into_parts();
             let body = has_body.then(|| reqwest::Body::wrap_stream(Body::new(body).into_data_stream()));
-            return self.pass_on(host, &parts, body).await;
+            return self.pass_on(host, &parts, &parts.headers, body).await;
         }
         let (parts, body) = req.into_parts();
         let Ok(body) = to_bytes(Body::new(body), *crate::MAX_BODY).await else {
@@ -252,12 +253,21 @@ impl Proxy {
         let mapped = model.and_then(|model| tool.mapped(&model, &(self.config.aliases)(tool.id)));
         match (sent, mapped) {
             (Some(sent), Some(model)) => self.ask_gateway(tool, &parts, sent, &model).await,
-            _ => self.pass_on(host, &parts, Some(body.into())).await,
+            _ if tool.id == "antigravity" => {
+                let req_url = parts.uri.path_and_query().map_or("", |p| p.as_str());
+                let ov = antigravity_ide_version::apply_antigravity_ide_version_override(
+                    body,
+                    &parts.headers,
+                    req_url,
+                );
+                self.pass_on(host, &parts, &ov.headers, Some(ov.body.into())).await
+            }
+            _ => self.pass_on(host, &parts, &parts.headers, Some(body.into())).await,
         }
     }
 
     /// The request as it is, to the real host.
-    async fn pass_on(&self, host: &'static str, parts: &http::request::Parts, body: Option<reqwest::Body>) -> Response {
+    async fn pass_on(&self, host: &'static str, parts: &http::request::Parts, headers: &HeaderMap, body: Option<reqwest::Body>) -> Response {
         let Some(client) = self.upstream(host).await else {
             return failure(StatusCode::BAD_GATEWAY, "Cannot find the address of the host");
         };
@@ -267,7 +277,7 @@ impl Proxy {
             port => format!(":{port}"),
         };
         let mut req = client.request(parts.method.clone(), format!("https://{host}{port}{path}"));
-        req = req.headers(end_to_end(&parts.headers));
+        req = req.headers(end_to_end(headers));
         if let Some(body) = body {
             req = req.body(body);
         }

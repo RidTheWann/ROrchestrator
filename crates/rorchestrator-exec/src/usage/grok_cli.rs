@@ -5,8 +5,9 @@ use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use jsval::num::round;
 use jsval::{JsMut, js_string, or, re};
 
-/// `config/grokCli.js`: older versions are turned away.
-const VERSION: &str = "1.0.44";
+use rorchestrator_providers::grok_cli::{
+    GROK_CLI_CLIENT_IDENTIFIER, GROK_CLI_USER_AGENT, GROK_CLI_VERSION,
+};
 
 /// A protobuf number: `{val: n}`, or plain.
 fn unwrap(v: &Value) -> Option<f64> {
@@ -17,10 +18,10 @@ fn headers(access: &str, data: &Value) -> Value {
     let mut h = json!({
         "Authorization": format!("Bearer {access}"),
         "Accept": "application/json",
-        "User-Agent": format!("grok-shell/{VERSION} (linux; x86_64)"),
+        "User-Agent": GROK_CLI_USER_AGENT,
         "x-xai-token-auth": "xai-grok-cli",
-        "x-grok-client-identifier": "grok-shell",
-        "x-grok-client-version": VERSION,
+        "x-grok-client-identifier": GROK_CLI_CLIENT_IDENTIFIER,
+        "x-grok-client-version": GROK_CLI_VERSION,
         "x-grok-client-mode": "headless",
     });
     for (name, value) in [("x-email", data.at("email")), ("x-userid", first_truthy(data, &["userId", "principalId"]))] {

@@ -11,11 +11,10 @@ use jsval::{Js, JsMut, Value, env, js_string, json, num, obj, slice16, to_number
 use rorchestrator_exec::attribution::kimi_headers;
 use rorchestrator_exec::http::{Redirect, Request, Response};
 use rorchestrator_providers::data::{provider_config, provider_oauth};
+use rorchestrator_providers::grok_cli::{GROK_CLI_PAGER_USER_AGENT, GROK_CLI_VERSION};
 use std::time::Duration;
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
-const GROK_VERSION: &str = "1.0.44";
-const GROK_USER_AGENT: &str = "grok-pager/1.0.44 grok-shell/1.0.44 (linux; x86_64)";
 const MUSE_KEY_URL: &str = "https://api.meta.ai/muse-code/key";
 
 /// `requestDeviceCode`
@@ -32,7 +31,7 @@ pub async fn request(key: &str, challenge: &str) -> Result<Value> {
                 ("scope", c.at("scope").text()),
                 ("referrer", c.at("referrer").text()),
             ];
-            let headers = form_headers(json!({"User-Agent": GROK_USER_AGENT}));
+            let headers = form_headers(json!({"User-Agent": GROK_CLI_PAGER_USER_AGENT}));
             start(c, headers, &params, "Grok CLI device code request failed").await
         }
         "muse" => {
@@ -134,7 +133,7 @@ pub async fn poll(key: &str, device_code: &str, verifier: &Value, extra: &Value)
             Ok(Poll::new(ok, unread_json(response).await?))
         }
         "grok-cli" | "muse" => {
-            let own = if key == "muse" { json!({"x-api-version": "1.0.0"}) } else { json!({"User-Agent": GROK_USER_AGENT}) };
+            let own = if key == "muse" { json!({"x-api-version": "1.0.0"}) } else { json!({"User-Agent": GROK_CLI_PAGER_USER_AGENT}) };
             let response = ask(c, form_headers(own), &grant(c.at("clientId").text())).await?;
             let ok = response.ok();
             let data = unread_json(response).await?;
@@ -205,9 +204,9 @@ pub async fn post_exchange(key: &str, tokens: &Value) -> Result<Value> {
             let headers = json!({
                 "Authorization": bearer,
                 "Accept": JSON,
-                "User-Agent": GROK_USER_AGENT,
+                "User-Agent": GROK_CLI_PAGER_USER_AGENT,
                 "x-xai-token-auth": "xai-grok-cli",
-                "x-grok-client-version": GROK_VERSION,
+                "x-grok-client-version": GROK_CLI_VERSION,
             });
             Ok(match call(Request::get("https://cli-chat-proxy.grok.com/v1/user", headers)).await {
                 Ok(r) if r.ok() => r.json().await.unwrap_or_default(),

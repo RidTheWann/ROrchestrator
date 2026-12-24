@@ -25,3 +25,7 @@
 .ref .modal-panel{font-weight:400;text-align:left;white-space:normal}
 .spin{animation:spin 1s linear infinite}
 @media(prefers-reduced-motion:reduce){.spin{animation-duration:3s}}
+#connect-root{min-width:0;width:100%}
+#connect-root .lg-glass-strong,[data-connect-portal] .lg-glass-strong{background:var(--color-surface);border:1px solid var(--color-border);box-shadow:var(--lift)}
+#connect-root .lg-scrim,[data-connect-portal] .lg-scrim{background:rgba(0,0,0,.45);backdrop-filter:blur(4px)}
+#connect-root .custom-scrollbar,[data-connect-portal] .custom-scrollbar{scrollbar-width:thin;scrollbar-color:var(--color-border) transparent}
