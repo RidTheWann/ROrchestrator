@@ -557,6 +557,7 @@ fn client(
     Ok(c)
 }
 
+#[allow(dead_code)]
 pub(crate) fn extra_ca() -> &'static [reqwest::Certificate] {
     &EXTRA_CA
 }

@@ -1,23 +1,24 @@
-//! Claude Code wire-faithful HTTP client for `api.anthropic.com`
+//! Claude Code wire-faithful BoringSSL HTTP client for `api.anthropic.com`
 //! (port of `open-sse/services/claudeTlsClient.js`).
 //!
-//! Uses rustls + HTTP/1.1 via `reqwest` (no BoringSSL/wreq-js build dependency
-//! on this host). Preserves the captured Claude Code 2.1.337 TLS parameter
-//! constants, exact header order & canonical casing, bounded proxy-keyed pool
-//! (max 8), live streaming response body, certificate-error fallback, and
-//! `RORCHESTRATOR_OFFLINE=1` gate.
+//! Uses `wreq` (BoringSSL) to replay the captured Claude Code 2.1.337 TLS ClientHello
+//! (cipher list, curves, signature algorithms, extension permutation, ALPN HTTP/1.1)
+//! and `OrigHeaderMap` to write headers in Claude Code's exact order and canonical casing.
 
-use crate::http::{ExecError, Response, allowed_offline, extra_ca, normalize_socks};
+use crate::http::{ExecError, Response, allowed_offline, normalize_socks};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
 use jsval::re;
-use reqwest::{Client, Url};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
+use wreq::header::OrigHeaderMap;
+use wreq::tls::{AlpnProtocol, ExtensionType, TlsOptions, TlsVersion};
+use reqwest::Url;
+use wreq::{Client, Proxy};
 
 /// Captured cipher list of Claude Code 2.1.337 → `api.anthropic.com`.
 pub const CLAUDE_CODE_CIPHER_LIST: &str = concat!(
@@ -40,7 +41,23 @@ pub const CLAUDE_CODE_CIPHER_LIST: &str = concat!(
     "AES256-SHA",
 );
 
+pub const CLAUDE_CODE_SIGALGS_LIST: &str = concat!(
+    "ecdsa_secp256r1_sha256:",
+    "rsa_pss_rsae_sha256:",
+    "rsa_pkcs1_sha256:",
+    "ecdsa_secp384r1_sha384:",
+    "rsa_pss_rsae_sha384:",
+    "rsa_pkcs1_sha384:",
+    "rsa_pss_rsae_sha512:",
+    "rsa_pkcs1_sha512:",
+    "ed25519:",
+    "ecdsa_secp521r1_sha512:",
+    "rsa_pkcs1_sha1",
+);
+
 pub const CLAUDE_CODE_CURVES_LIST: &str = "X25519MLKEM768:X25519:P-256:P-384";
+pub const CLAUDE_CODE_EXTENSION_PERMUTATION: &[u16] =
+    &[0, 23, 65281, 10, 11, 35, 16, 5, 13, 18, 51, 45, 43];
 pub const CLAUDE_CODE_ACCEPT_ENCODING: &str = "gzip, deflate, br, zstd";
 
 /// Claude Code 2.1.337 `/v1/messages` header order and canonical casing.
@@ -120,6 +137,32 @@ fn proxy_key(proxy_url: &str) -> String {
     }
 }
 
+fn claude_tls_options() -> TlsOptions {
+    let perm: Vec<ExtensionType> = CLAUDE_CODE_EXTENSION_PERMUTATION
+        .iter()
+        .copied()
+        .map(ExtensionType::from)
+        .collect();
+    TlsOptions::builder()
+        .alpn_protocols([AlpnProtocol::HTTP1])
+        .grease_enabled(false)
+        .permute_extensions(false)
+        .enable_ocsp_stapling(true)
+        .enable_signed_cert_timestamps(true)
+        .enable_ech_grease(false)
+        .session_ticket(true)
+        .pre_shared_key(true)
+        .psk_dhe_ke(true)
+        .renegotiation(true)
+        .min_tls_version(TlsVersion::TLS_1_2)
+        .max_tls_version(TlsVersion::TLS_1_3)
+        .curves_list(CLAUDE_CODE_CURVES_LIST)
+        .cipher_list(CLAUDE_CODE_CIPHER_LIST)
+        .sigalgs_list(CLAUDE_CODE_SIGALGS_LIST)
+        .extension_permutation(perm)
+        .build()
+}
+
 /// Order + canonicalize headers the way Claude Code writes them; unknown headers follow in order.
 pub fn order_claude_headers(headers: &Value, url: &str, body_len: Option<usize>) -> Vec<(String, String)> {
     let mut by_name: IndexMap<String, (String, String)> = IndexMap::new();
@@ -170,8 +213,9 @@ fn load_transport(proxy_url: &str, fresh: bool) -> Result<Client, ExecError> {
     let mut builder = Client::builder()
         .no_proxy()
         .http1_only()
+        .tls_options(claude_tls_options())
         .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(wreq::redirect::Policy::none())
         .pool_idle_timeout(if fresh {
             Duration::ZERO
         } else {
@@ -180,12 +224,9 @@ fn load_transport(proxy_url: &str, fresh: bool) -> Result<Client, ExecError> {
     if fresh {
         builder = builder.pool_max_idle_per_host(0);
     }
-    for cert in extra_ca() {
-        builder = builder.add_root_certificate(cert.clone());
-    }
     let trimmed = proxy_url.trim();
     if !trimmed.is_empty() {
-        let proxy = reqwest::Proxy::all(normalize_socks(trimmed))
+        let proxy = Proxy::all(normalize_socks(trimmed))
             .map_err(|_| ExecError::new("Invalid proxy URL for Claude TLS client"))?;
         builder = builder.proxy(proxy);
     }
@@ -201,7 +242,7 @@ fn load_transport(proxy_url: &str, fresh: bool) -> Result<Client, ExecError> {
     Ok(client)
 }
 
-/// Send a request to `api.anthropic.com` with Claude Code header ordering and live streaming.
+/// Send a request to `api.anthropic.com` with Claude Code BoringSSL ClientHello & header order.
 pub async fn claude_tls_fetch(
     url: &str,
     method: &str,
@@ -215,22 +256,26 @@ pub async fn claude_tls_fetch(
     allowed_offline(offline_target)?;
 
     let client = load_transport(proxy_trimmed, fresh)?;
-    let parsed_method = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
+    let parsed_method = http::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
         .map_err(|_| ExecError::new(format!("Invalid HTTP method: {method}")))?;
     let ordered = order_claude_headers(headers, url, body.as_ref().map(Bytes::len));
     let mut hdrs = HeaderMap::new();
+    let mut orig = OrigHeaderMap::with_capacity(ordered.len());
     for (name, val) in ordered {
         let lower = name.to_ascii_lowercase();
-        // Let reqwest manage Host/Content-Length/Connection framing accurately.
+        orig.insert(name);
         if matches!(lower.as_str(), "host" | "content-length" | "connection") {
             continue;
         }
-        if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(lower.as_bytes()), HeaderValue::from_str(val.trim())) {
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(lower.as_bytes()),
+            HeaderValue::from_str(val.trim()),
+        ) {
             hdrs.insert(hn, hv);
         }
     }
 
-    let mut req = client.request(parsed_method, url).headers(hdrs);
+    let mut req = client.request(parsed_method, url).headers(hdrs).orig_headers(orig);
     if let Some(b) = body {
         req = req.body(b);
     }
@@ -242,9 +287,7 @@ pub async fn claude_tls_fetch(
     {
         resp_headers.insert(HeaderName::from_static("x-9r-proxy-via"), hv);
     }
-    let stream = res
-        .bytes_stream()
-        .map(|chunk| chunk.map_err(|e| e.to_string()));
+    let stream = res.bytes_stream().map(|chunk| chunk.map_err(|e| e.to_string()));
     Ok(Response {
         status,
         headers: resp_headers,
@@ -283,5 +326,11 @@ mod tests {
         assert!(is_claude_tls_cert_error("self-signed certificate in chain"));
         assert!(is_claude_tls_cert_error("UnknownIssuer"));
         assert!(!is_claude_tls_cert_error("connection reset by peer"));
+    }
+
+    #[test]
+    fn builds_boringssl_pooled_and_fresh_clients() {
+        assert!(load_transport("", false).is_ok());
+        assert!(load_transport("", true).is_ok());
     }
 }

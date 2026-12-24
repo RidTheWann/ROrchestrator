@@ -82,8 +82,9 @@ cargo test --locked --workspace
 
 ### Provider registry & executors (`rorchestrator-providers`, `rorchestrator-exec`)
 - Provider, model, capability, pricing, and CodeBuddy metadata live in `crates/rorchestrator-providers/assets/{providers,registry,capabilities,pricing,codebuddy}.json`, paired with Rust helpers in `crates/rorchestrator-providers/src/`.
-- Wire-ordered TLS clients (`claude_tls_client.rs`, `grok_tls_client.rs`, `opencode_tls_client.rs`) use `rustls` + HTTP/1.1 via `reqwest` (no BoringSSL/native `perl`/`nasm`/`libclang` build dependency on Windows), preserving header ordering, pooling, proxy support, certificate-error fallback, and the `RORCHESTRATOR_OFFLINE=1` gate.
-- Web executors use `crates/rorchestrator-exec/src/browser.rs`, which drives local Chrome/Edge directly over CDP (no Playwright/Obscura/Xvfb runtime).
+- Wire-ordered TLS clients (`claude_tls_client.rs`, `grok_tls_client.rs`, `opencode_tls_client.rs`) use native **BoringSSL** via `wreq` + `wreq-util` (`Chrome146` macOS emulation for Grok, captured Claude Code 2.1.337 TLS options + `OrigHeaderMap` wire header ordering/casing for Claude, verbatim cipher list for OpenCode), with proxy support, certificate-error fallback, and the `RORCHESTRATOR_OFFLINE=1` gate. Building from source requires `cmake`, `perl`, `nasm`, and `libclang`/LLVM (on Windows with Strawberry Perl, exclude `C:\Strawberry\c\bin` from `PATH` so MSVC `cl.exe` is used).
+- Native Rust is the default for all requests, sign-ins, and refreshes, including `trae`, `windsurf`, and `devin-cli` (with a pure-Rust `--internal-devin-mcp` stdio bridge). The optional JS sidecar (`js_bridge.rs`) is opt-in only via `RO_JS_BRIDGE=1`.
+- Web executors use `crates/rorchestrator-exec/src/browser.rs`, which drives local Chrome/Edge directly over CDP and automatically spawns `Xvfb` on headless Linux for headed login windows.
 
 ### Persistence (`rorchestrator-db`)
 State is stored in SQLite under `crates/rorchestrator-db/src/` (`driver.rs`, `schema.rs`, `migrate.rs`, and per-entity modules such as `connections.rs`, `combos.rs`, `api_keys.rs`, `settings.rs`, `usage.rs`, `request_details.rs`, `proxy_pools.rs`, `nodes.rs`).

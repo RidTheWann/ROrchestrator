@@ -99,6 +99,59 @@ pub struct Browser {
     temporary: Option<PathBuf>,
 }
 
+#[cfg(target_os = "linux")]
+const MISSING_DISPLAY_MESSAGE: &str =
+    "Missing X server or $DISPLAY: a headed browser needs a display. Install Xvfb (apt-get install xvfb) or run with xvfb-run.";
+
+#[cfg(target_os = "linux")]
+static XVFB: LazyLock<tokio::sync::Mutex<Option<(tokio::process::Child, String)>>> =
+    LazyLock::new(Default::default);
+
+#[cfg(target_os = "linux")]
+async fn ensure_virtual_display() -> Result<Option<String>> {
+    let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    if has_display {
+        return Ok(None);
+    }
+    let mut guard = XVFB.lock().await;
+    if let Some((child, display)) = guard.as_mut()
+        && matches!(child.try_wait(), Ok(None))
+    {
+        return Ok(Some(display.clone()));
+    }
+    let mut cmd = tokio::process::Command::new("Xvfb");
+    cmd.args(["-screen", "0", "1280x1024x24", "-nolisten", "tcp", ":99"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ExecError::new(format!("{MISSING_DISPLAY_MESSAGE} ({e})")))?;
+    let probe = tokio::time::Instant::now();
+    while probe.elapsed() < Duration::from_secs(5) {
+        if let Ok(Some(_)) = child.try_wait() {
+            return Err(ExecError::new(format!("{MISSING_DISPLAY_MESSAGE} (Xvfb exited)")));
+        }
+        if Path::new("/tmp/.X11-unix/X99").exists() {
+            let display = ":99".to_string();
+            *guard = Some((child, display.clone()));
+            return Ok(Some(display));
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    let _ = child.kill().await;
+    Err(ExecError::new(format!("{MISSING_DISPLAY_MESSAGE} (Xvfb start timeout)")))
+}
+
+#[cfg(target_os = "linux")]
+async fn stop_virtual_display() {
+    if let Some((mut child, _)) = XVFB.lock().await.take() {
+        let _ = child.kill().await;
+    }
+}
+
 impl Browser {
     /// With `profile` a window opens and its sign-ins stay in that directory.
     pub async fn launch(profile: Option<&Path>) -> Result<Arc<Browser>> {
@@ -116,6 +169,11 @@ impl Browser {
         command.args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-component-update", "--disable-background-networking"]);
         if temporary.is_some() {
             command.args(["--headless=new", "--mute-audio"]);
+        } else {
+            #[cfg(target_os = "linux")]
+            if let Some(display) = ensure_virtual_display().await? {
+                command.env("DISPLAY", display);
+            }
         }
         command.arg("about:blank").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
         let child = command.spawn().map_err(failed)?;
@@ -272,6 +330,8 @@ pub async fn shutdown() {
     if let Some(browser) = SHARED.lock().await.take() {
         browser.close().await;
     }
+    #[cfg(target_os = "linux")]
+    stop_virtual_display().await;
 }
 
 /// One tab. Its cookies and data go with it.

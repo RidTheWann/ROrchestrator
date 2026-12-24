@@ -20,6 +20,7 @@ pub mod deepseek_web;
 pub mod default;
 #[allow(dead_code)]
 mod delegated;
+pub mod devin_cli;
 pub mod gemini_web;
 pub mod github;
 pub mod google;
@@ -45,10 +46,12 @@ pub mod qoder_queue;
 pub mod qoder_sign;
 pub mod qoder_sse;
 pub mod small;
+pub mod trae;
 pub mod uc_web;
 pub mod veoaifree_web;
 pub mod web;
 pub mod web_tools;
+pub mod windsurf;
 pub mod xiaomi_mimo;
 pub mod zed;
 
@@ -117,7 +120,7 @@ const NOT_HERE: &[&str] = &[];
 pub fn is_native(provider: &str) -> bool {
     is_openai_compatible(provider)
         || is_anthropic_compatible(provider)
-        || matches!(provider, "veoaifree-web" | "veo-free")
+        || matches!(provider, "veoaifree-web" | "veo-free" | "trae" | "windsurf" | "devin-cli")
         || (rorchestrator_providers::data::provider_config(provider).truthy()
             && (!provider.ends_with("-web") || web::SERVED.contains(&provider))
             && !NOT_HERE.contains(&provider))
@@ -139,6 +142,11 @@ pub fn runs_here(provider: &str, model: &str, credentials: &Value) -> bool {
         "antigravity" | "google-ai-plan" | "grok-cli" | "claude" | "cursor" => {
             credentials.at("accessToken").non_empty().is_some()
         }
+        "trae" | "windsurf" => {
+            credentials.at("accessToken").non_empty().is_some()
+                || credentials.at("apiKey").non_empty().is_some()
+        }
+        "devin-cli" => true,
         "opencode-zen" => opencode_zen::runs_here(model, credentials),
         _ => is_native(provider),
     }
@@ -198,6 +206,7 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
         "commandcode" => return commandcode::execute(req).await,
         "cursor" => return cursor::execute(req).await,
         "deepseek-web" => return Ok(deepseek_web::execute(req).await),
+        "devin-cli" => return devin_cli::execute(req).await,
         "gemini-web" => return Ok(gemini_web::execute(req).await),
         "grok-cli" => return grok_cli::execute(&mut req).await,
         "grok-web" => return Ok(grok_web::execute(req).await),
@@ -205,8 +214,10 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
         "muse-web" => return Ok(muse_web::execute(req).await),
         "opencode" => return opencode::execute(req).await,
         "perplexity-web" => return Ok(perplexity_web::execute(req).await),
+        "trae" => return trae::execute(req).await,
         "uc-web" => return Ok(uc_web::execute(req).await),
         "veoaifree-web" | "veo-free" => return Ok(veoaifree_web::execute(req).await),
+        "windsurf" => return windsurf::execute(req).await,
         "github" => return github::execute(&req).await,
         "kiro" => return kiro::execute(req).await,
         "minimax-code" | "minimax-code-global" => return minimax_code::execute(req).await,
@@ -310,6 +321,9 @@ fn build_url(req: &ExecRequest) -> Result<String, ExecError> {
         "gemini-cli" => google::gemini_cli_url(default::config("gemini-cli"), req.stream),
         "ollama-local" => small::ollama_local_url(&req.credentials),
         "xiaomi-tokenplan" => small::xiaomi_tokenplan_url(&req.credentials),
+        "trae" => trae::base_url(),
+        "windsurf" => windsurf::WS_CHAT_URL.to_string(),
+        "devin-cli" => devin_cli::DEVIN_ACP_URL.to_string(),
         p => {
             let own = match p {
                 "mimo-free" | "mmf" => Some(mimo_free::CHAT_URL.to_string()),
@@ -339,6 +353,9 @@ fn build_headers(req: &ExecRequest, body: &Value, url: &str) -> Value {
         "kiro" => kiro::headers(&req.credentials, url),
         "antigravity" => antigravity::build_headers(&req.credentials, req.stream),
         "google-ai-plan" => interactions::build_headers(&req.credentials),
+        "trae" => trae::build_headers(&req.credentials, req.stream),
+        "windsurf" => windsurf::build_headers(&req.credentials),
+        "devin-cli" => jsval::json!({}),
         "grok-cli" => grok_cli::build_headers(&req.credentials, req.stream, &req.model, body),
         "azure" => small::azure_headers(config, &req.credentials, req.stream),
         "codex" => codex::build_headers(
@@ -384,7 +401,7 @@ fn transform_request(req: &mut ExecRequest) -> Value {
     match provider {
         // Cursor's is binary and Qoder's needs the account's model list; a
         // preview shows what they are made of.
-        "azure" | "chatgpt" | "cursor" | "qoder" | "qoder-cn" => return req.body.clone(),
+        "azure" | "chatgpt" | "cursor" | "qoder" | "qoder-cn" | "trae" | "windsurf" | "devin-cli" => return req.body.clone(),
         "kiro" => return kiro::request(req),
         "antigravity" => return antigravity::transform_request(req),
         "codebuddy-cn" => return codebuddy_cn::transform_request(req),
@@ -433,7 +450,7 @@ fn transform_request(req: &mut ExecRequest) -> Value {
 
 /// `executor.noAuth`: a 401 is final, there is nothing to refresh.
 pub fn no_auth(provider: &str) -> bool {
-    default::config(provider).at("noAuth").truthy()
+    provider == "devin-cli" || default::config(provider).at("noAuth").truthy()
 }
 
 /// `executor.refreshCredentials(credentials, log, proxyOptions)`. Only

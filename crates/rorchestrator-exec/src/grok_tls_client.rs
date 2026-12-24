@@ -1,17 +1,19 @@
-//! TLS client for grok.com (`open-sse/services/grokTlsClient.js`).
+//! BoringSSL TLS-impersonating HTTP client for grok.com (`open-sse/services/grokTlsClient.js`).
 //!
-//! Uses rustls + HTTP/2+HTTP/1.1 ALPN via `reqwest` (no BoringSSL/wreq-js build
-//! dependency on this host). Buffers responses as raw bytes so binary assets
-//! (JPEG/MP4) are never corrupted by UTF-8 decoding.
+//! Uses `wreq` + `wreq-util` (`Chrome146` on `MacOS`) so Cloudflare Enterprise sees a
+//! real Chrome BoringSSL TLS + HTTP/2 fingerprint. Buffers responses as raw bytes so
+//! binary assets (JPEG/MP4) are never corrupted by UTF-8 decoding.
 
-use crate::http::{ExecError, Request, Response, allowed_offline, extra_ca, fetch, normalize_socks, once, resolve_proxy_url};
+use crate::http::{ExecError, Request, Response, allowed_offline, fetch, normalize_socks, once, resolve_proxy_url};
 use bytes::Bytes;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use jsval::{Js, re};
-use reqwest::{Client, Url};
 use serde_json::Value;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
+use reqwest::Url;
+use wreq::{Client, Proxy};
+use wreq_util::{Emulation, Platform, Profile};
 
 pub const GROK_TLS_BROWSER: &str = "chrome_146";
 pub const GROK_TLS_OS: &str = "macos";
@@ -33,15 +35,17 @@ fn load_session(proxy_url: &str) -> Result<Client, ExecError> {
     {
         return Ok(client.clone());
     }
+    let emulation = Emulation::builder()
+        .profile(Profile::Chrome146)
+        .platform(Platform::MacOS)
+        .build();
     let mut builder = Client::builder()
         .no_proxy()
+        .emulation(emulation)
         .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::limited(20));
-    for cert in extra_ca() {
-        builder = builder.add_root_certificate(cert.clone());
-    }
+        .redirect(wreq::redirect::Policy::limited(20));
     if !proxy_url.is_empty() {
-        let proxy = reqwest::Proxy::all(normalize_socks(proxy_url))
+        let proxy = Proxy::all(normalize_socks(proxy_url))
             .map_err(|_| ExecError::new("Invalid proxy URL for Grok TLS client"))?;
         builder = builder.proxy(proxy);
     }
@@ -52,7 +56,7 @@ fn load_session(proxy_url: &str) -> Result<Client, ExecError> {
     Ok(client)
 }
 
-/// Fetch through the cached TLS session, buffering raw bytes (binary-safe).
+/// Fetch through the cached Chrome 146 macOS BoringSSL session, buffering raw bytes (binary-safe).
 pub async fn grok_tls_fetch(
     url: &str,
     method: &str,
@@ -92,7 +96,7 @@ pub async fn grok_tls_fetch(
     allowed_offline(offline_target)?;
 
     let session = load_session(&proxy_url)?;
-    let parsed_method = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
+    let parsed_method = http::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
         .map_err(|_| ExecError::new(format!("Invalid HTTP method: {method}")))?;
     let mut hdrs = HeaderMap::new();
     for (k, v) in headers.as_object().into_iter().flatten() {
@@ -134,5 +138,10 @@ mod tests {
         assert!(is_cloudflare_challenge("Attention Required! | Cloudflare"));
         assert!(is_cloudflare_challenge("cf-mitigated: challenge"));
         assert!(!is_cloudflare_challenge("{\"result\":{}}"));
+    }
+
+    #[test]
+    fn builds_chrome146_macos_boringssl_client() {
+        assert!(load_session("").is_ok());
     }
 }

@@ -1,19 +1,22 @@
-//! TLS client for opencode.ai's free tier (`open-sse/services/opencodeTlsClient.js`).
+//! BoringSSL TLS-impersonating HTTP client for opencode.ai's free tier
+//! (`open-sse/services/opencodeTlsClient.js`).
 //!
-//! Uses rustls + HTTP/2+HTTP/1.1 ALPN via `reqwest` (no BoringSSL/wreq-js build
-//! dependency on this host). Preserves the exact cipher list constant, proxy-keyed
-//! bounded session cache (evicting oldest above 8), live streaming response body,
-//! credential-stripping `x-9r-proxy-via` header, and `RORCHESTRATOR_OFFLINE=1` gate.
+//! Uses `wreq` (BoringSSL) with the verbatim Bun/Chrome-family cipher list so the
+//! upstream JA4 cipher hash matches `5b57614c22b0`. Preserves the proxy-keyed bounded
+//! session cache (max 8), live streaming response body, credential-stripping
+//! `x-9r-proxy-via` header, and `RORCHESTRATOR_OFFLINE=1` gate.
 
-use crate::http::{ExecError, Response, allowed_offline, extra_ca, normalize_socks};
+use crate::http::{ExecError, Response, allowed_offline, normalize_socks};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
-use reqwest::{Client, Url};
 use serde_json::Value;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
+use wreq::tls::TlsOptions;
+use reqwest::Url;
+use wreq::{Client, Proxy};
 
 /// BoringSSL/Chrome-family cipher list in the order Bun sends it.
 pub const OPENCODE_CIPHER_LIST: &str = concat!(
@@ -61,16 +64,17 @@ pub fn normalize_proxy_key(proxy_url: &str) -> String {
 }
 
 fn build_session(proxy_url: &str) -> Result<Client, ExecError> {
+    let tls = TlsOptions::builder()
+        .cipher_list(OPENCODE_CIPHER_LIST)
+        .build();
     let mut builder = Client::builder()
         .no_proxy()
+        .tls_options(tls)
         .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::limited(20));
-    for cert in extra_ca() {
-        builder = builder.add_root_certificate(cert.clone());
-    }
+        .redirect(wreq::redirect::Policy::limited(20));
     let trimmed = proxy_url.trim();
     if !trimmed.is_empty() {
-        let proxy = reqwest::Proxy::all(normalize_socks(trimmed))
+        let proxy = Proxy::all(normalize_socks(trimmed))
             .map_err(|_| ExecError::new("Invalid proxy URL for OpenCode TLS client"))?;
         builder = builder.proxy(proxy);
     }
@@ -103,7 +107,7 @@ pub fn reset_opencode_tls_session() {
         .clear();
 }
 
-/// Fetch through the cached proxy-bound TLS session while preserving live streaming.
+/// Fetch through the cached proxy-bound BoringSSL session while preserving live streaming.
 pub async fn opencode_tls_fetch(
     url: &str,
     method: &str,
@@ -121,7 +125,7 @@ pub async fn opencode_tls_fetch(
     allowed_offline(offline_target)?;
 
     let session = load_session(proxy_trimmed)?;
-    let parsed_method = reqwest::Method::from_bytes(method.as_bytes())
+    let parsed_method = http::Method::from_bytes(method.as_bytes())
         .map_err(|_| ExecError::new(format!("Invalid HTTP method: {method}")))?;
     let mut hdrs = HeaderMap::new();
     for (k, v) in headers.as_object().into_iter().flatten() {

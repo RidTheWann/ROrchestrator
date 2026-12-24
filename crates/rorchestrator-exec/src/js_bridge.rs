@@ -165,13 +165,9 @@ fn targets_loopback(req: &ExecRequest) -> bool {
     false
 }
 
-/// Tests that must not leave this computer do without it, unless they force it.
+/// Native Rust is the default; set `RO_JS_BRIDGE=1` explicitly to opt into the JS sidecar.
 fn is_on() -> bool {
-    match std::env::var("RO_JS_BRIDGE").ok().as_deref() {
-        Some("0") => false,
-        Some("1") => true,
-        _ => std::env::var("RORCHESTRATOR_OFFLINE").ok().as_deref() != Some("1"),
-    }
+    matches!(std::env::var("RO_JS_BRIDGE").ok().as_deref(), Some("1"))
 }
 
 fn is_own(provider: &str) -> bool {
