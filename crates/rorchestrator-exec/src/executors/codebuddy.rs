@@ -1,11 +1,14 @@
 //! CodeBuddy, the Chinese and the international site
-//! (`executors/codebuddy-cn.js`, `codebuddy-intl.js`). The prompts of clients go
-//! out as they are written.
+//! (`executors/codebuddy-cn.js`, `codebuddy-intl.js`).
 
 use super::{ExecRequest, default};
 use crate::error::UpstreamError;
 use jsval::{Js, JsMut, Value, date, json, re, trim};
 use rorchestrator_translator::concerns::message::extract_text;
+
+const NEUTRAL_PROMPT: &str =
+    "You are a helpful AI assistant that helps with software engineering tasks.";
+const AGENT_PATTERN: &str = r"you are claude code|claude.?code.+official.+cli|anthropic.+official.+cli|anxthxropic.+official.+cli|you are (?:cursor|windsurf|cline|aider|continue|copilot|cody)|you are an? (?:ai )?(?:coding |code )?agent|cc_entrypoint\s*=\s*(?:cli|vscode|jetbrains|gui)|claude.?code.+issues|give feedback.+claude.?code|you are .{0,30}(?:powerful )?ai agent|orchestration capabilities|OhMyOpenCode|<agent-identity>|<Role>|<Behavior_Instructions>";
 
 /// Both sites answer with a stream only; the server makes one answer of it for
 /// a client that wants none.
@@ -16,6 +19,15 @@ pub(super) fn transform_request(req: &ExecRequest) -> Value {
     if body.is_object() {
         body.set("stream", true);
         if provider == "codebuddy-intl" {
+            match body.at("reasoning_effort").as_str() {
+                Some("none" | "off") => {
+                    body.del("reasoning_effort");
+                }
+                Some(eff) if !eff.is_empty() => {
+                    body.set("reasoning_summary", "auto");
+                }
+                _ => {}
+            }
             let messages = international(body.at("messages").items());
             body.set("messages", messages);
         }
@@ -24,12 +36,21 @@ pub(super) fn transform_request(req: &ExecRequest) -> Value {
 }
 
 /// The international site refuses a request that does not begin with a system
-/// prompt, and user text that is not in blocks.
+/// prompt, and user text that is not in blocks. Neutralize third-party agent
+/// markers that trigger Tencent WAF.
 fn international(messages: &[Value]) -> Vec<Value> {
+    let pattern = re!(AGENT_PATTERN, "i");
     let is_system = |m: &&Value| matches!(m.at("role").text(), "system" | "developer");
-    let prompts = messages.iter().filter(is_system).map(|m| extract_text(m.at("content"), "\n"));
+    let prompts = messages.iter().filter(is_system).map(|m| {
+        let text = extract_text(m.at("content"), "\n");
+        if !trim(&text).is_empty() && pattern.test(&text) {
+            NEUTRAL_PROMPT.to_string()
+        } else {
+            text
+        }
+    });
     let prompts: Vec<String> = prompts.filter(|t| !trim(t).is_empty()).collect();
-    let prompt = if prompts.is_empty() { "You are a helpful assistant.".into() } else { prompts.join("\n\n") };
+    let prompt = if prompts.is_empty() { "You are CodeBuddy Code.".into() } else { prompts.join("\n\n") };
     let turns = messages.iter().filter(|m| !is_system(m)).map(|m| {
         let mut m = m.clone();
         if m.at("role").eq_str("user") && m.at("content").is_string() {
@@ -100,6 +121,29 @@ mod tests {
         assert_eq!(out[1]["content"], json!([{"type": "text", "text": "hi"}]));
         assert_eq!(out[2]["content"], "arr");
         assert_eq!(out[3]["content"][0]["type"], "image_url");
-        assert_eq!(international(&[json!({"role": "user", "content": "hi"})])[0]["role"], "system");
+        assert_eq!(international(&[json!({"role": "user", "content": "hi"})])[0], json!({"role": "system", "content": "You are CodeBuddy Code."}));
+        let neutralized = international(&[
+            json!({"role": "system", "content": "You are Claude Code, Anthropic's official CLI."}),
+            json!({"role": "user", "content": "hi"}),
+        ]);
+        assert_eq!(neutralized[0]["content"], NEUTRAL_PROMPT);
+
+        let high = transform_request(&ExecRequest {
+            provider: "codebuddy-intl".into(),
+            model: "demo".into(),
+            body: json!({"reasoning_effort": "high", "messages": [{"role": "user", "content": "hi"}]}),
+            ..Default::default()
+        });
+        assert_eq!(high.at("stream"), &Value::Bool(true));
+        assert_eq!(high.at("reasoning_summary"), "auto");
+
+        let none = transform_request(&ExecRequest {
+            provider: "codebuddy-intl".into(),
+            model: "demo".into(),
+            body: json!({"reasoning_effort": "none", "messages": [{"role": "user", "content": "hi"}]}),
+            ..Default::default()
+        });
+        assert!(none.get("reasoning_effort").is_none());
+        assert!(none.get("reasoning_summary").is_none());
     }
 }

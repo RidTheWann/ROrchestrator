@@ -118,7 +118,10 @@ async fn a_refused_sign_in_goes_to_the_next_address() {
     assert_eq!(calls[0].path, "/generateassistantresponse");
     assert!(!calls[0].head.contains("x-amz-target"));
     assert!(calls[1].head.contains("x-amz-target: amazoncodewhispererstreamingservice.generateassistantresponse"));
-    assert!(calls[0].head.contains("user-agent: rorchestrator") && !calls[0].head.contains("kiroide"));
+    assert!(calls[0].head.contains("user-agent: aws-sdk-js/1.0.0"), "{}", calls[0].head);
+    assert!(calls[0].head.contains("kiroide-1.4.154-"), "{}", calls[0].head);
+    assert!(calls[0].head.contains("api/codewhispererstreaming#1.0.0"), "{}", calls[0].head);
+    assert!(calls[0].head.contains("x-amz-user-agent: aws-sdk-js/1.0.0 kiroide-1.4.154-"), "{}", calls[0].head);
     assert!(calls[0].head.contains("x-amzn-codewhisperer-profile-arn: arn:mine"));
     let body = &calls[1].body;
     assert_eq!(body.at("profileArn"), "arn:mine");
@@ -149,7 +152,8 @@ async fn the_newer_api_answers_when_the_old_one_does_not() {
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 4);
     assert_eq!((calls[3].target.as_str(), calls[3].path.as_str()), ("https://runtime.us-east-1.kiro.dev", "/v1/responses"));
-    assert!(calls[3].head.contains("user-agent: rorchestrator"));
+    assert!(calls[3].head.contains("user-agent: kiroide-1.4.154-kiroide/acp-client"), "{}", calls[3].head);
+    assert!(calls[3].head.contains("x-amzn-kiro-attempt: 1;max=3"), "{}", calls[3].head);
     assert_eq!(calls[3].body.at("tools").nth(0).at("name"), "mcp_files_list");
 }
 

@@ -126,7 +126,10 @@ pub fn decode_jwt_payload(token: &str) -> Option<Value> {
 }
 
 pub fn has_web_identity_probe(provider_id: &str) -> bool {
-    matches!(provider_id, "deepseek-web" | "chatgpt-web" | "grok-web" | "uc-web")
+    matches!(
+        provider_id,
+        "deepseek-web" | "chatgpt-web" | "grok-web" | "gemini-web" | "muse-web" | "uc-web"
+    )
 }
 
 async fn send_req(req: Request) -> Result<(u16, String), String> {
@@ -144,6 +147,8 @@ pub async fn fetch_web_identity(provider_id: &str, credential: &str) -> Identity
         "deepseek-web" => probe_deepseek(credential).await,
         "chatgpt-web" => probe_chatgpt(credential).await,
         "grok-web" => probe_grok(credential).await,
+        "gemini-web" => probe_gemini(credential).await,
+        "muse-web" => probe_muse(credential).await,
         "uc-web" => probe_uc(credential).await,
         _ => IdentityProbeResult::unknown("No identity probe for this provider"),
     }
@@ -261,6 +266,69 @@ async fn probe_grok(credential: &str) -> IdentityProbeResult {
     IdentityProbeResult::valid(json_val.at("session").at("email").text())
 }
 
+async fn probe_gemini(credential: &str) -> IdentityProbeResult {
+    let cookie = match crate::browser::normalize(credential, Some("__Secure-1PSID")) {
+        Ok(c) => c,
+        Err(e) => return IdentityProbeResult::invalid(e.message),
+    };
+    if cookie_jar(&cookie)
+        .get("__Secure-1PSID")
+        .is_none_or(|v| v.is_empty())
+    {
+        return IdentityProbeResult::invalid("Missing __Secure-1PSID cookie");
+    }
+    let headers = json!({
+        "User-Agent": UA,
+        "Cookie": cookie,
+        "Accept": "text/html,application/xhtml+xml",
+    });
+    let (status, text) = match send_req(Request::get("https://gemini.google.com/app", headers)).await {
+        Ok(r) => r,
+        Err(e) => return IdentityProbeResult::unknown(e),
+    };
+    if matches!(status, 401 | 403) {
+        return IdentityProbeResult::invalid("__Secure-1PSID cookie is invalid or expired");
+    }
+    if !(200..300).contains(&status) {
+        return IdentityProbeResult::unknown(format!("Gemini returned HTTP {status}"));
+    }
+    if !jsval::re!(r#""SNlM0e"\s*:\s*"[^"]+""#).test(&text) {
+        return IdentityProbeResult::invalid("Gemini session is not signed in");
+    }
+    IdentityProbeResult::valid("")
+}
+
+async fn probe_muse(credential: &str) -> IdentityProbeResult {
+    let cookie = match crate::browser::normalize(credential, None) {
+        Ok(c) => c,
+        Err(e) => return IdentityProbeResult::invalid(e.message),
+    };
+    if cookie_jar(&cookie)
+        .get("hatch_sess")
+        .is_none_or(|v| v.is_empty())
+    {
+        return IdentityProbeResult::invalid("Missing hatch_sess cookie");
+    }
+    let headers = json!({
+        "User-Agent": UA,
+        "Cookie": cookie,
+        "Accept": "application/json",
+        "Origin": "https://muse.ai",
+        "Referer": "https://muse.ai/thread/new",
+    });
+    let (status, _) = match send_req(Request::get("https://muse.ai/api/session", headers)).await {
+        Ok(r) => r,
+        Err(e) => return IdentityProbeResult::unknown(e),
+    };
+    if matches!(status, 401 | 403) {
+        return IdentityProbeResult::invalid("muse.ai session cookie is invalid or expired");
+    }
+    if !(200..300).contains(&status) {
+        return IdentityProbeResult::unknown(format!("muse.ai returned HTTP {status}"));
+    }
+    IdentityProbeResult::valid("")
+}
+
 async fn probe_uc(credential: &str) -> IdentityProbeResult {
     let jar = cookie_jar(credential);
     let Some(client) = jar.get("__client") else {
@@ -345,4 +413,25 @@ async fn probe_uc(credential: &str) -> IdentityProbeResult {
         .unwrap_or_default();
     let email = if uid.contains('@') { uid } else { String::new() };
     IdentityProbeResult::valid(email)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn probes_cover_all_six_web_providers_and_reject_missing_cookies() {
+        for p in ["deepseek-web", "chatgpt-web", "grok-web", "gemini-web", "muse-web", "uc-web"] {
+            assert!(has_web_identity_probe(p), "{p}");
+        }
+        assert!(!has_web_identity_probe("unknown-web"));
+
+        let g = fetch_web_identity("gemini-web", "").await;
+        assert_eq!(g.status, ProbeStatus::Invalid);
+        assert_eq!(g.error.as_deref(), Some("Missing __Secure-1PSID cookie"));
+
+        let m = fetch_web_identity("muse-web", "other=1").await;
+        assert_eq!(m.status, ProbeStatus::Invalid);
+        assert_eq!(m.error.as_deref(), Some("Missing hatch_sess cookie"));
+    }
 }

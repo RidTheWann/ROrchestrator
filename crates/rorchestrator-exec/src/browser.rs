@@ -47,7 +47,9 @@ pub(crate) fn address(url: &str) -> String {
 
 /// `resolveSystemChromeExecutable()`
 pub fn executable() -> Option<PathBuf> {
-    let own = std::env::var_os("CHROME_PATH").filter(|p| !p.is_empty()).map(PathBuf::from);
+    let custom = ["NINEROUTER_BROWSER_BIN", "CHROME_PATH"]
+        .into_iter()
+        .filter_map(|v| std::env::var_os(v).filter(|p| !p.is_empty()).map(PathBuf::from));
     let fixed = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
@@ -60,7 +62,31 @@ pub fn executable() -> Option<PathBuf> {
     let windows = ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"].into_iter().flat_map(|file| {
         ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"].into_iter().filter_map(move |var| Some(PathBuf::from(std::env::var_os(var)?).join(file)))
     });
-    own.into_iter().chain(fixed.map(PathBuf::from)).chain(windows).find(|p| p.is_file())
+    custom.chain(fixed.map(PathBuf::from)).chain(windows).find(|p| p.is_file())
+}
+
+/// Match `isMissingBrowserExecutable` from `executors/browserExecutableCheck.js`.
+pub fn is_missing_browser_executable(message: &str) -> bool {
+    if message.is_empty() {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("executable doesn't exist")
+        || lower.contains("executablenotfound")
+        || lower.contains("playwright install")
+        || (lower.contains("chromium") && lower.contains("download"))
+}
+
+/// Match `isMissingDisplay` from `executors/browserExecutableCheck.js`.
+pub fn is_missing_display(message: &str) -> bool {
+    if message.is_empty() {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("xserver")
+        || lower.contains("x server")
+        || lower.contains("headed browser without")
+        || lower.contains("$display")
 }
 
 pub struct Browser {

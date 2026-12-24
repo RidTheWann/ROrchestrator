@@ -358,6 +358,12 @@ pub async fn of_account(provider: &str, conn: &Value, proxy: &Value) -> Result<V
             let query = [("origin", Some("AI_EDITOR")), ("profileArn", profile)];
             let query: Vec<(&str, &str)> = query.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
             let mut headers = bearer(token);
+            let (user_agent, x_amz_user_agent) = rorchestrator_exec::executors::kiro::build_kiro_identity_headers(
+                conn,
+                rorchestrator_providers::kiro::KiroSdkClient::Runtime,
+            );
+            headers.set("User-Agent", user_agent);
+            headers.set("x-amz-user-agent", x_amz_user_agent);
             headers.set_opt("TokenType", kiro::token_type(data).map(Value::from));
             let url = format!("{}?{}", kiro::service_url(data, "/ListAvailableModels"), form_encode(&query));
             kiro_models(listed(Request::get(url, headers), proxy).await?.at("models").items())
