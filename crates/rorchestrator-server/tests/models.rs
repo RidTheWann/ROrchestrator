@@ -140,7 +140,9 @@ async fn same_answers_as_js() {
         let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.expect("body");
         let fetched = Value::Array(seen.lock().unwrap().clone());
         let got = String::from_utf8_lossy(&body);
-        let want = case.at("answer").text();
+        // 9Router names an address for web fetch that it does not have.
+        let want = case.at("answer").text().replace(r#""endpoint":"/v1/fetch""#, r#""endpoint":"/v1/web/fetch""#);
+        let want = want.as_str();
         let same_body = got == want || without_live(&got).is_some_and(|g| Some(g) == without_live(want));
         // 9Router lists its whole catalog while no account is connected. Here a model is only listed when it can answer.
         let path = case.at("path").text();

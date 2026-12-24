@@ -1,6 +1,6 @@
 ---
 name: rorchestrator-web-search
-description: Web and X search via ROrchestrator /v1/search using Tavily / Exa / Brave / Serper / SearXNG / Google PSE / Linkup / SearchAPI / You.com / Perplexity / Jina / Xquik. Use when the user wants to search the web, find articles, or search public X posts.
+description: Web and X search via ROrchestrator /v1/search using Tavily / Exa / Brave / Serper / SearXNG / Google PSE / Linkup / SearchAPI / You.com / Perplexity / Jina / TinyFish / Desearch / Ollama / Xquik. Use when the user wants to search the web, find articles, or search public X posts.
 ---
 
 # ROrchestrator — Web Search
@@ -101,13 +101,17 @@ All accept `query` + `max_results`. Optional fields vary:
 | `exa` | domain_filter (incl/excl), news category | — |
 | `brave-search` | country, language | — |
 | `serper` | country, language, news endpoint | — |
-| `perplexity` | country, language, domain_filter | — |
 | `linkup` | domain_filter, time_range | `depth: fast/standard/deep` (option) |
 | `google-pse` | country, language, time_range, offset | **`cx` required** (providerOptions) |
 | `searchapi` | country, language, pagination | — |
 | `youcom` | country, language, time_range, domain_filter, full_page | — |
 | `searxng` | language, time_range | Self-hosted, **noAuth** |
 | `jina-reader` | country, language, domain_filter (include only), news | Needs a Jina key; each search spends Jina tokens (see Jina's pricing) |
+| `tinyfish` | country, language, domain_filter, news, `research_paper` | At most 10 results a page |
+| `desearch` | offset (0–100) | — |
+| `ollama-search` | country, language | Uses the Ollama Cloud key |
+| `glm` | — | Uses the GLM coding plan |
+| `openai`, `gemini`, `xai`, `kimi`, `minimax`, `perplexity`, `perplexity-agent` | — | A chat model searches and writes `answer`; costs tokens |
 | `xquik` | X/Twitter search operators, language, cursor pagination | `queryType: Latest/Top`, `cursor` (options) |
 
 Provider IS the model — `"provider":"tavily" ≡ "model":"tavily"`.

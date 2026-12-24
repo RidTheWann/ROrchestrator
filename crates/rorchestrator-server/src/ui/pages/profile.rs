@@ -128,6 +128,7 @@ pub(in crate::ui) async fn profile(c: &Context) -> Result<String> {
         sso(c, &s),
         part("route", "Routing Strategy", &routing),
         part("wifi", "Network", &network),
+        part("terminal", "Agent Chat", &setting(crate::agent::SHELL_HELP, "RGEcosystem", "The agent knows the system, the shell and the tools of this computer. Commands that cannot work here are corrected before you are asked, and errors that come from the computer are explained.", crate::agent::helps_with_shell(&s))),
         part("monitoring", "Observability",
             &setting("enableObservability", "Enable Observability", "Record request details for inspection in the logs view", s.at("enableObservability").truthy())),
         part("brush", "Appearance", &appearance),

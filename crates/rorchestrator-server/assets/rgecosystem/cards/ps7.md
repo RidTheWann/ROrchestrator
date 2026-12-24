@@ -1,0 +1,8 @@
+- Chain: `A && B` and `A || B` work.
+- Environment variable: `$env:NAME='value'; command; Remove-Item Env:NAME`
+- Discard output: `command *> $null`; errors only: `command 2>$null`
+- First or last lines: `command | Select-Object -Last 20`, `Get-Content F -TotalCount 20`, `Get-Content F -Tail 20`
+- Search and list: `rg PATTERN` or `Select-String -Path F -Pattern P`; `Get-ChildItem -Recurse -File -Filter *.rs`
+- Delete and create: `Remove-Item D -Recurse -Force`; `New-Item -ItemType Directory -Force D`
+- Find a program: `Get-Command NAME`
+- Quotes for programs need no backslash: `git commit -m 'Fix "x" bug'`

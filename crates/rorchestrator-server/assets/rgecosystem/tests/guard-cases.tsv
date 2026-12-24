@@ -1,0 +1,108 @@
+# profile	expected	command (JSON string escapes)
+ps51	ps-chain	cargo build && cargo test
+ps51	ps-chain	cd web; npm ci || echo failed
+ps51	ps-env-prefix	RUST_LOG=debug cargo run
+ps51	ps-env-prefix	RUSTFLAGS="-D warnings" cargo build
+ps51	ps-export	export RUST_BACKTRACE=1
+ps51	ps-devnull	cargo build 2>/dev/null
+ps51	ps-chain,ps-heredoc	cat <<'EOF' > a.txt\nhello && bye\nEOF
+ps51	ps-rm-rf	rm -rf target
+ps51	ps-rm-rf	cargo test; rm target -rf
+ps51	ps-ls-flags	ls -la src
+ps51	ps-source	source $HOME/.cargo/env
+ps51	ps-sh-syntax	if [ -f Cargo.toml ]; then cargo check; fi
+ps51	ps-sh-syntax	for f in *.rs; do echo $f; done
+ps51	ps51-web	curl -fsSL https://example.com/a.json -o a.json
+ps51	ps51-web	Invoke-WebRequest https://example.com/a.json -OutFile a.json
+ps51	ps51-lost-quotes	git commit -m 'Fix "half" rounding && update docs'
+ps51	ps-chain,ps-env-prefix	RUST_LOG=debug cargo run && cargo test
+ps51	-	cargo build; if ($LASTEXITCODE -eq 0) { cargo test }
+ps51	-	$env:RUST_LOG='debug'; cargo run; Remove-Item Env:RUST_LOG
+ps51	-	git commit -m 'use a && b || c'
+ps51	-	git commit -m 'Fix \\"half\\" rounding'
+ps51	-	Write-Output "a && b"
+ps51	-	cargo check # then a && b
+ps51	-	@'\na && b\nrm -rf /\n'@ | Set-Content notes.txt
+ps51	-	Remove-Item target -Recurse -Force
+ps51	-	ls src
+ps51	-	ls -Recurse src
+ps51	-	curl.exe -fsSL https://example.com/a.json -o a.json
+ps51	-	Invoke-WebRequest https://example.com -UseBasicParsing -OutFile a
+ps51	-	Get-ChildItem | Select-Object Name, @{n='MB'; e={$_.Length / 1MB}}
+ps51	-	$h = @{ A=1; TOTAL=$x + 2 }
+ps51	-	cargo --config "env.RUST_LOG='debug'" run
+ps51	-	cmd /c "dir && echo ok"
+ps51	-	cargo build && cargo test # rgecosystem:allow
+ps51	-	foreach ($f in $files) { $f }
+ps51	-	rg 'export default' web/src
+ps51	-	cargo run -- --source file
+ps7	-	cargo build && cargo test
+ps7	-	curl -fsSL https://example.com -o a
+ps7	-	git commit -m 'Fix "half" rounding && update docs'
+ps7	ps7-extra-backslash	git commit -m 'Fix \\"half\\" rounding'
+ps7	ps-env-prefix	RUST_LOG=debug cargo run
+ps7	ps-rm-rf	cargo build && rm -rf target
+ps7	ps-devnull	cargo build > /dev/null 2>&1
+gitbash	sh-nul	cargo build > nul
+gitbash	sh-nul	cargo build 2>nul; echo ok
+gitbash	gb-slash-switch	taskkill /PID 1234 /F
+gitbash	gb-slash-switch	tasklist | findstr /i demo
+gitbash	gb-cmd-c	cmd /c "dir"
+gitbash	sh-cmdlet	Get-ChildItem -Recurse
+gitbash	sh-psenv	$env:RUST_LOG='debug'; cargo run
+gitbash	-	cargo build 2>/dev/null && cargo test
+gitbash	-	taskkill //PID 1234 //F
+gitbash	-	MSYS_NO_PATHCONV=1 taskkill /PID 1234 /F
+gitbash	-	cmd //c "dir x 2>nul"
+gitbash	-	cat > run.bat <<'EOF'\n@echo off\ndir > nul\ntaskkill /F /IM a.exe\nEOF
+gitbash	-	powershell -NoProfile -Command 'Get-ChildItem'
+gitbash	-	robocopy /c/src /c/dst
+gitbash	-	echo null > null.txt
+gitbash	-	git log --grep='Get-Item'
+macos	zsh-option-glob	grep -rn TODO --include=*.rs --include=*.ts .
+macos	zsh-find-glob	find . -name *.rs
+macos	zsh-equals	cat a; echo =====; cat b
+macos	zsh-test-eq	if [ "$a" == "b" ]; then echo x; fi
+macos	zsh-status	status=$(git status --short)
+macos	zsh-path	for path in a b; do ls $path; done
+macos	no-mapfile	mapfile -t files < list.txt
+macos	no-case-mod	echo ${name,,}
+macos	zsh-pipestatus	cargo test | tail -5; echo ${PIPESTATUS[0]}
+macos	bsd-sed-i	sed -i 's/a/b/' f.txt
+macos	bsd-sed-i	sed -i -e 's/a/b/' f.txt
+macos	bsd-date-d	echo "$(date -d yesterday +%F)"
+macos	bsd-date-d	date -d yesterday
+macos	bsd-stat-c	stat -c %s f.txt
+macos	bsd-head-neg	head -n -1 f.txt
+macos	bsd-find-printf	find . -type f -printf '%s %p\n'
+macos	bsd-xargs-d	ls | xargs -d '\n' rm
+macos	no-nproc	make -j$(nproc)
+macos	no-nproc	make -j"$(nproc)"
+macos	no-timeout	timeout 30 cargo test
+macos	-	grep -rn TODO --include='*.rs' .
+macos	-	echo '====='; echo "====="
+macos	-	if [[ $a == b ]]; then echo x; fi
+macos	-	sed -i '' 's/a/b/' f.txt
+macos	-	sed -i.bak 's/a/b/' f.txt && rm f.txt.bak
+macos	-	RUST_LOG=debug cargo run 2>/dev/null && ls -la
+macos	-	git commit -m 'echo ===== and sed -i s/a/b/ f'
+macos	-	path=(/opt/bin $path)
+macos	-	cargo run -- --timeout 30
+macos	-	date +%s; stat -f %z f; git status
+macos	-	find . -name \\*.rs
+macos	-	cargo test --test=foo -- --nocapture
+macos-gnu	-	sed -i 's/a/b/' f.txt; date -d yesterday; timeout 5 ls; make -j$(nproc)
+macos-gnu	zsh-equals	echo =====
+macos-bash	no-mapfile	mapfile -t files < list.txt
+macos-bash	-	echo =====; grep -rn x --include=*.rs .
+linux	-	RUST_LOG=debug cargo run 2>/dev/null && ls -la | head
+linux	-	sed -i 's/a/b/' f; date -d yesterday; stat -c %s f; timeout 5 ls; make -j$(nproc)
+linux	-	for f in *.rs; do echo =====; mapfile -t x < $f; done
+linux	-	rm -rf target; export A=1; source ./env.sh; cat <<EOF\nGet-ChildItem\nEOF
+linux	-	grep -rn x --include=*.rs . ; [ a == a ] && status=1
+linux	sh-cmdlet	Get-ChildItem | Select-Object Name
+# Claude Code runs zsh with NO_EQUALS (checked in a live session, version 2.1.357), but patterns still need quotes
+macos-claude	-	echo =====; echo after
+macos-claude	-	[ $a == b ] && echo yes
+macos-claude	zsh-option-glob	grep -rn TODO --include=*.rs .
+macos-claude	zsh-status	status=$(git status --short)

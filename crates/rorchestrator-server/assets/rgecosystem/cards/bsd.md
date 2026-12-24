@@ -1,0 +1,5 @@
+- Edit in place: `sed -i.bak 's/a/b/' F && rm F.bak`; regular expressions with `sed -E` and `grep -E` (no `-P`, no `\+`).
+- Dates and sizes: `date -v-1d +%F`, `date -r EPOCH`, `stat -f %z F`, `wc -c < F`.
+- Use `getconf _NPROCESSORS_ONLN` for the CPU count, `sed '$d'` to drop the last line, `tail -r` to reverse a file.
+- Ports and services: `lsof -nP -iTCP:3000 -sTCP:LISTEN`, `launchctl`; open files with `open`.
+- Put options before file names, and write `cp -R src dst` without a slash after `src`.

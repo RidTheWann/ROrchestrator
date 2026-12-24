@@ -27,6 +27,6 @@ macOS builds use ad-hoc signing. Distribution still requires a developer certifi
 and notarization. Windows installers do not have a publisher signature.
 
 Provider links open in the system browser. The built-in dashboard routes returning
-authorization codes back to the original desktop session. OIDC and SAML redirects
+authorization codes back to the original desktop session, which goes on by itself. OIDC and SAML redirects
 use the webview cookie store. Check your identity provider's embedded-browser policy
 and the configured redirect URLs.

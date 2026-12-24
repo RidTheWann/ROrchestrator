@@ -36,6 +36,7 @@ const AgentPanels = (() => {
       case "write_file": return ["edit", now ? "Writing" : (item.output || "").startsWith("Created") ? "Created" : "Wrote", a.path];
       case "run_command": return ["terminal", a.why || (now ? "Running" : "Ran"), a.command];
       case "command_output": return ["terminal", a.stop ? "Stopped a command" : "Checked a command", a.id];
+      case "shell_guide": return ["terminal", now ? "Looking up commands" : "Looked up commands", a.topic];
       case "use_skill": return ["sparkles", now ? "Loading skill" : "Used skill", a.name];
       case "ask_user": return ["help", "Question", ""];
       default: return ["extension", item.server || "Tool", item.tool || item.name];
@@ -50,6 +51,7 @@ const AgentPanels = (() => {
     const waiting = item.state === "waiting", running = item.state === "running";
     const body = el("div", { class: "ag-body" });
     if (item.name === "run_command") {
+      if (item.unfit) body.append(el("p", { class: "ag-note" }, "This command cannot work in the shell of this computer. The agent was told how to write it, and nothing was run."));
       body.append(el("pre", { class: "ag-term", tabindex: "0" }, el("span", { class: "cmd", ...skip }, item.args.command || ""), item.output ? `\n${item.output}` : ""));
     } else if (item.name === "ask_user") {
       body.append(el("p", { class: "ag-question", ...skip }, item.args.question || ""));
@@ -79,7 +81,7 @@ const AgentPanels = (() => {
     }
     if (item.background) body.append(el("div", { class: "ag-say" }, el("span", { class: "busy" }), el("small", {}, "Runs in the background"), button("Stop", { onclick: () => act("end", "", { background: item.background }) }, "stop")));
 
-    const state = running ? icon("progress_activity", "spin") : waiting ? el("em", {}, item.name === "ask_user" ? "Needs your answer" : "Needs your OK") : MARK[item.state] ? icon(MARK[item.state], `is-${item.state}`) : null;
+    const state = running ? icon("progress_activity", "spin") : waiting ? el("em", {}, item.name === "ask_user" ? "Needs your answer" : "Needs your OK") : item.unfit ? el("small", {}, "Not run") : MARK[item.state] ? icon(MARK[item.state], `is-${item.state}`) : null;
     const time = item.ms > 2000 ? el("small", skip, item.ms > 60000 ? `${Math.floor(item.ms / 60000)}m ${Math.round(item.ms / 1000) % 60}s` : `${Math.round(item.ms / 1000)}s`) : null;
     const node = el("details", { class: "ag-tool", "data-state": item.state, "data-name": item.name },
       el("summary", {}, icon(symbol), el("span", { class: "what", ...(item.server || item.name === "run_command" ? skip : {}) }, verb), target ? el("code", { title: target }, target) : null, item.diff ? stats(item.diff) : null, el("span", { class: "end" }, time, state)),

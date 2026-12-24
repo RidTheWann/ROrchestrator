@@ -1,0 +1,22 @@
+# profile	failed	expected	output (JSON string escapes)
+ps51	1	ps-chain-error	At line:1 char:13\nThe token '&&' is not a valid statement separator in this version.
+ps51	1	ps-unix-tool	head : The term 'head' is not recognized as the name of a cmdlet, function, script file
+ps7	1	ps-not-found	cargo: The term 'cargo' is not recognized as a name of a cmdlet
+ps51	1	ps-param	Remove-Item : A parameter cannot be found that matches parameter name 'rf'.
+ps51	1	ps-native-stderr	    + FullyQualifiedErrorId : NativeCommandError
+ps51	1	cargo-locked	error: failed to remove file `target\\debug\\demo.exe`\nCaused by: Access is denied. (os error 5)
+gitbash	1	msys-path	ERROR: Invalid argument/option - 'C:/Program Files/Git/PID'.
+gitbash	1	nul-file	error: short read while indexing nul
+gitbash	1	rust-link-git	/usr/bin/link: extra operand 'x.o'
+macos	1	zsh-nomatch	Exit code 1\n(eval):1: no matches found: --include=*.rs
+macos	0	zsh-nomatch	(eval):1: no matches found: --include=*.rs
+macos	0	zsh-equals-error	first\n(eval):1: ==== not found
+macos	1	bsd-sed	sed: 1: "f.txt": invalid command code f
+macos	1	bsd-option	date: illegal option -- d
+macos	0	mac-missing	zsh:1: command not found: timeout
+linux	1	rust-no-cc	error: linker `cc` not found
+linux	1	python-managed	error: externally-managed-environment
+linux	1	-	error[E0308]: mismatched types
+linux	0	-	notes: linker `cc` not found is a common error
+macos	0	-	docs say: sed: 1: "f.txt": invalid command code f
+ps51	1	-	error: test failed, to rerun pass `--lib`

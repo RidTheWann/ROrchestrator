@@ -9,9 +9,9 @@ const RAW: &str = "https://raw.githubusercontent.com/RidTheWann/ROrchestrator/re
 const SKILLS: [(&str, &str, &str, &str, &str); 9] = [
     ("rorchestrator", "ROrchestrator (Entry)", "Setup + index of all capabilities. Start here — covers base URL, auth, model discovery, and links to every capability skill.", "", "hub"),
     ("rorchestrator-chat", "Chat", "Chat / code-gen via OpenAI or Anthropic format with streaming.", "/v1/chat/completions", "chat"),
-    ("rorchestrator-image", "Image Generation", "Text-to-image via DALL-E, Imagen, FLUX, MiniMax, SDWebUI…", "/v1/images/generations", "image"),
+    ("rorchestrator-image", "Image Generation", "Text-to-image via GPT Image, Gemini, FLUX, MiniMax, SDWebUI…", "/v1/images/generations", "image"),
     ("rorchestrator-video", "Video Generation", "Text-to-video and image-to-video, with jobs that run in the background.", "/v1/videos/generations", "movie"),
-    ("rorchestrator-tts", "Text-to-Speech", "OpenAI / ElevenLabs / Edge / Google / Deepgram voices.", "/v1/audio/speech", "record_voice_over"),
+    ("rorchestrator-tts", "Text-to-Speech", "OpenAI / ElevenLabs / Gemini / Edge / Google / MiniMax voices.", "/v1/audio/speech", "record_voice_over"),
     ("rorchestrator-stt", "Speech-to-Text", "Transcribe audio via OpenAI Whisper, Groq, Gemini, Deepgram, AssemblyAI…", "/v1/audio/transcriptions", "mic"),
     ("rorchestrator-embeddings", "Embeddings", "Vectors for RAG / semantic search via OpenAI, Gemini, Mistral…", "/v1/embeddings", "scatter_plot"),
     ("rorchestrator-web-search", "Web Search", "Web and X search via Tavily / Exa / Brave / Serper / SearXNG / Google PSE / You.com / Xquik.", "/v1/search", "search"),

@@ -1,0 +1,2 @@
+- This is Linux: use Linux commands and Linux tools. Windows drives are under `/mnt/c` and are slower.
+- If `command -v cargo` points into `/mnt/`, that is the Windows version; do not mix both in one `target` folder.

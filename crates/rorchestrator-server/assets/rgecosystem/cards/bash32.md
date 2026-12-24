@@ -1,0 +1,1 @@
+- This bash is version 3.2: no associative arrays, `mapfile`, `${v,,}`, `**` globs or `&>>`.
