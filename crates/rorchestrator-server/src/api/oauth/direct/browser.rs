@@ -132,6 +132,7 @@ pub(crate) async fn exchange(key: &str, g: &Grant<'_>) -> Result<Tokens> {
             .at("challenge")
             .eq_str(&flow::sha256_base64url(g.verifier.text()))
         || g.code.trim().is_empty()
+        || (key == "antigravity" && !jsval::re!(r"^[\w.~-]{43,128}$").test(g.verifier.text()))
     {
         return Err("Mismatched sign-in attempt".into());
     }
@@ -213,175 +214,310 @@ pub(crate) async fn exchange(key: &str, g: &Grant<'_>) -> Result<Tokens> {
     }
 }
 
+const PROJECT_ERROR: &str = "Antigravity did not confirm a valid Google Cloud project. Check your account in Antigravity and sign in again.";
+const ELIGIBILITY_ERROR: &str = "Google did not confirm Antigravity access for this account, plan or region.";
+
 fn project(d: &Value) -> Result<Option<String>> {
-    let Some(v) = [
+    let v = [
         "cloudaicompanionProject",
         "cloudaicompanion_project",
         "projectId",
         "project",
     ]
     .iter()
-    .find_map(|k| d.get(k).filter(|p| p.truthy())) else {
+    .find_map(|k| d.get(k).filter(|p| !p.is_null() && !p.eq_str("")));
+    let Some(v) = v else {
         return Ok(None);
     };
-    let id = v
-        .non_empty()
-        .unwrap_or_else(|| v.at("id").text())
-        .trim()
-        .trim_start_matches("projects/");
-    if !jsval::re!("^[a-z][a-z0-9-]{4,28}[a-z0-9]$").test(id)
-        || matches!(
-            id,
-            "default-cli-project" | "outside-of-project" | "agy-sobi-project"
-        )
+    let raw = if let Some(s) = v.as_str() {
+        s
+    } else if v.is_object() {
+        v.get("id").and_then(Value::as_str).ok_or(PROJECT_ERROR)?
+    } else {
+        return Err(PROJECT_ERROR.into());
+    };
+    let trimmed = raw.trim();
+    let id = if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("projects/") {
+        &trimmed[9..]
+    } else {
+        trimmed
+    };
+    if matches!(
+        id,
+        "default-cli-project" | "outside-of-project" | "agy-sobi-project"
+    ) || !jsval::re!("^[a-z][a-z0-9-]{4,28}[a-z0-9]$").test(id)
     {
-        return Err("Invalid Google project".into());
+        return Err(PROJECT_ERROR.into());
     }
     Ok(Some(id.into()))
 }
 
-fn eligibility(d: &Value) -> Result<&str> {
-    let get = |a: &str, b: &str| d.get(a).unwrap_or_else(|| d.at(b));
-    let selected = get("paidTier", "paid_tier")
-        .at("id")
-        .non_empty()
-        .or_else(|| get("currentTier", "current_tier").at("id").non_empty())
-        .or_else(|| {
-            get("allowedTiers", "allowed_tiers")
-                .items()
-                .iter()
-                .find(|t| t.at("isDefault").truthy() || t.at("is_default").truthy())
-                .and_then(|v| v.at("id").non_empty())
-        })
-        .unwrap_or("");
+fn tier_id(tier: &Value) -> &str {
+    tier.get("id")
+        .and_then(Value::as_str)
+        .filter(|id| jsval::re!("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$").test(id))
+        .unwrap_or("")
+}
+
+fn login_tier(d: &Value) -> Result<(&str, &str)> {
+    let paid = tier_id(d.get("paidTier").or_else(|| d.get("paid_tier")).unwrap_or(&Value::Null));
+    let current = tier_id(d.get("currentTier").or_else(|| d.get("current_tier")).unwrap_or(&Value::Null));
+    let allowed = d.get("allowedTiers").or_else(|| d.get("allowed_tiers"));
+    let fallback = match allowed {
+        None | Some(Value::Null) => "",
+        Some(v) => v
+            .as_array()
+            .ok_or(ELIGIBILITY_ERROR)?
+            .iter()
+            .find(|t| {
+                (t.get("isDefault") == Some(&Value::Bool(true))
+                    || t.get("is_default") == Some(&Value::Bool(true)))
+                    && !tier_id(t).is_empty()
+            })
+            .map(tier_id)
+            .unwrap_or(""),
+    };
+    let selected = if !paid.is_empty() {
+        paid
+    } else if !current.is_empty() {
+        current
+    } else {
+        fallback
+    };
+    Ok((paid, selected))
+}
+
+fn check_eligibility(d: &Value, selected: &str) -> Result<()> {
+    if d.get("projectValidationError").is_some_and(|v| !v.is_null())
+        || d.get("project_validation_error").is_some_and(|v| !v.is_null())
+    {
+        return Err(PROJECT_ERROR.into());
+    }
     for key in ["ineligibleTiers", "ineligible_tiers"] {
-        if let Some(list) = d.get(key) {
-            for t in list.as_array().ok_or("Invalid eligibility response")? {
-                let id = t.get("tierId").unwrap_or_else(|| t.at("tier_id")).text();
-                let reason = t
-                    .get("reasonCode")
-                    .unwrap_or_else(|| t.at("reason_code"))
-                    .text();
-                if selected.is_empty()
-                    || id.eq_ignore_ascii_case(selected)
-                    || !jsval::re!("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$").test(id)
-                    || !matches!(
-                        reason,
-                        "DASHER_USER"
-                            | "INELIGIBLE_ACCOUNT"
-                            | "NON_USER_ACCOUNT"
-                            | "RESTRICTED_AGE"
-                            | "RESTRICTED_NETWORK"
-                            | "UNKNOWN_LOCATION"
-                            | "UNSUPPORTED_CLIENT"
-                            | "UNSUPPORTED_LOCATION"
-                            | "VALIDATION_REQUIRED"
-                    )
-                {
-                    return Err("Google did not confirm Antigravity access".into());
-                }
+        let Some(list) = d.get(key) else { continue };
+        let entries = list.as_array().ok_or(ELIGIBILITY_ERROR)?;
+        for entry in entries {
+            let id = entry
+                .get("tierId")
+                .or_else(|| entry.get("tier_id"))
+                .and_then(Value::as_str);
+            let reason = entry
+                .get("reasonCode")
+                .or_else(|| entry.get("reason_code"))
+                .and_then(Value::as_str);
+            let (Some(id), Some(reason)) = (id, reason) else {
+                return Err(ELIGIBILITY_ERROR.into());
+            };
+            let snake_id_mismatch = entry
+                .get("tier_id")
+                .is_some_and(|v| v.as_str() != Some(id));
+            let snake_reason_mismatch = entry
+                .get("reason_code")
+                .is_some_and(|v| v.as_str() != Some(reason));
+            if selected.is_empty()
+                || !jsval::re!("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$").test(id)
+                || id.eq_ignore_ascii_case(selected)
+                || !matches!(
+                    reason,
+                    "DASHER_USER"
+                        | "INELIGIBLE_ACCOUNT"
+                        | "NON_USER_ACCOUNT"
+                        | "RESTRICTED_AGE"
+                        | "RESTRICTED_NETWORK"
+                        | "UNKNOWN_LOCATION"
+                        | "UNSUPPORTED_CLIENT"
+                        | "UNSUPPORTED_LOCATION"
+                        | "VALIDATION_REQUIRED"
+                )
+                || snake_id_mismatch
+                || snake_reason_mismatch
+            {
+                return Err(ELIGIBILITY_ERROR.into());
             }
         }
     }
-    if d.at("projectValidationError").truthy() || d.at("project_validation_error").truthy() {
-        return Err("Google project validation failed".into());
+    Ok(())
+}
+
+async fn checked_google(req: Request, action: &str) -> Result<Value> {
+    let timeout_ms = rorchestrator_providers::app_constants::ANTIGRAVITY_ONBOARD_TIMEOUT_MS;
+    let res = tokio::time::timeout(Duration::from_millis(timeout_ms), send(req))
+        .await
+        .map_err(|_| Fail::from(format!("Antigravity {action} timed out.")))??;
+    let (status, data) = res;
+    if !(200..300).contains(&status) {
+        return Err(format!("Antigravity {action} failed (HTTP {status}).").into());
     }
-    Ok(selected)
+    if !data.is_object() || data.get("error").is_some_and(|v| !v.is_null()) {
+        return Err(format!("Google could not complete Antigravity {action}.").into());
+    }
+    Ok(data)
 }
 
 async fn google(g: &Grant<'_>) -> Result<Tokens> {
+    use rorchestrator_providers::app_constants::{
+        ANTIGRAVITY_ONBOARD_ATTEMPTS, ANTIGRAVITY_ONBOARD_POLL_MS, ANTIGRAVITY_ONBOARD_TIMEOUT_MS,
+    };
+    use rorchestrator_providers::shared::ANTIGRAVITY_IDE_USER_AGENT;
+
     let c = provider_oauth("antigravity");
     let client = provider_config("antigravity");
-    let mut t = checked(Request::form(
-        required(c, "tokenUrl")?,
-        json!({"Content-Type":super::super::FORM}),
-        &[
-            ("client_id", required(client, "clientId")?),
-            ("client_secret", required(client, "clientSecret")?),
-            ("code", g.code),
-            ("code_verifier", g.verifier.text()),
-            ("grant_type", "authorization_code"),
-            ("redirect_uri", g.redirect.text()),
-        ],
-    ))
+    let mut t = checked_google(
+        Request::form(
+            required(c, "tokenUrl")?,
+            json!({"Content-Type": super::super::FORM, "Accept": JSON}),
+            &[
+                ("grant_type", "authorization_code"),
+                ("client_id", required(client, "clientId")?),
+                ("client_secret", required(client, "clientSecret")?),
+                ("code", g.code),
+                ("code_verifier", g.verifier.text()),
+                ("redirect_uri", g.redirect.text()),
+            ],
+        ),
+        "token exchange",
+    )
     .await?;
     let bearer = format!("Bearer {}", required(&t, "access_token")?);
     required(&t, "refresh_token")?;
     if !matches!(t.at("expires_in").as_u64(), Some(1..=86400)) {
-        return Err("Invalid Google token lifetime".into());
+        return Err("Google did not return valid offline access. Sign in again and approve access.".into());
     }
-    let headers = json!({"Authorization":bearer,"x-request-source":"local","Content-Type":JSON});
-    let user = checked(Request::get(
-        format!("{}?alt=json", required(c, "userInfoUrl")?),
-        headers.clone(),
-    ))
+    let headers = json!({"Authorization": bearer, "x-request-source": "local"});
+    let user = checked_google(
+        Request::get(format!("{}?alt=json", required(c, "userInfoUrl")?), headers.clone()),
+        "identity check",
+    )
     .await?;
     let id = required(&user, "id")?;
-    let email = required(&user, "email")?;
-    if !user.at("verified_email").eq(&Value::Bool(true))
+    let email = required(&user, "email")?.trim();
+    if user.at("verified_email") != &Value::Bool(true)
         || !jsval::re!("^[0-9]{1,128}$").test(id)
         || !jsval::re!(r"^[^\s@]+@[^\s@]+\.[^\s@]+$").test(email)
     {
-        return Err("A verified Google account is required".into());
+        return Err("Antigravity requires a verified Google account and email address.".into());
     }
-    let metadata =
-        json!({"ideType":9,"platform":super::super::codes::google_platform(),"pluginType":2});
-    let url = required(c, "loadCodeAssistEndpoint")?;
-    let mut body = json!({"metadata":metadata,"mode":c.at("eligibilityMode")});
-    let first = checked(Request::post(url, headers.clone(), to_bytes(&body))).await?;
-    let tier = eligibility(&first)?;
+    let load_ua = c
+        .at("loadCodeAssistUserAgent")
+        .non_empty()
+        .unwrap_or(ANTIGRAVITY_IDE_USER_AGENT);
+    let mut api_headers = headers;
+    api_headers.set("Content-Type", JSON);
+    api_headers.set("User-Agent", load_ua);
+
+    let metadata = json!({
+        "ideType": 9,
+        "platform": super::super::codes::google_platform(),
+        "pluginType": 2,
+    });
+    let load_url = required(c, "loadCodeAssistEndpoint")?;
+    let eligibility_mode = c.at("eligibilityMode");
+
+    let first_body = json!({"metadata": metadata, "mode": eligibility_mode});
+    let first = checked_google(
+        Request::post(load_url, api_headers.clone(), to_bytes(&first_body)),
+        "account eligibility check",
+    )
+    .await?;
+    let (paid, selected) = login_tier(&first)?;
+    check_eligibility(&first, selected)?;
     let project_id = if let Some(p) = project(&first)? {
-        if !first.at("paidTier").at("id").truthy() {
-            body.set("cloudaicompanionProject", p.as_str());
-            let confirmed = checked(Request::post(url, headers.clone(), to_bytes(&body))).await?;
-            eligibility(&confirmed)?;
-            if project(&confirmed)?.is_some_and(|id| id != p) {
-                return Err("Google project changed during sign-in".into());
+        if !paid.is_empty() {
+            p
+        } else {
+            let confirm_body = json!({
+                "metadata": metadata,
+                "mode": eligibility_mode,
+                "cloudaicompanionProject": p.as_str(),
+            });
+            let confirmed = checked_google(
+                Request::post(load_url, api_headers.clone(), to_bytes(&confirm_body)),
+                "account eligibility check",
+            )
+            .await?;
+            let (_, confirmed_tier_raw) = login_tier(&confirmed)?;
+            let confirmed_tier = if !confirmed_tier_raw.is_empty() {
+                confirmed_tier_raw
+            } else {
+                selected
+            };
+            if confirmed_tier != selected {
+                check_eligibility(&first, confirmed_tier)?;
             }
+            check_eligibility(&confirmed, confirmed_tier)?;
+            if project(&confirmed)?.is_some_and(|cid| cid != p) {
+                return Err(PROJECT_ERROR.into());
+            }
+            p
         }
-        p
     } else {
-        if tier.is_empty() {
-            return Err("Antigravity did not confirm an eligible tier".into());
+        if selected.is_empty() {
+            return Err(ELIGIBILITY_ERROR.into());
         }
         let endpoint = required(c, "onboardUserEndpoint")?;
-        let mut op = checked(Request::post(
-            endpoint,
-            headers.clone(),
-            to_bytes(&json!({"tierId":tier,"metadata":metadata})),
-        ))
-        .await?;
-        if !op.at("done").truthy() {
-            let name = required(&op, "name")?.trim_start_matches('/');
-            let version = required(c, "apiVersion")?;
-            let path = name.strip_prefix(&format!("{version}/")).unwrap_or(name);
-            if path.len() > 512
-                || path.split('/').any(|s| {
-                    matches!(s, "." | ".." | "") || !jsval::re!("^[a-zA-Z0-9_.:~-]+$").test(s)
-                })
-            {
-                return Err("Invalid onboarding response".into());
-            }
-            let mut target = secure(endpoint)?;
-            target.set_path(&format!("/{version}/{path}"));
-            for _ in 0..8 {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                op = checked(Request::get(target.as_str(), headers.clone())).await?;
-                if op.at("done").truthy() {
-                    break;
+        let version = required(c, "apiVersion")?;
+        let onboard = tokio::time::timeout(
+            Duration::from_millis(ANTIGRAVITY_ONBOARD_TIMEOUT_MS),
+            async {
+                let mut op = checked_google(
+                    Request::post(
+                        endpoint,
+                        api_headers.clone(),
+                        to_bytes(&json!({"tierId": selected, "metadata": metadata})),
+                    ),
+                    "project setup",
+                )
+                .await?;
+                if op.at("done") != &Value::Bool(true) {
+                    let name = required(&op, "name")?.trim_start_matches('/');
+                    let mut parts: Vec<&str> = name.split('/').collect();
+                    if parts.first().copied() == Some(version) {
+                        parts.remove(0);
+                    }
+                    if name.len() > 512
+                        || parts.is_empty()
+                        || parts.first().copied() == Some(version)
+                        || parts.iter().any(|s| {
+                            matches!(*s, "." | "..")
+                                || !jsval::re!("^[a-zA-Z0-9_.:~-]+$").test(s)
+                        })
+                    {
+                        return Err(PROJECT_ERROR.into());
+                    }
+                    let mut target = secure(endpoint)?;
+                    target.set_path(&format!("/{version}/{}", parts.join("/")));
+                    for _ in 0..ANTIGRAVITY_ONBOARD_ATTEMPTS {
+                        if op.at("done") == &Value::Bool(true) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(ANTIGRAVITY_ONBOARD_POLL_MS)).await;
+                        op = checked_google(
+                            Request::get(target.as_str(), api_headers.clone()),
+                            "project setup",
+                        )
+                        .await?;
+                    }
                 }
-            }
-        }
-        if op.at("done") != &Value::Bool(true) {
-            return Err("Google project setup is pending".into());
-        }
-        project(op.at("response"))?.ok_or("No Google project")?
+                if op.at("done") != &Value::Bool(true) {
+                    return Err("Antigravity project setup is still in progress. Try again later.".into());
+                }
+                let pid = project(op.at("response"))?.ok_or(PROJECT_ERROR)?;
+                check_eligibility(op.at("response"), selected)?;
+                Ok::<String, Fail>(pid)
+            },
+        )
+        .await
+        .map_err(|_| Fail::from("Antigravity project setup timed out."))??;
+        onboard
     };
     t.set("email", email);
     t.set("projectId", project_id);
     let binding = hex::encode(Sha256::digest(format!("antigravity-google-subject:{id}")));
     tokens(
         &t,
-        json!({"antigravityAccountBinding":binding,"aicodeScopeGranted":t.at("scope").text().split_whitespace().any(|v|v=="https://www.googleapis.com/auth/aicode")}),
+        json!({
+            "antigravityAccountBinding": binding,
+            "aicodeScopeGranted": t.at("scope").text().split_whitespace().any(|v| v == "https://www.googleapis.com/auth/aicode"),
+        }),
     )
 }

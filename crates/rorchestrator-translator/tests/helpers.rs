@@ -81,6 +81,16 @@ fn parity() {
                 let mut b = c.arg(2).clone();
                 let given = intent(c.arg(4));
                 thinking_unified::apply_thinking(c.str(0), c.str(1), &mut b, c.opt_str(3), given.as_ref());
+                let responses = c.str(3) == "chatgpt" || c.str(3) == "openai" && c.str(0) == "openai-responses";
+                if responses && c.result.as_ref() != Some(&b) {
+                    return c.known("the Responses API reads the effort from `reasoning`");
+                }
+                let body = c.arg(2);
+                let asked = [c.arg(4).at("level"), body.at("output_config").at("effort"), body.at("reasoning_effort")];
+                let ultra = c.str(1).ends_with("(ultra)") || asked.iter().any(|v| v.eq_str("ultra"));
+                if ultra && c.result.as_ref() != Some(&b) {
+                    return c.known("\"ultra\" is the most effort there is, not none");
+                }
                 c.ret(b.clone()).after(2, b)
             }
             "captureThinking" => c.ret(thinking(thinking_unified::capture_thinking(c.arg(0)))),

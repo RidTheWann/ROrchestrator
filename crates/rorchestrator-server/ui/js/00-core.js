@@ -111,6 +111,7 @@ const RO = (() => {
   document.addEventListener("submit", async (event) => {
     const form = event.target;
     if (event.defaultPrevented || form.method !== "post" || !location.pathname.startsWith("/dashboard")) return;
+    if (form.closest("#connect-root") || form.closest("[data-connect-portal]")) return;
     const data = new URLSearchParams(new FormData(form, event.submitter));
     if (form.hasAttribute("data-native") || NATIVE.has(data.get("action"))) return;
     event.preventDefault();

@@ -62,6 +62,35 @@ pub(in crate::ui) async fn catalog(c: &Context, key: &str) -> Result<Vec<(String
     Ok(models)
 }
 
+/// Every effort that some model knows, the least first.
+const EFFORTS: [&str; 8] = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+
+/// What the thinking of a provider can be set to.
+pub(in crate::ui) fn is_thinking_mode(mode: &str) -> bool {
+    matches!(mode, "auto" | "on" | "off") || EFFORTS.contains(&mode)
+}
+
+/// The choices that the models of a provider really have. Empty when none of them thinks.
+fn thinking_modes(key: &str, models: &[(String, String, bool)], now: &str) -> Vec<&'static str> {
+    let known: std::collections::HashSet<String> =
+        models.iter().filter_map(|(id, _, _)| rorchestrator_providers::thinking_levels(Some(key), id)).flatten().collect();
+    let efforts = EFFORTS.into_iter().filter(|level| known.contains(*level) || *level == now);
+    if known.is_empty() && now == "auto" { Vec::new() } else { ["auto", "on", "off"].into_iter().chain(efforts).collect() }
+}
+
+#[test]
+fn a_provider_offers_the_efforts_of_its_models() {
+    let of = |key: &str, ids: &[&str], now: &str| {
+        let models: Vec<_> = ids.iter().map(|id| (id.to_string(), id.to_string(), false)).collect();
+        thinking_modes(key, &models, now).join(" ")
+    };
+    assert_eq!(of("codex", &["gpt-6.3-astra", "gpt-5.5"], "auto"), "auto on off minimal low medium high xhigh max persistent");
+    assert_eq!(of("codex", &["gpt-6-luna"], "auto"), "auto on off low medium high xhigh max");
+    assert_eq!(of("claude", &["claude-opus-5-6"], "auto"), "auto on off low medium high xhigh max");
+    assert_eq!(of("antigravity", &["gemini-4-carbon"], "max"), "auto on off low medium high max", "what is saved stays visible");
+    assert_eq!(of("openai", &["gpt-4o"], "auto"), "", "nothing to choose");
+}
+
 /// An account whose own list of models can be asked for.
 fn live_account(key: &str) -> Option<Value> {
     let accounts = get_provider_connections(Some(key), Some(true)).unwrap_or_default();
@@ -268,13 +297,9 @@ pub(super) async fn detail(c: &Context, key: &str, accounts: &str, count: usize)
         ))
         .await?;
     let hidden_ids = disabled.at("ids").items();
-    let mut controls = select(
-        "mode",
-        "Thinking",
-        &["auto", "on", "off", "low", "medium", "high"],
-        mode,
-    );
-    controls = form("provider-thinking", key, &controls, "Save") + &headers_form(c, key).await?;
+    let modes = thinking_modes(key, &models, mode);
+    let mut controls = if modes.is_empty() { String::new() } else { form("provider-thinking", key, &select("mode", "Thinking", &modes, mode), "Save") };
+    controls += &headers_form(c, key).await?;
     if live_account(key).is_some() {
         controls += &form("refresh-models", key, "", "Refresh models");
     } else if count > 0 && (is_openai_compatible(key) || is_anthropic_compatible(key)) {

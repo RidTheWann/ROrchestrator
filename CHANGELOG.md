@@ -1,3 +1,11 @@
+# ROrchestrator 1.0.2 (unreleased)
+
+## Fixes
+- Dialogs are visible again when the system allows animations: **Choose folder**, the question before **Full access**, the model picker, **Extensions** and every other confirmation. They were open but transparent.
+- **Choose folder** uses a path that was typed, also without Enter, and leaves out folders that Windows hides.
+- The list of models only has what can answer. Without an account it held the whole catalog instead of the free models.
+- **Antigravity** sign-in sets up a Google project when Google only names a placeholder, instead of ending with "Invalid Google project".
+
 # ROrchestrator 1.0.1 (2026-12-24)
 
 ## Fixes

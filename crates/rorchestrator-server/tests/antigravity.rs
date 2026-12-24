@@ -115,6 +115,7 @@ async fn an_account_without_quota_is_passed_over() {
     assert!(status == 200 && text.contains(r#""b64_json":"QUJD""#), "{status} {text}");
     let sent = seen.lock().unwrap().1.clone();
     assert_eq!(sent.at("requestType"), "image_gen");
+    assert_eq!(sent.at("userAgent"), "antigravity");
     let request = sent.at("request");
     assert_eq!(request.at("generationConfig").at("imageConfig").at("aspectRatio"), "16:9");
     assert_eq!(request.at("contents").nth(0).at("parts"), &json!([

@@ -1,4 +1,4 @@
-use jsval::{Js, Value, json};
+use jsval::{Js, JsMut, Value, json};
 use rorchestrator_providers::*;
 
 fn strs(v: Vec<String>) -> Value {
@@ -42,11 +42,11 @@ fn parity() {
             _ => c.skip("not ported"),
         })
         .module("open-sse/providers/thinkingLevels.js", |c| match c.f.as_str() {
-            "getThinkingLevels" => c.ret(json!(thinking_levels::thinking_levels_with(
-                c.opt_str(0),
-                c.str(1),
-                c.has_arg(2).then(|| c.arg(2)),
-            ))),
+            "getThinkingLevels" => {
+                let got = json!(thinking_levels::thinking_levels_with(c.opt_str(0), c.str(1), c.has_arg(2).then(|| c.arg(2))));
+                let ours = c.str(1).contains("gpt-6") && c.str(0) == "codex" || c.str(0) == "chatgpt";
+                if ours && c.result.as_ref() != Some(&got) { c.known("efforts of GPT as OpenAI lists them") } else { c.ret(got) }
+            }
             _ => c.skip("installs a JS callback"),
         })
         .module("open-sse/providers/visionPatterns.js", |c| {
@@ -112,6 +112,21 @@ fn parity() {
             let (a, id) = (c.str(0), c.str(1));
             match c.f.as_str() {
                 "getDefaultModel" => c.ret(json!(models::default_model(a))),
+                "getModelMeta" | "getModelSupportedFormats" | "getModelTargetFormat" if a == "openai" => {
+                    c.known("GPT-6 with an API key uses the Responses API")
+                }
+                "getModelsByProviderId" | "getProviderModels" if matches!(a, "codex" | "cx") => {
+                    let plain = |list: &[Value]| -> Vec<Value> {
+                        let without = |m: &Value| { let mut m = m.clone(); m.del("thinkingLevels"); m };
+                        list.iter().map(without).collect()
+                    };
+                    let got = if c.f == "getProviderModels" { models::provider_models(a) } else { models::models_by_provider_id(a) };
+                    if plain(got) == plain(c.result.as_ref().unwrap_or(&Value::Null).items()) {
+                        c.known("efforts of GPT as OpenAI lists them")
+                    } else {
+                        c.ret(got.to_vec())
+                    }
+                }
                 "getModelMeta" => c.ret_opt(models::find_model(a, id).cloned()),
                 "getModelParams" => c.ret(strs(models::model_params(a, id))),
                 "getModelQuotaFamily" => c.ret(models::model_quota_family(a, id)),
@@ -176,6 +191,7 @@ fn parity() {
             "resolveOpenAICompatibleApiType" => {
                 c.ret(provider::openai_compatible_api_type(c.str(0), c.arg(1)))
             }
+            "resolveTransport" if c.str(0) == "openai" => c.known("GPT-6 with an API key uses the Responses API"),
             "resolveTransport" => {
                 let t = provider::resolve_transport(c.str(0), c.str(1)).cloned();
                 c.ret_opt(t)

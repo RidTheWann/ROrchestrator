@@ -8,6 +8,7 @@
  --font-title:"Segoe UI Variable Display","SF Pro Display",var(--font-sans);
  --default-font-family:var(--font-sans);
  --color-bg:oklch(.965 calc(.013*var(--c)) var(--h));
+ --color-bg-alt:oklch(.945 calc(.014*var(--c)) var(--h));
  --color-surface:oklch(.992 calc(.004*var(--c)) var(--h));
  --color-surface-2:oklch(.94 calc(.016*var(--c)) var(--h));
  --color-surface-3:oklch(.9 calc(.024*var(--c)) var(--h));
@@ -24,6 +25,7 @@
  --action-hover:oklch(.4 calc(.1*var(--a)) var(--h));
  --accent-soft:oklch(.6 calc(.12*var(--a)) var(--h)/.13);
  --good:#14724a;--bad:#a8321f;
+ --color-danger:#b91c1c;--color-error:#b91c1c;--color-success:#047857;--color-warning:#b45309;--color-info:#1d4ed8;
  --card:oklch(.995 calc(.003*var(--c)) var(--h)/.82);
  --edge:oklch(1 0 0/.85);
  --inset:oklch(.97 calc(.012*var(--c)) var(--h)/.75);
@@ -37,6 +39,7 @@
 }
 .dark{
  --color-bg:oklch(.19 calc(.022*var(--c)) var(--h));
+ --color-bg-alt:oklch(.22 calc(.022*var(--c)) var(--h));
  --color-surface:oklch(.255 calc(.022*var(--c)) var(--h));
  --color-surface-2:oklch(.31 calc(.024*var(--c)) var(--h));
  --color-surface-3:oklch(.37 calc(.03*var(--c)) var(--h));
@@ -51,6 +54,7 @@
  --action-hover:oklch(.56 calc(.1*var(--a)) var(--h));
  --accent-soft:oklch(.78 calc(.11*var(--a)) var(--h)/.15);
  --good:#6fd3a4;--bad:#f29482;
+ --color-danger:#f87171;--color-error:#f87171;--color-success:#22c55e;--color-warning:#fbbf24;--color-info:#60a5fa;
  --card:oklch(.27 calc(.024*var(--c)) var(--h)/.82);
  --edge:oklch(1 0 0/.09);
  --inset:oklch(.2 calc(.02*var(--c)) var(--h)/.6);

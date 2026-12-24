@@ -229,13 +229,27 @@ RO.on(".agent-app", (app) => {
         const age = Date.now() - c.updated, group = age < day ? "Today" : age < 7 * day ? "Last 7 days" : "Older";
         groups.set(group, [...(groups.get(group) || []), c]);
       }
-      $(".agent-recent", app).replaceChildren(...[...groups].flatMap(([group, all]) => [el("h2", {}, group), ...all.map((c) => el("a",
+      $(".agent-recent", app).replaceChildren(...[...groups].flatMap(([group, all]) => [el("h2", {}, group), ...all.map((c) => el("div", { class: "agent-row" }, el("a",
         { href: `/dashboard/agent?thread=${c.id}`, title: c.title, "aria-current": c.id === config.thread ? "page" : null, ...skip },
-        el("span", skip, c.title), el("small", skip, (c.folder || "").split(/[\\/]/).pop()), c.busy ? el("i", { class: "busy" }) : null))]));
+        el("span", skip, c.title), el("small", skip, (c.folder || "").split(/[\\/]/).pop()), c.busy ? el("i", { class: "busy" }) : null),
+      el("button", { type: "button", class: "agent-icon", "data-remove": c.id, "aria-label": "Delete chat", title: "Delete chat" }, icon("delete"))))]));
+      if (!threads.length) $(".agent-recent", app).append(el("p", {}, "Your conversations will appear here."));
       const filter = $(".agent-search", app);
       if (filter.value) filter.dispatchEvent(new Event("input"));
     } catch { /* the old list stays */ }
   }
+
+  $(".agent-recent", app).addEventListener("click", async (e) => {
+    const button = e.target.closest("[data-remove]");
+    if (!button) return;
+    const id = button.dataset.remove, name = $("a", button.parentNode).title;
+    if (!await RO.ask({ title: "Delete chat", message: `${name}\n\n${t("The chat is deleted for good. Files that the agent changed stay as they are.")}`, confirm: "Delete" })) return;
+    try {
+      await api(`/api/agent/threads/${id}`, { method: "DELETE" });
+      if (id === config.thread) location.href = "/dashboard/agent";
+      else { await chats(); toast("Chat deleted"); }
+    } catch (err) { toast(err.message, false); }
+  });
 
   // ---- header ----
   const tools = $(".agent-tools", app), used = el("span", { class: "ag-meter", hidden: true });

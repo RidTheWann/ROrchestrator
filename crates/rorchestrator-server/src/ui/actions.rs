@@ -322,9 +322,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                     "auto" => {
                         current.del(target);
                     }
-                    m @ ("on" | "off" | "low" | "medium" | "high") => {
-                        current.set(target, json!({"mode":m}))
-                    }
+                    m if pages::provider::is_thinking_mode(m) => current.set(target, json!({"mode":m})),
                     _ => return Err("Invalid thinking mode".into()),
                 }
             }
@@ -467,7 +465,18 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
         "headroom" if matches!(target, "start" | "stop" | "restart") => {
             format!("/api/headroom/{target}")
         }
-        "oauth" if crate::api::oauth::has_login(target) => return authorize(c, target, "").await,
+        "oauth" if crate::api::oauth::has_login(target) => return authorize(c, target, "", Value::Null, f("reconnect")).await,
+        "oauth-gitlab" => {
+            if f("clientId").trim().is_empty() {
+                return Err("Enter the application ID".into());
+            }
+            let meta = json!({"baseUrl": f("baseUrl").trim(), "clientId": f("clientId").trim(), "clientSecret": f("clientSecret").trim()});
+            return authorize(c, "gitlab", "", meta, "").await;
+        }
+        "finish-oauth" => return finish_oauth(c, target, f("answer").trim()).await,
+        "wait-oauth" => return wait_oauth(c, target).await,
+        "mimo-account" => return mimo_account(c, f("region")).await,
+        "wait-mimo" => return wait_mimo(c, target).await,
         "kiro-idc" => {
             if f("startUrl").trim().is_empty() || f("region").trim().is_empty() {
                 return Err("Enter your AWS portal URL and region".into());
@@ -477,7 +486,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                 .append_pair("startUrl", f("startUrl").trim())
                 .append_pair("region", f("region").trim())
                 .finish();
-            return authorize(c, "kiro", &params).await;
+            return authorize(c, "kiro", &params, Value::Null, f("reconnect")).await;
         }
         "kiro-social" if matches!(target, "google" | "github") => return social(c, target).await,
         "finish-social" => return finish_social(c, target, f("callback")).await,
@@ -683,11 +692,14 @@ fn mimo_page(c: &Context, id: &str, data: &Value) -> Response {
     c.page("Sign in to Xiaomi","",format!(r#"<section class="lg-surface"><a class="action primary" target="_blank" rel="noopener noreferrer" href="{}">Continue to Xiaomi</a>{}</section>"#,esc(data.at("authorizeUrl").text()),pages::form("finish-mimo",id,"","Check sign-in")))
 }
 
-async fn authorize(c: &Context, provider: &str, params: &str) -> Result<Response> {
+/// Opens a sign-in. `meta` is what the exchange needs besides the code, and `reconnect` the account
+/// that it should renew.
+async fn authorize(c: &Context, provider: &str, params: &str, meta: Value, reconnect: &str) -> Result<Response> {
     if crate::api::oauth::device_login(provider) {
-        let data = c
+        let mut data = c
             .get(&format!("/api/oauth/{provider}/device-code?{params}"))
             .await?;
+        data.set("reconnectConnectionId", reconnect);
         let expires = data.at("expires_in").as_u64().unwrap_or(600).clamp(1, 1800);
         let id = jsval::env::uuid();
         let page = device_page(c, &id, &data)?;
@@ -714,13 +726,21 @@ async fn authorize(c: &Context, provider: &str, params: &str) -> Result<Response
         "codex" => "http://localhost:1455/auth/callback".into(),
         "chatgpt" => "http://127.0.0.1:1456/auth/callback".into(),
         "xai" => "http://127.0.0.1:56121/callback".into(),
+        // Services only send people back to their own computer. From another one the address is pasted.
+        _ if !c.local => format!("http://localhost:{}/callback", crate::port()),
         _ => format!("{}/callback", c.origin()),
     };
-    let params = form_urlencoded::Serializer::new(String::new())
-        .append_pair("redirect_uri", &redirect_uri)
-        .append_pair("dashboard", "1")
-        .finish();
-    let data = c
+    let params = {
+        let mut params = form_urlencoded::Serializer::new(String::new());
+        params.append_pair("redirect_uri", &redirect_uri).append_pair("dashboard", "1");
+        for key in ["baseUrl", "clientId"] {
+            if let Some(value) = meta.at(key).non_empty() {
+                params.append_pair(key, value);
+            }
+        }
+        params.finish()
+    };
+    let mut data = c
         .get(&format!("/api/oauth/{provider}/authorize?{params}"))
         .await?;
     let url = data
@@ -731,7 +751,14 @@ async fn authorize(c: &Context, provider: &str, params: &str) -> Result<Response
     if !url::Url::parse(url).is_ok_and(|u| u.scheme() == "https") {
         return Err("Invalid authorization URL".into());
     }
-    let state = data.at("state").non_empty().ok_or("Missing OAuth state")?;
+    let url = url.to_owned();
+    let state = data.at("state").non_empty().ok_or("Missing OAuth state")?.to_owned();
+    let state = state.as_str();
+    data.set("reconnectConnectionId", reconnect);
+    if meta.is_object() {
+        data.set("meta", meta);
+    }
+    let mut problem = "";
     if provider == "xiaomi-mimo" {
         let id = jsval::env::uuid();
         let page = mimo_page(c, &id, &data);
@@ -764,25 +791,174 @@ async fn authorize(c: &Context, provider: &str, params: &str) -> Result<Response
             .append_pair("code_verifier", data.at("codeVerifier").text())
             .append_pair("redirect_uri", &redirect_uri)
             .append_pair("nonce", data.at("nonce").text())
+            .append_pair("reconnect_connection_id", reconnect)
             .finish();
         let result = c
             .get(&format!("/api/oauth/{provider}/start-proxy?{query}"))
             .await?;
         if !result.at("serverSide").truthy() {
-            return Err("Cannot start OAuth callback listener".into());
+            problem = "Another program uses the address that the service answers to, so this page cannot finish by itself. Paste the address below after you signed in.";
         }
-    } else {
-        store(
-            state.to_owned(),
-            Pending {
-                expires: Instant::now() + Duration::from_secs(600),
-                provider: provider.into(),
-                grant: data.clone(),
-                session: auth::session_token(&c.headers),
-            },
-        )?;
     }
-    Ok(c.page("Sign in","",format!(r#"<section class="lg-surface"><a class="action primary" target="_blank" rel="noopener noreferrer" href="{}">Continue to provider</a> <a class="action" href="{}">Check connections</a></section>"#,esc(url),esc(&c.path))))
+    store(
+        state.to_owned(),
+        Pending {
+            expires: Instant::now() + Duration::from_secs(600),
+            provider: provider.into(),
+            grant: data.clone(),
+            session: auth::session_token(&c.headers),
+        },
+    )?;
+    Ok(browser_page(c, state, &url, problem))
+}
+
+/// The page of a sign-in in the browser. It goes on by itself when the service has answered; where
+/// the answer cannot arrive, the address is pasted.
+fn browser_page(c: &Context, state: &str, url: &str, problem: &str) -> Response {
+    let paste = pages::form(
+        "finish-oauth",
+        state,
+        r#"<label>Address or code<input class="lg-inset" name="answer" type="password" autocomplete="off" required></label>"#,
+        "Finish sign-in",
+    );
+    let open = if c.local && problem.is_empty() { "" } else { " open" };
+    let note = if problem.is_empty() { String::new() } else { format!("<p>{}</p>", lit(problem)) };
+    c.page("Sign in", "", format!(
+        r#"<section class="lg-surface">{note}<a class="action primary" target="_blank" rel="noopener noreferrer" href="{}">Continue to provider</a>{}<details{open}><summary>The browser shows an error, or a code</summary><p>Copy the whole address from the address bar of that page, or the code that it shows, and paste it here. This is also the way when you use the dashboard from another computer.</p>{paste}</details></section>"#,
+        esc(url),
+        waiting("wait-oauth", state, 3)
+    ))
+}
+
+/// A form that a script sends again and again until there is an answer; a button without scripts.
+fn waiting(action: &str, id: &str, seconds: u64) -> String {
+    pages::form(action, id, r#"<p role="status" data-wait hidden>Waiting for the sign-in…</p>"#, "Check sign-in")
+        .replacen("<form ", &format!(r#"<form data-poll="{seconds}" "#), 1)
+}
+
+/// What a sign-in was started with, if this session started it.
+fn started(c: &Context, id: &str) -> Result<(String, Value)> {
+    let items = PENDING.lock().map_err(|_| "Authorization unavailable")?;
+    let p = items.get(id).filter(|p| p.expires > Instant::now() && p.session == auth::session_token(&c.headers));
+    p.map(|p| (p.provider.clone(), p.grant.clone())).ok_or_else(|| "This sign-in has expired. Start it again.".into())
+}
+
+fn forget(id: &str) {
+    if let Ok(mut items) = PENDING.lock() {
+        items.remove(id);
+    }
+}
+
+/// Whether the service has answered to one of the addresses that wait for it.
+async fn wait_oauth(c: &Context, state: &str) -> Result<Response> {
+    // Finished in the other tab, which took it out of the list.
+    let Ok((provider, grant)) = started(c, state) else { return Ok(redirect(&c.path)) };
+    let url = grant.at("authUrl").text();
+    if crate::api::oauth::listens(&provider) {
+        let found = c.get(&format!("/api/oauth/{provider}/poll-status?state={}", jsval::text::encode_uri_component(state))).await?;
+        match found.at("status").text() {
+            "done" => {
+                forget(state);
+                return Ok(redirect(&format!("/dashboard/providers/{provider}")));
+            }
+            "error" => {
+                forget(state);
+                return Err(found.at("error").non_empty().unwrap_or("The sign-in failed").into());
+            }
+            _ => {}
+        }
+    }
+    Ok(browser_page(c, state, url, ""))
+}
+
+/// The code in what somebody pasted: an address with it, or the code alone.
+fn pasted(provider: &str, state: &str, text: &str) -> Result<(String, Option<String>)> {
+    let Ok(url) = url::Url::parse(text) else {
+        let code = text.split_once('#').filter(|(_, own)| *own == state).map_or(text, |(code, _)| code);
+        return if code.is_empty() || code.contains(char::is_whitespace) { Err("Paste the whole address, or only the code".into()) } else { Ok((code.into(), None)) };
+    };
+    let get = |name: &str| url.query_pairs().find(|(k, v)| k == name && !v.is_empty()).map(|(_, v)| v.into_owned());
+    if let Some(error) = get("error_description").or_else(|| get("error")) {
+        return Err(format!("The service answered: {error}"));
+    }
+    if get("state").is_some_and(|own| own != state) {
+        return Err("This address belongs to another sign-in. Use the last page that you opened.".into());
+    }
+    // Zed sends the sealed token as it is, for the whole query to be read.
+    if provider == "zed" && url.query().is_some() {
+        return Ok((format!("{}?{}", url.path(), url.query().unwrap_or_default()), None));
+    }
+    let code = get("code").or_else(|| get("token")).ok_or("This address has no code. Copy it after you signed in.")?;
+    Ok((code, get("client_id")))
+}
+
+#[test]
+fn an_address_or_a_code_can_be_pasted() {
+    let of = |provider: &str, text: &str| pasted(provider, "s1", text);
+    assert_eq!(of("codex", "http://localhost:1455/auth/callback?code=a%2Fb&state=s1"), Ok(("a/b".into(), None)));
+    assert_eq!(of("chatgpt", "http://127.0.0.1:1456/auth/callback?code=c&state=s1&client_id=app_1"), Ok(("c".into(), Some("app_1".into()))));
+    assert_eq!(of("claude", "code-1#s1"), Ok(("code-1".into(), None)));
+    assert_eq!(of("xai", "plain"), Ok(("plain".into(), None)));
+    assert_eq!(of("zed", "http://127.0.0.1:58443/?user_id=1&access_token=x"), Ok(("/?user_id=1&access_token=x".into(), None)));
+    for wrong in ["", "two words", "http://localhost/callback", "http://localhost/callback?code=c&state=other", "http://localhost/callback?error=access_denied&state=s1"] {
+        assert!(of("codex", wrong).is_err(), "{wrong}");
+    }
+}
+
+/// Finishes a sign-in with what was pasted. A mistake can be corrected: the attempt stays.
+async fn finish_oauth(c: &Context, state: &str, text: &str) -> Result<Response> {
+    let (provider, mut grant) = started(c, state)?;
+    let (code, client_id) = pasted(&provider, state, text)?;
+    grant.set("code", code);
+    if let Some(id) = client_id {
+        grant.set("meta", json!({"clientId": id}));
+    }
+    c.json("POST", &format!("/api/oauth/{provider}/exchange"), grant).await?;
+    forget(state);
+    if crate::api::oauth::listens(&provider) {
+        let _ = c.get(&format!("/api/oauth/{provider}/stop-proxy")).await;
+    }
+    Ok(redirect(&format!("/dashboard/providers/{provider}")))
+}
+
+/// The Xiaomi account itself, for the models that run on its weekly quota.
+async fn mimo_account(c: &Context, region: &str) -> Result<Response> {
+    let mut data = c.json("POST", "/api/oauth/xiaomi-mimo/login/start", json!({"region": region})).await?;
+    let id = data.at("state").text().to_owned();
+    let page = mimo_account_page(c, &id, data.at("pageUrl").text());
+    data.del("success");
+    let pending = Pending {
+        expires: Instant::now() + Duration::from_secs(840),
+        provider: "mimo-account".into(),
+        grant: data,
+        session: auth::session_token(&c.headers),
+    };
+    store(id, pending)?;
+    Ok(page)
+}
+
+fn mimo_account_page(c: &Context, id: &str, url: &str) -> Response {
+    c.page("Sign in to Xiaomi", "", format!(
+        r#"<section class="lg-surface"><p>The page runs through this computer, and the sign-in stays in the local database.</p><a class="action primary" target="_blank" rel="noopener noreferrer" href="{}">Open the sign-in page</a>{}</section>"#,
+        esc(url),
+        waiting("wait-mimo", id, 3)
+    ))
+}
+
+async fn wait_mimo(c: &Context, id: &str) -> Result<Response> {
+    let (_, grant) = started(c, id)?;
+    let found = c.get(&format!("/api/oauth/xiaomi-mimo/login/status?state={id}")).await;
+    let found = found.map_err(|_| "This sign-in has expired. Start it again.")?;
+    if found.at("status").eq_str("pending") {
+        return Ok(mimo_account_page(c, id, grant.at("pageUrl").text()));
+    }
+    forget(id);
+    let body = json!({
+        "apiKey": "", "uid": found.at("userId"), "region": found.at("region"),
+        "mimoPassToken": found.at("passToken"), "mimoUserId": found.at("userId"), "mimoCUserId": found.at("cUserId"),
+    });
+    c.json("POST", "/api/oauth/xiaomi-mimo/api-key", body).await?;
+    Ok(redirect("/dashboard/providers/xiaomi-mimo"))
 }
 
 fn store(id: String, p: Pending) -> Result<()> {
@@ -809,11 +985,12 @@ fn device_page(c: &Context, id: &str, data: &Value) -> Result<Response> {
     } else {
         "Sign in on the provider page, then return here.".to_string()
     };
-    Ok(c.page("Device login","",format!(r#"<section class="lg-surface"><p>{hint}</p><a class="action primary" href="{}" target="_blank" rel="noopener noreferrer">Open provider</a>{}</section>"#,esc(url),pages::form("poll-device",id,"","Check sign-in"))))
+    let every = data.at("interval").as_u64().unwrap_or(5).clamp(2, 60);
+    Ok(c.page("Device login","",format!(r#"<section class="lg-surface"><p>{hint}</p><a class="action primary" href="{}" target="_blank" rel="noopener noreferrer">Open provider</a>{}</section>"#,esc(url),waiting("poll-device",id,every))))
 }
 
 async fn poll_device(c: &Context, id: &str) -> Result<Response> {
-    let p = {
+    let mut p = {
         let mut items = PENDING.lock().map_err(|_| "Authorization unavailable")?;
         let item = items.get(id).ok_or("Sign-in expired")?;
         if item.expires <= Instant::now()
@@ -825,17 +1002,25 @@ async fn poll_device(c: &Context, id: &str) -> Result<Response> {
         items.remove(id).ok_or("Sign-in expired")?
     };
     let data = &p.grant;
-    let body = json!({"deviceCode":data.at("device_code"),"codeVerifier":data.at("codeVerifier"),"extraData":data});
+    let body = json!({"deviceCode":data.at("device_code"),"codeVerifier":data.at("codeVerifier"),"extraData":data,"reconnectConnectionId":data.at("reconnectConnectionId")});
+    // A request that got lost does not end the sign-in: the service still waits for the user.
     let result = c
         .json("POST", &format!("/api/oauth/{}/poll", p.provider), body)
-        .await?;
+        .await
+        .unwrap_or_else(|_| json!({"pending": true}));
     if result.at("success").truthy() {
         return Ok(redirect(&format!("/dashboard/providers/{}", p.provider)));
     }
-    if !result.at("pending").truthy() {
-        return Err("Provider declined sign-in".into());
+    let error = result.at("error").text();
+    if !result.at("pending").truthy() && !matches!(error, "poll_failed" | "request_failed") {
+        let why = result.at("errorDescription").non_empty().or(result.at("error").non_empty());
+        return Err(why.map_or("The service declined the sign-in".into(), |why| format!("The service declined the sign-in: {why}")));
     }
-    let page = device_page(c, id, data)?;
+    if error == "slow_down" {
+        let every = p.grant.at("interval").as_u64().unwrap_or(5) + 5;
+        p.grant.set("interval", every);
+    }
+    let page = device_page(c, id, &p.grant)?;
     store(id.into(), p)?;
     Ok(page)
 }

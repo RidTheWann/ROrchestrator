@@ -42,19 +42,9 @@ fn chain(id: &str, available: &[String]) -> Vec<String> {
 }
 
 /// Models of accounts that are connected, and of services that need none.
-async fn available(c: &Context) -> Result<Vec<String>> {
-    let accounts = c.get("/api/providers").await?;
-    let connected = accounts.at("connections").items().iter().any(|a| a.at("isActive") != &Value::Bool(false));
+async fn available() -> Vec<String> {
     let list = crate::api::models::build_models_list(&["llm"], true).await.unwrap_or_default();
-    let free = |name: &str| {
-        let alias = name.split('/').next().unwrap_or_default();
-        crate::api::catalog::ai_providers().iter().any(|p| {
-            p.at("noAuth").truthy() && (p.at("id").eq_str(alias) || p.at("alias").eq_str(alias))
-        })
-    };
-    // Without any account the list holds the whole catalog.
-    Ok(list.iter().map(|m| m.at("id").text().to_owned())
-        .filter(|name| (connected || free(name)) && !crate::chat::leftover::out_of_reach(name)).collect())
+    list.iter().map(|m| m.at("id").text().to_owned()).filter(|name| !crate::chat::leftover::out_of_reach(name)).collect()
 }
 
 /// The places behind the order, with a link to every leaderboard.
@@ -78,8 +68,8 @@ fn evidence(data: &Value) -> String {
 }
 
 /// The section on the combos page.
-pub(super) async fn section(c: &Context, combos: &Value) -> Result<String> {
-    let available = available(c).await?;
+pub(super) async fn section(combos: &Value) -> Result<String> {
+    let available = available().await;
     let mut cards = String::new();
     for (id, title, text, name) in KINDS {
         let data = kind(id);
@@ -127,7 +117,7 @@ pub(super) async fn section(c: &Context, combos: &Value) -> Result<String> {
 /// Makes the combo, or gives it the order and the models of today.
 pub(super) async fn make(c: &Context, id: &str) -> Result<()> {
     let (_, _, _, name) = KINDS.iter().find(|k| k.0 == id).ok_or("Unknown preset")?;
-    let models = chain(id, &available(c).await?);
+    let models = chain(id, &available().await);
     if models.is_empty() {
         return Err("Connect an account that has one of these models first".into());
     }

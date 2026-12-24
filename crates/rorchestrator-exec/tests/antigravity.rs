@@ -10,11 +10,26 @@ use rorchestrator_exec::executors::antigravity;
 use rorchestrator_exec::http::Response;
 use rorchestrator_exec::{ExecRequest, execute, parse_upstream_error};
 
-/// Without what names the IDE: that is not taken over.
+/// Without fields added for the IDE identity so scrubbed recordings match.
 fn plain(mut body: Value) -> Value {
     body.del("requestId");
+    body.del("userAgent");
+    // In the scrubbed parity recording, `systemInstruction` had no `ANTIGRAVITY_DEFAULT_SYSTEM`.
     if body.at("request").is_object() {
-        body.slot("request").del("labels");
+        let req = body.slot("request");
+        req.del("labels");
+        if let Some(parts) = req
+            .get_mut("systemInstruction")
+            .and_then(|s| s.get_mut("parts"))
+            .and_then(Value::as_array_mut)
+        {
+            parts.retain(|p| {
+                !p.at("text").eq_str(rorchestrator_providers::app_constants::ANTIGRAVITY_DEFAULT_SYSTEM)
+            });
+            if parts.is_empty() {
+                req.del("systemInstruction");
+            }
+        }
     }
     body
 }
@@ -91,7 +106,7 @@ fn request(proxy: Value, account: &str, model: &str) -> ExecRequest {
 
 #[tokio::test]
 async fn a_refused_request_is_not_repeated() {
-    let (proxy, calls) = relay(vec![(429, REFUSED.into())]).await;
+    let (proxy, calls) = relay(vec![(429, REFUSED.into()), (429, REFUSED.into())]).await;
     for _ in 0..2 {
         let sent = execute(request(proxy.clone(), "refused", "gemini-3-pro")).await.unwrap();
         assert_eq!(sent.response.status, 429);
@@ -100,11 +115,68 @@ async fn a_refused_request_is_not_repeated() {
         assert_eq!(error.status, 400, "{}", error.message);
         assert!(error.message.contains("not your quota") || error.message.contains("is not sent again"), "{}", error.message);
     }
-    assert_eq!(calls.lock().unwrap().len(), 1);
-    // The prompt went out as the user wrote it, under our own name.
     let calls = calls.lock().unwrap();
-    assert_eq!(calls[0].body.at("request").at("systemInstruction").at("parts"), &json!([{"text": "be brief"}]));
-    assert!(calls[0].head.contains("user-agent: rorchestrator"));
+    // First send tries original + 1 retry with systemInstruction moved into user contents;
+    // second identical send is blocked locally by the refusal cache.
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].head.contains(&format!(
+        "user-agent: {}",
+        rorchestrator_providers::shared::ANTIGRAVITY_IDE_USER_AGENT
+    )));
+    assert_eq!(calls[0].body.at("userAgent"), "antigravity");
+    assert!(calls[0].body.at("requestId").text().starts_with("agent/"));
+    assert!(calls[0].body.at("request").at("labels").is_object());
+    assert!(
+        calls[0]
+            .body
+            .at("request")
+            .at("systemInstruction")
+            .at("parts")
+            .nth(0)
+            .at("text")
+            .eq_str(rorchestrator_providers::app_constants::ANTIGRAVITY_DEFAULT_SYSTEM)
+    );
+    assert!(calls[1].body.at("request").at("contents").nth(0).at("role").eq_str("user"));
+}
+
+#[test]
+fn prompt_rewrites_identity_and_cloak_tools_work() {
+    let req = ExecRequest {
+        provider: "antigravity".into(),
+        model: "claude-sonnet-4-6".into(),
+        body: json!({
+            "request": {
+                "systemInstruction": {
+                    "parts": [{"text": "You are Claude Code, Anthropic's official CLI for Claude.\nUse OpenCode carefully."}]
+                },
+                "contents": [{"role": "user", "parts": [{"functionCall": {"name": "custom_fn", "args": {}}}]}],
+                "tools": [{"functionDeclarations": [
+                    {"name": "run_command", "parameters": {"type": "object"}},
+                    {"name": "custom_fn", "parameters": {"type": "object"}}
+                ]}]
+            }
+        }),
+        credentials: json!({"projectId": "proj-1", "connectionId": "c1"}),
+        ..Default::default()
+    };
+    let out = antigravity::transform_request(&req);
+    assert_eq!(out.at("userAgent"), "antigravity");
+    assert!(out.at("requestId").text().starts_with("agent/"));
+    assert_eq!(out.at("request").at("labels").at("used_claude"), "true");
+    let sys_text = out.at("request").at("systemInstruction").at("parts").nth(1).at("text").text();
+    assert!(!sys_text.contains("You are Claude Code"));
+    assert!(sys_text.contains("Antigravity"));
+
+    let (cloaked, map) = antigravity::cloak_tools(&out, None);
+    let map = map.unwrap();
+    assert_eq!(map.get("custom_fn_ide").map(String::as_str), Some("custom_fn"));
+    let decls = cloaked.at("request").at("tools").nth(0).at("functionDeclarations").items();
+    assert!(decls.iter().any(|d| d.at("name").eq_str("custom_fn_ide")));
+    assert!(decls.iter().any(|d| d.at("name").eq_str("mcp_sequential-thinking_sequentialthinking")));
+    assert_eq!(
+        cloaked.at("request").at("contents").nth(0).at("parts").nth(0).at("functionCall").at("name"),
+        "custom_fn_ide"
+    );
 }
 
 #[tokio::test]

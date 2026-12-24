@@ -96,7 +96,10 @@ fn reconcile(models: &Value, summary: &mut Value) {
 pub async fn usage(connection: &Value, proxy: &Value) -> Value {
     let Some(token) = connection.at("accessToken").non_empty() else { return message("No access token") };
     let headers = json!({
-        "Authorization": format!("Bearer {token}"), "User-Agent": "ROrchestrator", "Accept": "application/json", "Content-Type": "application/json",
+        "Authorization": format!("Bearer {token}"),
+        "User-Agent": rorchestrator_providers::shared::ANTIGRAVITY_IDE_USER_AGENT,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
     });
     let ask = async |key: &str, body: Value| -> Result<Answer, String> {
         send_within(10_000, Request::post(endpoint("antigravity", key), headers.clone(), stringify(&body)), proxy).await

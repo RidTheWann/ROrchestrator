@@ -13,6 +13,7 @@ pub fn headers(req: &ExecRequest) -> Value {
     h
 }
 
+#[allow(dead_code)]
 pub fn grok(req: &ExecRequest) -> Value {
     let mut b = req.body.clone();
     if !b.is_object() {

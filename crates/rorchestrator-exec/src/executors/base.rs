@@ -35,19 +35,53 @@ pub(super) async fn in_time<T>(provider: &str, sent: impl Future<Output = Result
 }
 
 pub async fn execute(req: &mut ExecRequest) -> Result<ExecResponse, ExecError> {
+    let mut limited = 0;
+    execute_with_limit(req, &mut limited).await
+}
+
+pub(super) async fn execute_with_limit(req: &mut ExecRequest, limited: &mut usize) -> Result<ExecResponse, ExecError> {
     let config = default::config(&req.provider);
     let mut urls = build_urls(req)?.into_iter();
     let mut url = urls.next().ok_or_else(|| ExecError::new("No address to send to"))?;
     let mut tries = 0;
     let mut fresh = false;
-    let mut limited = 0;
     loop {
         let body = transform_request(req);
         let mut headers = build_headers(req, &body, &url);
         default::assign(&mut headers, req.overrides.at("headers"));
 
         let request = Request::post(url.clone(), headers.clone(), to_bytes(&body));
-        let mut sent = in_time(&req.provider, fetch_with(request, &req.proxy, fresh)).await;
+        let use_claude_tls = req.provider == "claude"
+            && crate::claude_tls_client::is_claude_tls_ready()
+            && url.contains("://api.anthropic.com/")
+            && req.proxy.at("vercelRelayUrl").text().trim().is_empty();
+        let mut sent = if use_claude_tls {
+            let proxy_url = reqwest::Url::parse(&url)
+                .ok()
+                .and_then(|u| crate::http::resolve_proxy_url(&u, &req.proxy))
+                .unwrap_or_default();
+            let tls_res = in_time(
+                &req.provider,
+                crate::claude_tls_client::claude_tls_fetch(
+                    &url,
+                    "POST",
+                    &headers,
+                    Some(bytes::Bytes::from(request.body.clone().unwrap_or_default())),
+                    &proxy_url,
+                    fresh,
+                ),
+            )
+            .await;
+            match tls_res {
+                Err(e) if crate::claude_tls_client::is_claude_tls_cert_error(&e.message) => {
+                    crate::claude_tls_client::disable_claude_tls(&e.message);
+                    in_time(&req.provider, fetch_with(request, &req.proxy, fresh)).await
+                }
+                other => other,
+            }
+        } else {
+            in_time(&req.provider, fetch_with(request, &req.proxy, fresh)).await
+        };
 
         // A request body refused on a redirect cannot succeed by retrying.
         if sent.as_ref().is_err_and(|e| e.message == crate::http::REDIRECT_REFUSED) {
@@ -60,8 +94,8 @@ pub async fn execute(req: &mut ExecRequest) -> Result<ExecResponse, ExecError> {
             && let Ok(response) = &mut sent
             && !response.ok()
         {
-            limited += usize::from(status == 429);
-            let useful = status != 429 || limited < antigravity::max_limited();
+            *limited += usize::from(status == 429);
+            let useful = status != 429 || *limited < antigravity::max_limited();
             if pause.is_some() && useful {
                 pause = antigravity::retry_delay(response, tries as u32 + 1).await;
             } else {

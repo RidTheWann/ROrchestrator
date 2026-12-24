@@ -6,6 +6,7 @@
 //! undone when the server ends (`manager.rs`). `system.rs` is the only place
 //! that changes the computer.
 
+pub mod antigravity_ide_version;
 mod ca;
 #[cfg(debug_assertions)]
 mod fake;

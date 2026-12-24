@@ -4,11 +4,13 @@
 //!
 //! The tables live in `assets/*.json` and are edited by hand.
 
+pub mod app_constants;
 pub mod capabilities;
 pub mod codebuddy;
 pub mod data;
 pub mod errors;
 pub mod formats;
+pub mod grok_cli;
 pub mod kiro;
 pub mod model;
 pub mod models;

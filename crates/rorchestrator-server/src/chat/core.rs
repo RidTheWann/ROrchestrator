@@ -43,6 +43,8 @@ pub struct Failure {
     pub headers: Forwarded,
     /// Name of the account, for the log.
     pub account: String,
+    /// Request-scoped error (e.g., Claude overage/entitlement/transport) — do not cool down account.
+    pub request_scoped: bool,
 }
 
 impl Failure {
@@ -123,7 +125,7 @@ pub async fn run(ctx: &Arc<Ctx>, mut body: Value, provider: &str, model: &str, m
     let seed = session::resolve_session_id(&ctx.headers, &body, Some(&connection), None, provider);
     let tag = log::tag_for_session(&seed);
     let fail = |status: u16, error: String, resets_at: Option<i64>, headers: Forwarded| {
-        Outcome::Failed(Failure { status, error, resets_at, headers, account: account.clone() })
+        Outcome::Failed(Failure { status, error, resets_at, headers, account: account.clone(), request_scoped: false })
     };
 
     let source = formats::detect_by_endpoint(&ctx.endpoint, &body)
@@ -323,6 +325,12 @@ pub async fn run(ctx: &Arc<Ctx>, mut body: Value, provider: &str, model: &str, m
     }
     if target == formats::CLAUDE {
         claude::add_default_thinking(&mut out, provider, &scope.policy);
+        if provider_config(provider).at("quirks").at("cloakToolsOnOAuth").truthy()
+            && rorchestrator_exec::claude_cloaking::is_claude_oauth_token(&credentials)
+            && let Some(cloak_map) = rorchestrator_exec::claude_cloaking::cloak_claude_tools(&mut out)
+        {
+            names.names.extend(cloak_map);
+        }
     }
     if shared {
         body = out.clone();
@@ -387,12 +395,34 @@ pub async fn run(ctx: &Arc<Ctx>, mut body: Value, provider: &str, model: &str, m
 
     if !upstream.ok() {
         let headers = forwarded(&upstream.headers);
+        let raw_headers = upstream.headers.clone();
         let e = rorchestrator_exec::parse_upstream_error(upstream, provider).await;
         record.failed(e.status, &e.message);
         if let Some(f) = &files {
             f.json("6_error.json", json!({"error": e.message, "requestBody": record.sent}));
         }
-        return fail(e.status, format!("[{}]: {}", e.status, e.message), e.resets_at_ms, headers);
+        let mut resets_at = e.resets_at_ms;
+        let mut request_scoped = false;
+        if provider == "claude"
+            && let Some(cls) = rorchestrator_exec::claude_cloaking::classify_claude_error(
+                e.status,
+                &e.message,
+                &raw_headers,
+            )
+        {
+            request_scoped = cls.request_scoped;
+            if cls.resets_at_ms.is_some() {
+                resets_at = cls.resets_at_ms;
+            }
+        }
+        return Outcome::Failed(Failure {
+            status: e.status,
+            error: format!("[{}]: {}", e.status, e.message),
+            resets_at,
+            headers,
+            account: account.clone(),
+            request_scoped,
+        });
     }
     let in_executor = scope.policy.at("captureInExecutor").truthy();
     if (scope.capture || scope.track_issuer) && !in_executor {

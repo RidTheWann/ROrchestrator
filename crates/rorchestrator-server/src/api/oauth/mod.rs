@@ -45,6 +45,11 @@ pub(crate) fn supports_token(provider: &str) -> bool {
     )
 }
 
+/// Whether the answer of the browser goes to an address of its own, not to the dashboard.
+pub(crate) fn listens(provider: &str) -> bool {
+    route::listening(provider).is_some()
+}
+
 pub(crate) fn device_login(provider: &str) -> bool {
     flow::is_device_flow(provider).unwrap_or(false)
 }

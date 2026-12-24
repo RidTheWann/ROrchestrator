@@ -36,6 +36,9 @@ tokio.workspace = true
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 tracing.workspace = true
 
+[build-dependencies]
+flate2 = "1"
+
 [dev-dependencies]
 h2 = "0.4"
 rcgen = "0.13"

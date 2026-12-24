@@ -186,13 +186,13 @@ pub(in crate::ui) async fn combos(c: &Context, only: Option<&str>) -> Result<Str
         .map(|item| combo_card(item, &all, &settings))
         .collect();
     let options = model_options(&["llm"]).await;
-    let adapter = if only.is_none() { ready::section(c, &all).await? + &capacity(&settings) } else { String::new() };
+    let adapter = if only.is_none() { ready::section(&all).await? + &capacity(&settings) } else { String::new() };
     if cards.is_empty() {
         // The ready-made ones come first: they need no knowledge of models.
         let hint = "Or put your own together: choose the models and what happens when one fails.";
         let create = expandable("+ Create Combo", &combo_form(&Value::Null, &settings));
         let own = panel(&empty("layers", "Your own combo", hint, &format!(r#"<div class="bar">{}</div>"#, create.replacen("action primary", "action", 1) + &presets())));
-        return Ok(options + &ready::section(c, &all).await? + &own + &capacity(&settings));
+        return Ok(options + &ready::section(&all).await? + &own + &capacity(&settings));
     }
     if only.is_some() {
         return Ok(options + &format!(r#"<div class="ref">{}</div>"#, cards.concat()));

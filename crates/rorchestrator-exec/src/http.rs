@@ -539,12 +539,7 @@ fn client(
         b = b.add_root_certificate(cert.clone());
     }
     if let Some(p) = proxy {
-        // undici lets the SOCKS proxy resolve names.
-        let p = match p.split_once("://") {
-            Some(("socks5" | "socks", rest)) => format!("socks5h://{rest}"),
-            _ => p.to_string(),
-        };
-        let p = reqwest::Proxy::all(&p)
+        let p = reqwest::Proxy::all(normalize_socks(p))
             .map_err(|_| ExecError::fetch_failed(Some("UND_ERR_INVALID_ARG"), "Invalid proxy URL"))?;
         b = b.proxy(p);
     }
@@ -557,6 +552,21 @@ fn client(
     }
     clients.insert(key, c.clone());
     Ok(c)
+}
+
+pub(crate) fn extra_ca() -> &'static [reqwest::Certificate] {
+    &EXTRA_CA
+}
+
+pub(crate) fn normalize_socks(p: &str) -> String {
+    match p.split_once("://") {
+        Some(("socks5" | "socks", rest)) => format!("socks5h://{rest}"),
+        _ => p.to_string(),
+    }
+}
+
+pub(crate) fn resolve_proxy_url(url: &Url, proxy: &Value) -> Option<String> {
+    connection_proxy_url(url, proxy).or_else(|| env_proxy_url(url))
 }
 
 /// `NODE_EXTRA_CA_CERTS`
