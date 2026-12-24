@@ -705,6 +705,22 @@ fn env(names: &[&str]) -> Option<String> {
     names.iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()))
 }
 
+/// The same for a program that we start: what it finds in its environment.
+pub(crate) fn proxy_env() -> Vec<(&'static str, String)> {
+    let settings = rorchestrator_db::settings::get_settings().unwrap_or_default();
+    let setting = |key: &str| {
+        let on = settings.at("outboundProxyEnabled").truthy();
+        Some(text_of(settings.at(key))).filter(|v| on && !v.is_empty())
+    };
+    let own = setting("outboundProxyUrl").filter(|u| is_proxy_url(u));
+    let pairs = [
+        ("HTTPS_PROXY", own.clone().or_else(|| env(&["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]))),
+        ("HTTP_PROXY", own.or_else(|| env(&["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]))),
+        ("NO_PROXY", setting("outboundNoProxy").or_else(|| env(&["NO_PROXY", "no_proxy"]))),
+    ];
+    pairs.into_iter().filter_map(|(name, value)| Some((name, value?))).collect()
+}
+
 /// The proxy from the settings, else from the environment. The JS copies the
 /// settings into its own environment (`applyOutboundProxyEnv`).
 fn env_proxy_url(url: &Url) -> Option<String> {

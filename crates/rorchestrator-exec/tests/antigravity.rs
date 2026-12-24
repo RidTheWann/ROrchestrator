@@ -30,6 +30,7 @@ fn failed(status: u16, headers: &Value, text: &str) -> Response {
 
 #[test]
 fn calls_match_the_recordings() {
+    parity::as_recorded();
     let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     Suite::new()
         .module("open-sse/executors/antigravity.js", |c| match c.f.as_str() {
@@ -91,6 +92,7 @@ fn request(proxy: Value, account: &str, model: &str) -> ExecRequest {
 
 #[tokio::test]
 async fn a_refused_request_is_not_repeated() {
+    parity::as_recorded();
     let (proxy, calls) = relay(vec![(429, REFUSED.into())]).await;
     for _ in 0..2 {
         let sent = execute(request(proxy.clone(), "refused", "gemini-3-pro")).await.unwrap();
@@ -109,6 +111,7 @@ async fn a_refused_request_is_not_repeated() {
 
 #[tokio::test]
 async fn one_request_meets_the_limit_twice_at_most() {
+    parity::as_recorded();
     let busy = (429, "retry-after: 1\r\n", br#"{"error":{"message":"slow down"}}"#.to_vec());
     let (proxy, calls) = relay_with(vec![busy]).await;
     let sent = execute(request(proxy, "busy", "gemini-3-pro")).await.unwrap();
@@ -118,6 +121,7 @@ async fn one_request_meets_the_limit_twice_at_most() {
 
 #[tokio::test]
 async fn a_short_outage_is_waited_for() {
+    parity::as_recorded();
     let event = "data: {\"response\":{}}\n\n";
     let down = (503, "retry-after: 1\r\n", b"{}".to_vec());
     let (proxy, calls) = relay_with(vec![down, (200, "content-type: text/event-stream\r\n", event.into())]).await;
@@ -130,6 +134,7 @@ async fn a_short_outage_is_waited_for() {
 
 #[tokio::test]
 async fn an_empty_stream_is_an_error() {
+    parity::as_recorded();
     let (proxy, _) = relay(vec![(200, Vec::new())]).await;
     let sent = execute(request(proxy, "empty", "gemini-3-pro")).await.unwrap();
     assert_eq!(sent.response.status, 502);
@@ -138,6 +143,7 @@ async fn an_empty_stream_is_an_error() {
 
 #[tokio::test]
 async fn an_account_without_a_project_says_what_to_do() {
+    parity::as_recorded();
     let (proxy, calls) = relay(vec![(200, Vec::new())]).await;
     let mut req = request(proxy, "bare", "gemini-3-pro");
     req.credentials.del("projectId");
@@ -149,6 +155,7 @@ async fn an_account_without_a_project_says_what_to_do() {
 
 #[tokio::test]
 async fn pictures_have_a_request_of_their_own() {
+    parity::as_recorded();
     let answer = json!({"response": {"candidates": []}});
     let (proxy, calls) = relay(vec![(200, stringify(&answer).into_bytes())]).await;
     let mut req = request(proxy, "images", "gemini-3.1-flash-image-16x9");

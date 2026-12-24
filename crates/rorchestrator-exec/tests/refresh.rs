@@ -294,6 +294,7 @@ async fn kiro_profiles(script: &Script) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn same_refresh_as_the_js() {
+    parity::as_recorded();
     let key = rcgen::generate_simple_self_signed(HOSTS.map(String::from)).unwrap();
     let ca = ca_file("refresh", &key.cert.pem());
     let dir = std::env::temp_dir().join(format!("rorchestrator-exec-db-{}", std::process::id()));
@@ -319,6 +320,7 @@ async fn same_refresh_as_the_js() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "child process of same_refresh_as_the_js"]
 async fn refresh_child() {
+    parity::as_recorded();
     let dir = PathBuf::from(std::env::var("T_DIR").unwrap());
     let proxy = std::env::var("HTTPS_PROXY").unwrap();
     let read = |name: &str| std::fs::read(dir.join(name)).unwrap();

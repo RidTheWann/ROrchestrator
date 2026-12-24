@@ -33,6 +33,7 @@ fn answer(a: &Value) -> Response {
 
 #[test]
 fn answers_match_the_recordings() {
+    parity::as_recorded();
     let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     Suite::new()
         .module("open-sse/executors/kiro.js", |c| {
@@ -102,6 +103,7 @@ fn request(proxy: Value, data: Value, session: &str) -> ExecRequest {
 
 #[tokio::test]
 async fn a_refused_sign_in_goes_to_the_next_address() {
+    parity::as_recorded();
     let ok = frame("toolUseEvent", json!({"toolUseId": "t", "name": "mcp_files_list", "input": {"p": 1}}));
     let (proxy, calls) = relay(vec![(403, b"no".to_vec()), (200, ok)]).await;
     let sent = execute(request(proxy, json!({"region": "eu-central-1", "authMethod": "idc", "profileArn": "arn:mine"}), "next")).await.unwrap();
@@ -126,6 +128,7 @@ async fn a_refused_sign_in_goes_to_the_next_address() {
 
 #[tokio::test]
 async fn a_bad_request_is_final() {
+    parity::as_recorded();
     let (proxy, calls) = relay(vec![(400, br#"{"message":"Improperly formed request."}"#.to_vec())]).await;
     let sent = execute(request(proxy, json!({}), "bad")).await.unwrap();
     assert_eq!(sent.response.status, 400);
@@ -136,6 +139,7 @@ async fn a_bad_request_is_final() {
 /// Some accounts are only served by the newer API.
 #[tokio::test]
 async fn the_newer_api_answers_when_the_old_one_does_not() {
+    parity::as_recorded();
     let events = [json!({"type": "response.output_text.delta", "delta": "hello"}), json!({"type": "response.completed", "response": {}})];
     let sse: String = events.iter().map(|e| format!("data: {}\n\n", stringify(e))).collect();
     let limited = (429, br#"{"reason":"USER_REQUEST_RATE_EXCEEDED"}"#.to_vec());
@@ -152,6 +156,7 @@ async fn the_newer_api_answers_when_the_old_one_does_not() {
 /// Any other limit is a limit.
 #[tokio::test]
 async fn a_used_up_quota_is_reported() {
+    parity::as_recorded();
     let (proxy, calls) = relay(vec![(429, br#"{"reason":"MONTHLY_REQUEST_COUNT"}"#.to_vec())]).await;
     let sent = execute(request(proxy, json!({}), "quota")).await.unwrap();
     assert_eq!(sent.response.status, 429);
@@ -161,6 +166,7 @@ async fn a_used_up_quota_is_reported() {
 
 #[tokio::test]
 async fn a_cut_answer_is_asked_for_again() {
+    parity::as_recorded();
     let cut = (200, frame("assistantResponseEvent", json!({"content": "..."})));
     let whole = (200, frame("assistantResponseEvent", json!({"content": "All done."})));
     let (proxy, calls) = relay(vec![cut, whole]).await;
@@ -174,6 +180,7 @@ async fn a_cut_answer_is_asked_for_again() {
 /// A preview shows the request and does not begin a conversation.
 #[tokio::test]
 async fn a_preview_changes_nothing() {
+    parity::as_recorded();
     let show = || preview(request(Value::Null, json!({}), "shown")).unwrap();
     let (url, _, body) = show();
     assert_eq!(url, "https://q.us-east-1.amazonaws.com/generateAssistantResponse");

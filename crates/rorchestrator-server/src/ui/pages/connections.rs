@@ -1,11 +1,20 @@
 //! Accounts of one provider.
 use super::*;
 use crate::jobs::ping_schedule;
+use rorchestrator_exec::js_engine;
 
 pub(in crate::ui) async fn connections(c: &Context, provider: Option<&str>) -> Result<String> {
     let mut s = String::new();
     if let Some(key) = provider {
         let entry = ai_provider(key);
+        if js_engine::is_newer(key) && !js_engine::is_available().await {
+            let text = if js_engine::is_only_here(key) {
+                "This service needs Node.js 22.13 or newer on this computer."
+            } else {
+                "There is newer code for this service, which needs Node.js 22.13 or newer on this computer. Until then the older one is used."
+            };
+            s += &format!(r#"<p class="notice">{} <a class="underline" href="https://nodejs.org" target="_blank" rel="noopener noreferrer">nodejs.org</a></p>"#, lit(text));
+        }
         if key == "gitlab" {
             let address = input("baseUrl", "Address of GitLab", "url", "https://gitlab.com");
             let token = address.clone() + &password("token", "Personal access token");

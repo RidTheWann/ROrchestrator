@@ -5,9 +5,9 @@ Guidance for Claude Code (claude.ai/code) in this repository.
 ## What this is
 
 ROrchestrator is a fork of [9Router](https://github.com/decolua/9router) (MIT, decolua and contributors), rewritten in Rust with its own
-dashboard, desktop program and brand. It began with the behaviour of 9Router v0.6.5 and is developed on its own since then: nothing is taken over from newer versions of 9Router, and the dashboard has its own design.
+dashboard, desktop program and brand. It began with the behaviour of 9Router v0.6.5. Newer versions come in through a daily pull request (`tools/9router/sync.mjs`): tables, logos, and sign-in and request code in JavaScript. The dashboard has its own design.
 
-The sources of 9Router are **not** in this repository. Never copy them into it.
+The sources of 9Router are **not** in this repository. Never copy them into it. The one exception is the bundle that the sync makes, `crates/rorchestrator-exec/assets/9router/engine.mjs.gz`; never edit it.
 `LICENSE` keeps the copyright line of 9Router, and README, the Settings page and `/ui/license.txt` name it as the origin: keep that.
 
 ## Layout
@@ -20,7 +20,8 @@ The sources of 9Router are **not** in this repository. Never copy them into it.
 | `crates/rorchestrator-server/src/agent` | Agent Chat: `run.rs` the loop, `tools.rs` tools and permissions, `extensions.rs` what other agents have installed, `mcp.rs` MCP client, `rgecosystem.rs` what the model learns about the shell of this computer, `enhance.md` the rules for prompts |
 | `crates/rorchestrator-server/assets/rgecosystem` | rules, cards and guides of RGEcosystem, a feature of Agent Chat and not a plugin. Every rule needs a case in `tests/` |
 | `crates/rorchestrator-server/src/mitm` | optional MITM service; `system.rs` is the only file that changes the computer |
-| `crates/rorchestrator-exec` | upstream calls, token refresh, quota |
+| `crates/rorchestrator-exec` | upstream calls, token refresh, quota. `js_engine.rs` runs the JavaScript of 9Router for services where it is newer |
+| `tools/9router` | takes over a version of 9Router, see `crates/README.md` |
 | `crates/rorchestrator-translator`, `rorchestrator-stream`, `rorchestrator-rtk` | request translation, streaming, token savers |
 | `crates/rorchestrator-providers` | provider, model and price tables |
 | `crates/rorchestrator-db` | SQLite |
@@ -39,6 +40,7 @@ cargo test --locked --workspace
 - Tests use temporary directories and local mock servers. Set `RORCHESTRATOR_OFFLINE=1` (debug builds) and `HTTPS_PROXY=http://127.0.0.1:9` so that nothing reaches a provider; a dead proxy alone falls back to a direct connection.
 - `cargo test -p rorchestrator-exec --test web_pages` drives the installed Chrome or Edge against pages made in the test. `RORCHESTRATOR_WEB_WINDOW=1` also opens the sign-in window.
 - `node tools/check-pxpipe-atlas.mjs <unpacked pxpipe-proxy 0.18.4>` checks the PXPIPE font and the requests that `api/pxpipe/tests.rs` replays; `--write` makes them again.
+- Debug builds: `RORCHESTRATOR_JS=kimi,github` sends these services through the JavaScript of 9Router, `RORCHESTRATOR_NO_NODE=1` plays a computer without Node.js. Tests that replay recordings begin with `parity::as_recorded()`.
 - `RORCHESTRATOR_MITM_FAKE=1` (debug builds) shows the whole MITM page without changing the computer. Never start the real service in a test.
 - On Windows a running `rorchestrator.exe` blocks the build: stop it or copy it elsewhere first.
 
@@ -46,6 +48,7 @@ cargo test --locked --workspace
 
 - Security comes first: sessions and origin checks, no secrets in HTML, URLs or logs, SSRF checks, `guard.rs`. Audit these before functional logic and mention risks in reviews.
 - Only trust forwarding headers from a loopback reverse proxy (`client_ip.rs`).
+- The JavaScript of 9Router runs with `node --permission` and without our environment. Never give it files, programs or more than the account of the call. The workflow that makes it runs foreign code and must not get a token that can write.
 - Token savers fail open: an error leaves the request as it was.
 - Web sessions (`executors/{gemini,muse,perplexity}_web.rs`) use the account of the user as it is. No solving of challenges, no hiding of automation, no made-up browser identity.
 - Agent Chat: files, commands, skills and MCP servers only for a user on this computer (`agent::is_here`). Every new tool needs a rule in `tools::permit`; `rgecosystem.rs` may only turn a command back, never permit one. A working folder may come from a stranger: its settings must not start a program without a yes.

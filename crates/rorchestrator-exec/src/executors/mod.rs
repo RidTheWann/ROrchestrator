@@ -52,7 +52,7 @@ use crate::claude_beta::is_official_anthropic_base;
 use crate::error::UpstreamError;
 use crate::gemini_long_decode;
 use crate::http::{ExecError, Response};
-use jsval::{Js, JsMut};
+use jsval::{Js, JsMut, json};
 use rorchestrator_providers::provider::{is_anthropic_compatible, is_openai_compatible};
 use rorchestrator_translator::formats::claude::drop_refused_params;
 use rorchestrator_translator::thinking_store::Scope;
@@ -145,6 +145,9 @@ pub async fn execute(mut req: ExecRequest) -> Result<ExecResponse, ExecError> {
     if req.client_headers.is_object() {
         let headers = std::mem::take(&mut req.client_headers);
         req.credentials.set("rawHeaders", headers);
+    }
+    if crate::js_engine::serves(&req.provider).await? {
+        return crate::js_engine::execute(req).await;
     }
     if !runs_here(&req.provider, &req.model, &req.credentials) {
         return Err(ExecError::new(format!(
@@ -404,6 +407,10 @@ pub async fn refresh_credentials(
     credentials: &Value,
     proxy: &Value,
 ) -> Option<Value> {
+    if crate::js_engine::serves(provider).await.ok()? {
+        let args = json!({"provider": provider, "credentials": credentials, "proxy": proxy});
+        return crate::js_engine::call("rejected", args).await.ok().filter(Value::is_object);
+    }
     if matches!(provider, "gemini-cli" | "vertex" | "vertex-partner") {
         return google::after_unauthorized(provider, credentials).await;
     }

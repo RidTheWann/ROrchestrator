@@ -89,6 +89,27 @@ The cURL example uses the shell variable `$API_KEY`. Loading a voice list can co
 For asynchronous video requests, use **Check status** to check the same job.
 Base64 image, video and audio results can be downloaded. Remote links open separately.
 
+### Code of 9Router
+
+`tools/9router/sync.mjs` takes over a version of 9Router: the tables in `rorchestrator-providers/assets`, new logos, and the engine
+in `rorchestrator-exec/assets/9router`. The engine is its sign-in and request code as one file, with its license. `engine.json` lists
+the services that use it: those whose code is newer than 0.6.5, which the Rust code was written after. `js_engine.rs` starts it with
+`node --permission`, so it can read no file but itself, write nothing and start nothing. It gets the account that a call is about and
+none of the environment. It ends after ten minutes without a call.
+
+- Tables are merged. Where 9Router and ROrchestrator changed the same thing, ROrchestrator stays as it is and the pull request says so.
+- These stay with the Rust code, and changes to them are carried over by hand: Codex and Cursor, which have something of their own
+  here; web sessions; and Claude, OpenCode and MiMo Free, where 9Router makes requests look like those of another program.
+- The part of 9Router that installs npm packages while it runs is left out.
+- The Docker image has no Node.js and uses the Rust code.
+
+```bash
+cd tools/9router && npm ci --ignore-scripts && node sync.mjs   # --source <clone> and --to <commit> choose another version
+```
+
+Look at the new addresses in the pull request before you merge it: accounts are sent there. Tests that replay recordings keep the
+tables of then (`crates/parity/tables`).
+
 ## Runtime boundary
 
 The Rust server owns the database, sessions, catalog synchronization, scheduled

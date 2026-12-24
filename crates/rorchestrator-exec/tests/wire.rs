@@ -179,17 +179,20 @@ async fn replay(case: Value) -> Option<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn same_traffic_as_the_js_executors() {
+    parity::as_recorded();
     compare(read_cases("wire").into_iter().filter(|c| !hangs(c)).collect()).await;
 }
 
 #[test]
 fn upstreams_that_never_answer() {
+    parity::as_recorded();
     child("timeouts_child", &[("FETCH_CONNECT_TIMEOUT_MS", "1000")]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "child process of upstreams_that_never_answer"]
 async fn timeouts_child() {
+    parity::as_recorded();
     compare(read_cases("wire").into_iter().filter(hangs).collect()).await;
 }
 

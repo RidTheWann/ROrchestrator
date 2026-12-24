@@ -11,6 +11,7 @@ pub mod executors;
 pub mod gemini_long_decode;
 pub mod google_project;
 pub mod http;
+pub mod js_engine;
 pub mod mimo_account;
 pub mod minimax_lease;
 pub mod opencode_fingerprint;

@@ -11,10 +11,11 @@
 - **Agent Chat** is a coding agent for any of these models, with the skills, plugins and MCP servers you already use.
 - **Token Saver** sends less text to the models. It builds on [the work of others](#thanks).
 - **One program**: server, dashboard, scheduler and command line are a single Rust executable, also as a desktop program with a
-  tray icon. No Node, no npm. Your accounts, keys and history stay on your computer.
+  tray icon. Your accounts, keys and history stay on your computer. Node.js is only used, if you have it, for services whose newest
+  code [comes from 9Router](#new-versions-of-9router).
 
 > **ROrchestrator is a fork of [9Router](https://github.com/decolua/9router)** by [decolua and contributors](https://github.com/decolua/9router/graphs/contributors), used under the MIT license.
-> It began with [v0.6.5](https://github.com/decolua/9router/tree/e6214d74) and is developed on its own since then. Thank you to everyone who built 9Router.
+> It began with [v0.6.5](https://github.com/decolua/9router/tree/e6214d74) and has its own dashboard, agent and combos. Services, models and sign-ins follow [new versions of 9Router](#new-versions-of-9router). Thank you to everyone who built 9Router.
 
 See [what is covered and what is not](crates/README.md) before switching an existing 9Router installation.
 
@@ -43,6 +44,14 @@ need more setup.
 
 The page of a service also has its models, which you can test, and **Thinking**: how much effort they put into an answer, up to
 **max** or **ultra** where a model has it. For one request, write it after the model, as in `cx/gpt-6.2-sol(max)`.
+
+## New versions of 9Router
+
+Every day a [workflow](.github/workflows/sync-9router.yml) looks for a new version of 9Router and opens a pull request with its
+services, models, prices and logos. What was changed here stays. Where the sign-in or the requests of a service have changed as
+well, ROrchestrator runs that JavaScript as it is, in a process of its own that can use the network but no files and no other
+programs. That needs Node.js 22.13 or newer; without it, the older code in Rust goes on and the page of the service says so.
+[What stays in Rust](crates/README.md#code-of-9router) lists the exceptions.
 
 ## Combos from benchmarks
 

@@ -3,6 +3,7 @@
 ## Features
 - **Chats** can be deleted from the list at the side, with the button that appears on each one.
 - **RGEcosystem** is a part of Agent Chat: the agent knows the system, the shell, the tools and the kind of project it works with. A command that cannot work in that shell goes back to it before you are asked, and errors that come from the computer are explained. It never permits a command. The switch is under **Settings → Agent Chat**.
+- **New versions of 9Router** come in by themselves: every day a pull request brings its new services, models, prices and logos. Where a sign-in or the requests of a service changed, the JavaScript of 9Router is used as it is, locked in so that it reaches no files or programs. That needs Node.js 22.13 or newer; without it the older code goes on.
 - **Effort**: the page of a service offers the levels that its models really have, up to **max** and **ultra**, instead of stopping at high. GPT-6 on Codex has the levels that OpenAI lists. "Ultra" is sent as the highest effort, as Codex does it.
 - **Sign-in** goes on by itself when the service has answered. An address or a code can be pasted, for example when the dashboard is open on another computer.
 - **Accounts** show how they are doing: working, having a break, or what is wrong. **Sign in again** renews an account in place.
