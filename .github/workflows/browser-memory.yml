@@ -14,18 +14,18 @@ env:
   SAVER: "--js-flags=--memory-saver-mode,--max-semi-space-size=4"
 
 jobs:
-  scroll:
+  touch:
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        kind: [phone, computer]
+        kind: ["phone,js", "phone,cdp", "pc"]
     steps:
       - shell: bash
         run: |
           mkdir lab && cd lab
-          cat > scroll.cs <<'END'
+          cat > touch.cs <<'END'
           using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Windows.Forms; using System.Drawing; using System.Linq; using System.IO; using System.Collections.Generic; using System.Threading.Tasks; using System;
           using Microsoft.Web.WebView2.Core;
           static class Lab {
@@ -50,17 +50,20 @@ jobs:
             static async Task Shot(CoreWebView2 v, string n) { try { using var f = File.Create($"shots/{name}-{n}.png"); await v.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, f); } catch { } }
             const string SHUT = "(()=>{for(const e of document.querySelectorAll('button,a,div,span,p'))if(/^(not now|skip|maybe later|nanti|lewati|lain kali|decline optional cookies|refuse non-essential cookies)$/i.test((e.innerText||'').trim())||/^(close|tutup)$/i.test(e.getAttribute('aria-label')||'')){e.click();return 1}return 0})()";
             const string STATE = "(()=>{const v=[...document.querySelectorAll('video')].find(x=>!x.paused&&x.getBoundingClientRect().top<400&&x.getBoundingClientRect().bottom>200);return Math.round(Math.max(scrollY,...[...document.querySelectorAll('div,main,section')].map(e=>e.scrollTop)))+' '+(v?(v.currentSrc||'video').slice(-24):'-')+' '+location.host+location.pathname.slice(0,30)})()";
+            const string SWIPE = "(()=>{let t=0;addEventListener('wheel',e=>{const n=Date.now();if(n-t<700||Math.abs(e.deltaY)<20)return;t=n;const el=e.target,up=e.deltaY>0,x=e.clientX,a=up?500:150,b=up?150:500;const f=(k,y)=>{const c=new Touch({identifier:1,target:el,clientX:x,clientY:y,pageX:x,pageY:y});el.dispatchEvent(new TouchEvent(k,{bubbles:true,cancelable:true,composed:true,touches:k=='touchend'?[]:[c],targetTouches:k=='touchend'?[]:[c],changedTouches:[c]}))};f('touchstart',a);let i=0;const step=()=>{i++;f('touchmove',a+(b-a)*i/8);i<8?setTimeout(step,16):f('touchend',b)};step()},{passive:true})})()";
             static async Task Go(string args, string a, string[] b) {
               Directory.CreateDirectory("shots"); env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Path.GetTempPath(), "lab-" + Guid.NewGuid()), new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = args });
               form.Activate();
               foreach (var url in b) {
-                var c = await View(84); var v = c.CoreWebView2; if (Has("phone")) Phone(v); var n = new Uri(url).Host.Replace("www.", "");
-                await Open(v, url, 7000); for (var i = 0; i < 3; i++) { await v.ExecuteScriptAsync(SHUT); await Task.Delay(700); }
-                await Shot(v, n + "-0"); var s0 = await v.ExecuteScriptAsync(STATE); var at = form.PointToScreen(new Point(200, 400)); SetCursorPos(at.X, at.Y); await Task.Delay(200);
-                for (var i = 0; i < 6; i++) { mouse_event(0x800, 0, 0, -360, UIntPtr.Zero); await Task.Delay(1300); }
-                var s1 = await v.ExecuteScriptAsync(STATE); await v.ExecuteScriptAsync(SHUT); await Task.Delay(500); await Shot(v, n + "-1"); Say(n); var s2 = "";
-                if (n.Contains("tiktok")) { c.MoveFocus(CoreWebView2MoveFocusReason.Programmatic); for (var i = 0; i < 2; i++) { SendKeys.SendWait("{DOWN}"); await Task.Delay(1500); } s2 = " | keys " + await v.ExecuteScriptAsync(STATE); await Shot(v, n + "-2"); }
-                Console.WriteLine($"{name} STATE {n} | {s0} | wheel {s1}{s2}"); Console.Out.Flush(); c.Close(); await Task.Delay(500);
+                var c = await View(84); var v = c.CoreWebView2; if (Has("phone")) Phone(v); if (Has("js")) await v.AddScriptToExecuteOnDocumentCreatedAsync(SWIPE);
+                await Open(v, url, 7000); for (var i = 0; i < 3 && Has("phone"); i++) { await v.ExecuteScriptAsync(SHUT); await Task.Delay(700); }
+                var n = new Uri(url).AbsolutePath.Trim('/').Replace("@", "") + (Has("phone") ? "-phone" : "-pc"); await Shot(v, n + "-0"); Console.WriteLine($"{name} {n} start {await v.ExecuteScriptAsync(STATE)}");
+                var at = form.PointToScreen(new Point(200, 400)); SetCursorPos(at.X, at.Y); await Task.Delay(200);
+                for (var i = 1; i < 6; i++) {
+                  if (Has("cdp")) await v.CallDevToolsProtocolMethodAsync("Input.synthesizeScrollGesture", "{\"x\":200,\"y\":450,\"yDistance\":-350,\"gestureSourceType\":\"touch\",\"speed\":2500}"); else mouse_event(0x800, 0, 0, -240, UIntPtr.Zero);
+                  await Task.Delay(2200); Console.WriteLine($"{name} {n} {i} {await v.ExecuteScriptAsync(STATE)}"); if (i is 1 or 3 or 5) await Shot(v, n + "-" + i);
+                }
+                Say(n); c.Close(); await Task.Delay(500);
               }
             }
           }
@@ -68,11 +71,74 @@ jobs:
           cat > lab.csproj <<'END'
           <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms><Nullable>enable</Nullable><RollForward>Major</RollForward></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" /></ItemGroup></Project>
           END
-          dotnet build -c Release -o out 2>&1 | grep -E "error|Warn|Elapsed" | head
-          sites="https://www.tiktok.com/explore|https://www.tiktok.com/foryou|https://x.com/natgeo|https://www.threads.com/@natgeo|https://www.instagram.com/natgeo/|https://www.facebook.com/natgeo|https://www.reddit.com/r/popular/|https://id.pinterest.com/ideas/|https://www.twitch.tv/directory|https://shopee.co.id/|https://www.tokopedia.com/|https://id.wikipedia.org/wiki/Kopi"
-          timeout 900 ./out/lab.exe ${{ matrix.kind }} "$OLD $SAVER" ${{ matrix.kind }} - "$sites"
+          dotnet build -c Release -o out 2>&1 | grep -E "error|Elapsed" | head
+          timeout 300 ./out/lab.exe "${{ matrix.kind }}" "$OLD $SAVER" "${{ matrix.kind }}" - "https://www.tiktok.com/explore|https://www.tiktok.com/foryou"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: scroll-${{ matrix.kind }}
+          name: touch-${{ strategy.job-index }}
+          path: lab/shots
+  tik:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [one, two]
+    steps:
+      - shell: bash
+        run: |
+          mkdir lab && cd lab
+          cat > lab.cs <<'END'
+          using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Windows.Forms; using System.Drawing; using System.Linq; using System.IO; using System.Collections.Generic; using System.Threading.Tasks; using System;
+          using Microsoft.Web.WebView2.Core;
+          static class Lab {
+            [DllImport("psapi")] static extern bool GetProcessMemoryInfo(IntPtr h, out EX2 c, int size);
+            [StructLayout(LayoutKind.Sequential)] struct EX2 { public uint cb, faults; public UIntPtr PeakWS, WS, a, b, c, d, Pagefile, PeakPagefile, PrivateUsage, PrivateWS; public ulong SharedCommit; }
+            static string name, opts; static CoreWebView2Environment env = null!; static Form form = null!;
+            static bool Has(string k) => opts.Split(',').Contains(k);
+            [STAThread] static void Main(string[] a) {
+              name = a[0]; opts = a[2]; form = new Form { Width = 456, Height = 760, Text = "lab", TopMost = true, StartPosition = FormStartPosition.Manual, Location = new Point(20, 0) };
+              form.Load += async (_, _) => { try { await Go(a[1], a[3], a[4].Split('|')); } catch (Exception e) { Console.WriteLine($"{name} ERR {e.GetType().Name} {e.Message}"); } Application.Exit(); };
+              Application.Run(form);
+            }
+            static async Task<CoreWebView2Controller> View(int top) { var c = await env.CreateCoreWebView2ControllerAsync(form.Handle); c.Bounds = new Rectangle(0, top, 440, 720 - top); c.IsVisible = true; if (Has("strict")) c.CoreWebView2.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Strict; return c; }
+            static void Phone(CoreWebView2 v) { var u = v.Settings.UserAgent; v.Settings.UserAgent = System.Text.RegularExpressions.Regex.Replace(u, @"\(Windows[^)]*\)", "(Linux; Android 10; K)").Replace(" Safari/", " Mobile Safari/").Replace(" Edg/", " EdgA/"); }
+            static async Task Open(CoreWebView2 v, string url, int ms) { var done = new TaskCompletionSource(); void H(object? s, CoreWebView2NavigationCompletedEventArgs e) => done.TrySetResult(); v.NavigationCompleted += H; v.Navigate(url); await Task.WhenAny(done.Task, Task.Delay(30000)); v.NavigationCompleted -= H; await Task.Delay(ms); }
+            static void Say(string step) {
+              long ws = 0, priv = 0; double cpu = 0; var by = new SortedDictionary<string, List<long>>();
+              foreach (var p in env.GetProcessInfos()) { try { using var q = Process.GetProcessById(p.ProcessId); if (!GetProcessMemoryInfo(q.Handle, out var m, Marshal.SizeOf<EX2>())) continue; ws += (long)m.PrivateWS; priv += (long)m.PrivateUsage; cpu += q.TotalProcessorTime.TotalSeconds; var k = p.Kind.ToString(); if (!by.ContainsKey(k)) by[k] = new(); by[k].Add((long)m.PrivateWS >> 20); } catch { } }
+              Console.WriteLine($"{name} {step} PWS {ws >> 20} COMMIT {priv >> 20} CPU {cpu:0} " + string.Join(" ", by.Select(x => x.Key + ":" + string.Join(",", x.Value.OrderByDescending(y => y))))); Console.Out.Flush();
+            }
+            static async Task Shot(CoreWebView2 v, string n) { try { using var f = File.Create($"shots/{name}-{n}.png"); await v.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, f); } catch { } }
+            static async Task Go(string args, string a, string[] b) {
+              Directory.CreateDirectory("shots"); var dir = Path.Combine(Path.GetTempPath(), "lab-" + Guid.NewGuid());
+              env = await CoreWebView2Environment.CreateAsync(null, dir, new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = args });
+              if (Has("version")) Console.WriteLine("runtime " + env.BrowserVersionString);
+              var bar = await View(0); bar.CoreWebView2.NavigateToString("<body style='background:#eee'>bar"); await Task.Delay(1500); Say("bar");
+              CoreWebView2Controller? one = null;
+              if (a != "-") { one = await View(84); if (Has("phoneA")) Phone(one.CoreWebView2); await Open(one.CoreWebView2, a, 9000); await Shot(one.CoreWebView2, "a"); one.IsVisible = false; one.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; }
+              var two = await View(84); var v = two.CoreWebView2; if (Has("phoneB")) Phone(v);
+              if (Has("version")) Console.WriteLine("agent " + await v.ExecuteScriptAsync("navigator.userAgent+' | '+JSON.stringify(navigator.userAgentData)"));
+              foreach (var url in b) { await Open(v, url, 6000); for (var i = 0; i < (b.Length > 1 ? 5 : 12); i++) { await v.ExecuteScriptAsync("scrollBy(0,innerHeight*.9)"); await Task.Delay(1000); } }
+              await Task.Delay(3000); await Shot(v, "b"); Say("busy");
+              if (Has("low")) { v.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; bar.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; await Task.Delay(5000); Say("low+5s"); await Task.Delay(25000); Say("low+30s"); v.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; await Task.Delay(5000); Say("back"); }
+              if (Has("bf")) { await v.AddScriptToExecuteOnDocumentCreatedAsync("addEventListener('pageshow',e=>{window.kept=e.persisted})"); await Open(v, "https://example.com/", 2000); await Open(v, "https://example.org/", 2000); v.GoBack(); await Task.Delay(3000); Console.WriteLine("back/forward cache used: " + await v.ExecuteScriptAsync("window.kept")); }
+            }
+          }
+          END
+          cat > lab.csproj <<'END'
+          <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms><Nullable>enable</Nullable><RollForward>Major</RollForward></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" /></ItemGroup></Project>
+          END
+          dotnet build -c Release -o out 2>&1 | grep -E "error|Elapsed" | head
+          a=https://open.spotify.com/playlist/37i9dQZF1DWWQRwui0ExPn
+          for r in 1 2; do
+            timeout 150 ./out/lab.exe before "$OLD" x "$a" "https://www.tiktok.com/foryou"
+            timeout 150 ./out/lab.exe computer "$OLD $SAVER" low "$a" "https://www.tiktok.com/foryou"
+            timeout 150 ./out/lab.exe phone "$OLD $SAVER" phoneB,low "$a" "https://www.tiktok.com/foryou"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tik-${{ strategy.job-index }}
           path: lab/shots
