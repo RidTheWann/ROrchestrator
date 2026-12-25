@@ -1,4 +1,4 @@
-# Unreleased
+# ROrchestrator 1.1.0 (2026-12-25)
 
 ## Features
 - **A new look**: light glass. The menu and the list of chats let a soft light through, and what you read stays on a solid sheet. Nothing is blurred for it, so it costs the computer next to nothing. Under **Appearance**, "None" brings back the flat look, and a look that you have chosen stays.
