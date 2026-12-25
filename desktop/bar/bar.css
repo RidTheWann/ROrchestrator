@@ -24,7 +24,7 @@ header{height:84px;padding:6px 8px;display:grid;grid-template-rows:32px 36px;gap
 .tab.loading::after{content:"";position:absolute;left:11px;right:11px;bottom:3px;height:2px;border-radius:2px;background:currentColor;transform-origin:left;opacity:.5;animation:load 1.4s ease-out infinite}
 @keyframes load{from{transform:scaleX(.04)}to{transform:scaleX(1);opacity:0}}
 #new{width:32px}
-#way{display:flex;gap:2px;align-items:center}
+#way{display:flex;gap:2px;align-items:center;min-width:0}
 #way button{width:32px;height:32px;flex:none}
 #way button[aria-pressed=true]{color:var(--text);background:var(--soft)}
 #address{flex:1;min-width:0;height:34px;margin:0 4px;padding:0 13px;border-radius:17px;background:var(--sheet);box-shadow:0 0 0 1px var(--line);-webkit-user-select:text;user-select:text;text-overflow:ellipsis}

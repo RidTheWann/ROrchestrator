@@ -95,7 +95,7 @@ function draw(next) {
   $("main p").textContent = t("Two tabs at most, so that it stays light. A tab that is silent and out of view goes to sleep after three minutes.");
   $("#shield").hidden = next.shield == null;
   $("#shield input").checked = !!next.shield;
-  $("#shield span").textContent = t("Keep trackers and their ads out. Turn this off when a page or a sign-in does not work.");
+  $("#shield span").textContent = t("Block trackers and many ads. Pages full of ads get much lighter, but a button like Continue with Facebook may do nothing.");
   if (!main.hidden && (was || before.id !== now.id)) address.focus();
 
   if (next.said) {

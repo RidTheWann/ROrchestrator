@@ -47,10 +47,13 @@ const SEARCH: &str = "https://www.google.com/search";
 /// From this width on there is room for a page for computers.
 const WIDE: f64 = 700.0;
 /// Sites that keep their page for computers: the one for phones stops the music when it goes out of
-/// view, or only sends people to an app.
-const FOR_COMPUTERS: [&str; 10] = [
-    "youtube.com", "spotify.com", "soundcloud.com", "music.apple.com", "deezer.com", "tidal.com", "joox.com", "whatsapp.com", "telegram.org", "discord.com",
+/// view, or only sends people to an app. The sign-in of Google sees the web view as it is.
+const FOR_COMPUTERS: [&str; 12] = [
+    "youtube.com", "youtu.be", "spotify.com", "soundcloud.com", "music.apple.com", "deezer.com", "tidal.com", "joox.com", "whatsapp.com", "telegram.org",
+    "discord.com", "accounts.google.com",
 ];
+/// How wide the window is at first.
+const WIDTH: f64 = 440.0;
 
 /// How the web view of Windows is started for web sites. They keep the walls between them that a
 /// browser has, a process for each site and SmartScreen among them; only extras go. Scripts tidy up
@@ -76,8 +79,10 @@ struct Tab {
     id: u32,
     /// Nothing: the page for a new tab, which the bar draws.
     url: Option<Url>,
-    /// Asks for pages for phones.
+    /// Asks for pages for phones now.
     phone: bool,
+    /// Asks for them where a site has no say.
+    prefers: bool,
     title: String,
     loading: bool,
     /// Files on their way to the computer.
@@ -144,7 +149,7 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        Saved { tabs: Vec::new(), front: 0, floats: true, position: None, size: None, phone: BTreeMap::new(), shield: true }
+        Saved { tabs: Vec::new(), front: 0, floats: true, position: None, size: None, phone: BTreeMap::new(), shield: false }
     }
 }
 
@@ -176,13 +181,10 @@ impl State {
         Some(id)
     }
 
-    /// Whether a site gets its page for phones. Nothing: it is all the same, so whatever the tab has
-    /// stays, and a sign-in does not change halfway.
+    /// Whether a site gets its page for phones. Nothing: it is all the same.
     fn wants(&self, url: &Url) -> Option<bool> {
-        let site = site(url);
         let own = url.domain().is_none_or(|name| name == "localhost");
-        let computer = own || FOR_COMPUTERS.iter().any(|c| site.strip_suffix(c).is_some_and(|before| before.is_empty() || before.ends_with('.')));
-        self.chosen.get(&site).copied().or(computer.then_some(false))
+        self.chosen.get(&site(url)).copied().or((own || is_for_computers(url)).then_some(false))
     }
 
     fn is_in_view(&self, id: u32) -> bool {
@@ -216,6 +218,11 @@ fn is_page(url: &Url) -> bool {
 fn site(url: &Url) -> String {
     let host = url.host_str().unwrap_or_default();
     ["www.", "m.", "mobile."].iter().find_map(|start| host.strip_prefix(start)).unwrap_or(host).into()
+}
+
+fn is_for_computers(url: &Url) -> bool {
+    let site = site(url);
+    FOR_COMPUTERS.iter().any(|c| site.strip_suffix(c).is_some_and(|before| before.is_empty() || before.ends_with('.')))
 }
 
 /// An address, or words to search for.
@@ -292,7 +299,7 @@ fn open(app: &AppHandle, look: Look) -> tauri::Result<()> {
 
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("Browser | ROrchestrator")
-        .inner_size(440.0, 720.0)
+        .inner_size(WIDTH, 720.0)
         .min_inner_size(320.0, 360.0)
         .always_on_top(saved.floats)
         .theme(Some(if look.dark { Theme::Dark } else { Theme::Light }))
@@ -311,14 +318,15 @@ fn open(app: &AppHandle, look: Look) -> tauri::Result<()> {
     app.run_on_main_thread({
         let app = app.clone();
         move || {
-            let narrow = is_narrow(&app);
+            // Not every system knows the new size of a window that nobody has seen yet.
+            let narrow = saved.size.map_or(WIDTH, |(width, _)| width) < WIDE;
             let front = with(|s| {
                 *s = State { floats: saved.floats, chosen: saved.phone, shield: saved.shield, look, ..State::default() };
                 for (url, title) in saved.tabs {
                     if let Some(id) = s.add()
                         && let Some(tab) = s.tab(id)
                     {
-                        (tab.url, tab.title, tab.phone) = (url.filter(is_page), title, narrow);
+                        (tab.url, tab.title, tab.prefers) = (url.filter(is_page), title, narrow);
                     }
                 }
                 if s.tabs.is_empty() {
@@ -468,7 +476,7 @@ fn rest(app: &AppHandle, id: u32) {
 
 fn wake(app: &AppHandle, id: u32, url: Url) -> Result<(), String> {
     let window = window(app).ok_or("The window is gone")?;
-    fit(app, id, &url, false);
+    fit(id, &url);
     let mut context = with(|s| s.context.take()).unwrap_or_else(|| WebContext::new(folder(app)));
     let bounds = room(&window, false).ok_or("The window has no size")?;
     let downloads = app.path().download_dir().or_else(|_| app.path().home_dir()).ok();
@@ -502,12 +510,15 @@ fn wake(app: &AppHandle, id: u32, url: Url) -> Result<(), String> {
                         tab.url = Some(url);
                     }
                 });
-                // A link may lead to a site that needs its other page.
-                if let Some(url) = with(|s| s.tab(id).and_then(|t| t.url.clone()))
-                    && fit(app, id, &url, false)
+                // Windows decides that before anything is asked for, see `follow`. Here the page is
+                // there already, so only one that would stop the music is loaded again.
+                #[cfg(not(windows))]
+                if matches!(event, PageLoadEvent::Started)
+                    && let Some(url) = with(|s| s.tab(id).and_then(|t| t.url.clone())).filter(is_for_computers)
+                    && fit(id, &url)
                     && let Some(view) = with(|s| s.view(id))
                 {
-                    let _ = view.load_url(url.as_str());
+                    let _ = view.reload();
                 }
                 if matches!(event, PageLoadEvent::Started) {
                     watch_load(app, id);
@@ -543,16 +554,17 @@ fn wake(app: &AppHandle, id: u32, url: Url) -> Result<(), String> {
     #[cfg(not(target_os = "linux"))]
     let builder = builder.with_new_window_req_handler({
         let app = app.clone();
-        move |url, _features| {
+        move |url, _| {
             let url = Url::parse(&url).ok();
             #[cfg(windows)]
             {
-                if !clicked(id) {
+                let (clicked, small) = new_window(id);
+                if !clicked {
                     return wry::NewWindowResponse::Deny;
                 }
                 // The small window of a sign-in talks to the page that opened it. An empty one gets
                 // its address from there.
-                if url.as_ref().is_some_and(|u| u.as_str() == "about:blank" || (is_page(u) && _features.size.is_some())) {
+                if url.as_ref().is_some_and(|u| u.as_str() == "about:blank" || (is_page(u) && small)) {
                     later(&app, move |_| with(|s| if let Some(tab) = s.tab(id) { tab.asked = Some(Instant::now()) }));
                     return wry::NewWindowResponse::Allow;
                 }
@@ -599,13 +611,13 @@ fn is_narrow(app: &AppHandle) -> bool {
 }
 
 /// Before `url` opens in a tab: the page for phones, or the one for computers. Says whether that has
-/// changed. `fresh`: somebody has chosen the address, it is not a link in a page.
-fn fit(app: &AppHandle, id: u32, url: &Url, fresh: bool) -> bool {
-    let narrow = is_narrow(app);
+/// changed. It never loads anything again by itself: an address that a page has chosen would then
+/// look like one that the user has typed.
+fn fit(id: u32, url: &Url) -> bool {
     let changed = with(|s| {
         let wants = s.wants(url);
         let tab = s.tab(id)?;
-        let phone = wants.unwrap_or(if fresh { narrow } else { tab.phone });
+        let phone = wants.unwrap_or(tab.prefers);
         (std::mem::replace(&mut tab.phone, phone) != phone).then(|| (tab.view.clone(), phone))
     });
     if let Some((Some(view), phone)) = &changed {
@@ -615,8 +627,8 @@ fn fit(app: &AppHandle, id: u32, url: &Url, fresh: bool) -> bool {
 }
 
 /// Scripts of trackers and ads take more memory and work than many a page itself. The web view of
-/// Windows knows them; at this level it also leaves out some buttons to sign in with another site.
-/// The bar and all tabs share one profile, so this is for all of them.
+/// Windows knows them. At this level some buttons to sign in with another site do nothing any more,
+/// so it is for the user to choose. The bar and all tabs share one profile, and with it the level.
 #[cfg(windows)]
 fn guard(window: &WebviewWindow, on: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -632,7 +644,7 @@ fn guard(window: &WebviewWindow, on: bool) {
     });
 }
 
-/// What the web view says it is, from the next page on.
+/// What the web view says it is, from the next page on. On Windows that is also one that starts now.
 #[cfg(windows)]
 fn dress(view: &WebView, phone: bool) {
     use webview2_com::{Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2, take_pwstr};
@@ -690,17 +702,22 @@ fn may_open(url: String) -> bool {
 /// the other tab may be playing something. The page goes there itself: its address stays in the bar
 /// until the new page is there, so that no page is shown under the address of another.
 fn beside(app: &AppHandle, id: u32, url: Url) {
-    let phone = with(|s| s.tab(id).is_some_and(|t| t.phone));
+    let prefers = with(|s| s.tab(id).is_some_and(|t| t.prefers));
     if let Some(new) = with(|s| s.add()) {
-        with(|s| if let Some(tab) = s.tab(new) { tab.phone = phone });
+        with(|s| if let Some(tab) = s.tab(new) { tab.prefers = prefers });
         go(app, new, url, false);
     } else if let (Some(view), Ok(url)) = (with(|s| s.view(id)), serde_json::to_string(url.as_str())) {
         let _ = view.evaluate_script(&format!("location.href={url}"));
     }
 }
 
+/// `fresh`: somebody has chosen the address, it is not a link in a page.
 fn go(app: &AppHandle, id: u32, url: Url, fresh: bool) {
-    fit(app, id, &url, fresh);
+    if fresh {
+        let narrow = is_narrow(app);
+        with(|s| if let Some(tab) = s.tab(id) { tab.prefers = narrow });
+    }
+    fit(id, &url);
     let view = with(|s| {
         let tab = s.tab(id)?;
         // Another place in the same page is there at once: nothing says that it loads or has ended.
@@ -816,7 +833,10 @@ fn leave_full_screen(app: &AppHandle, id: u32) {
 /// What a page does by itself: a video that fills the screen, a new window, or its own end.
 #[cfg(windows)]
 fn follow(app: &AppHandle, id: u32, view: &WebView) {
-    use webview2_com::{ContainsFullScreenElementChangedEventHandler, FocusChangedEventHandler, NewWindowRequestedEventHandler, WindowCloseRequestedEventHandler};
+    use webview2_com::{
+        ContainsFullScreenElementChangedEventHandler, FocusChangedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+        WindowCloseRequestedEventHandler, take_pwstr,
+    };
     use wry::WebViewExtWindows;
     // The video fills only its web view, so the window has to follow.
     let full = ContainsFullScreenElementChangedEventHandler::create(Box::new({
@@ -839,14 +859,30 @@ fn follow(app: &AppHandle, id: u32, view: &WebView) {
         }
     }));
     // `wry` does not hand this on. It answers a moment after all of these were called.
-    CLICKS.with_borrow_mut(|c| c.remove(&id));
+    NEW_WINDOWS.with_borrow_mut(|c| c.remove(&id));
     let new = NewWindowRequestedEventHandler::create(Box::new(move |_, asked| {
-        let mut clicked = Default::default();
+        let (mut clicked, mut whole) = (Default::default(), true.into());
+        if let Some(asked) = asked {
+            // SAFETY: plain questions about the event, while it is there.
+            unsafe {
+                asked.IsUserInitiated(&mut clicked)?;
+                asked.WindowFeatures()?.ShouldDisplayToolbar(&mut whole)?;
+            }
+        }
+        NEW_WINDOWS.with_borrow_mut(|c| c.entry(id).or_default().push_back((clicked.as_bool(), !whole.as_bool())));
+        Ok(())
+    }));
+    // Only here is it early enough, and nothing has to be asked for twice. It is at once, not
+    // `later`: `fit` calls nothing that could come back.
+    let start = NavigationStartingEventHandler::create(Box::new(move |_, asked| {
+        let mut url = windows_core::PWSTR::null();
         if let Some(asked) = asked {
             // SAFETY: a plain question about the event, while it is there.
-            unsafe { asked.IsUserInitiated(&mut clicked) }?;
+            unsafe { asked.Uri(&mut url) }?;
         }
-        CLICKS.with_borrow_mut(|c| c.entry(id).or_default().push_back(clicked.as_bool()));
+        if let Some(url) = Url::parse(&take_pwstr(url)).ok().filter(is_page) {
+            fit(id, &url);
+        }
         Ok(())
     }));
     let end = WindowCloseRequestedEventHandler::create(Box::new({
@@ -869,6 +905,7 @@ fn follow(app: &AppHandle, id: u32, view: &WebView) {
     // SAFETY: the handlers are kept by the web view for as long as that lives.
     let _ = unsafe { view.add_ContainsFullScreenElementChanged(&full, &mut token) };
     let _ = unsafe { view.add_NewWindowRequested(&new, &mut token) };
+    let _ = unsafe { view.add_NavigationStarting(&start, &mut token) };
     let _ = unsafe { view.add_WindowCloseRequested(&end, &mut token) };
     let _ = unsafe { controller.add_GotFocus(&came, &mut token) };
     let _ = unsafe { controller.add_LostFocus(&left, &mut token) };
@@ -876,14 +913,14 @@ fn follow(app: &AppHandle, id: u32, view: &WebView) {
 
 #[cfg(windows)]
 thread_local! {
-    /// Whether somebody has clicked for a new window, for each one of a tab that is still to be
-    /// answered.
-    static CLICKS: RefCell<std::collections::HashMap<u32, std::collections::VecDeque<bool>>> = RefCell::default();
+    /// Whether somebody has clicked for a new window and whether it is a small one, for each one of a
+    /// tab that is still to be answered.
+    static NEW_WINDOWS: RefCell<std::collections::HashMap<u32, std::collections::VecDeque<(bool, bool)>>> = RefCell::default();
 }
 
 #[cfg(windows)]
-fn clicked(id: u32) -> bool {
-    CLICKS.with_borrow_mut(|c| c.get_mut(&id)?.pop_front()).unwrap_or(false)
+fn new_window(id: u32) -> (bool, bool) {
+    NEW_WINDOWS.with_borrow_mut(|c| c.get_mut(&id)?.pop_front()).unwrap_or_default()
 }
 
 /// What a page does by itself: here it may not open a new window without a click.
@@ -1078,8 +1115,13 @@ fn obey(app: &AppHandle, order: &str, value: &str) {
             note_address(front, Some(&view));
             let url = with(|s| {
                 let tab = s.tab(front)?;
-                let (url, phone) = (tab.url.clone()?, tab.phone);
-                s.chosen.insert(site(&url), !phone);
+                let (mut url, phone) = (tab.url.clone()?, tab.phone);
+                let site = site(&url);
+                // Some sites send phones to an address of their own, but nobody back from there.
+                if phone {
+                    let _ = url.set_host(Some(&site));
+                }
+                s.chosen.insert(site, !phone);
                 Some(url)
             });
             if let Some(url) = url {
@@ -1157,13 +1199,27 @@ fn went_away(app: &AppHandle) {
     let app = app.clone();
     spawn(async move {
         tokio::time::sleep(BESIDE).await;
-        later(&app, move |_| {
-            let view = with(|s| if s.left == Some(now) && !s.full { s.view(s.front) } else { None });
+        later(&app, move |app| {
+            let beside = !is_in_front(app);
+            let view = with(|s| if beside && s.left == Some(now) && !s.full { s.view(s.front) } else { None });
             if let Some(view) = view.filter(|v| !is_heard(v)) {
                 keep_little(&view, true);
             }
         });
     });
+}
+
+/// Whoever goes from the bar into the page has not gone to another window, but it sounds like that.
+#[cfg(windows)]
+fn is_in_front(app: &AppHandle) -> bool {
+    // SAFETY: a plain question to the system.
+    let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    window(app).and_then(|w| w.hwnd().ok()) == Some(front)
+}
+
+#[cfg(not(windows))]
+fn is_in_front(app: &AppHandle) -> bool {
+    window(app).is_some_and(|w| w.is_focused().unwrap_or(false))
 }
 
 fn came_back(_: &AppHandle) {
@@ -1245,10 +1301,10 @@ mod tests {
     fn pages_for_phones() {
         let mut state = State::default();
         let wants = |state: &State, url: &str| state.wants(&Url::parse(url).unwrap());
-        for url in ["https://music.youtube.com/", "https://m.youtube.com/watch?v=1", "https://open.spotify.com/", "https://web.whatsapp.com/", "http://localhost:5173/", "http://192.168.1.4/"] {
+        for url in ["https://music.youtube.com/", "https://m.youtube.com/watch?v=1", "https://open.spotify.com/", "https://youtu.be/1", "https://accounts.google.com/", "https://web.whatsapp.com/", "http://localhost:5173/", "http://192.168.1.4/"] {
             assert_eq!(wants(&state, url), Some(false), "{url}");
         }
-        for url in ["https://www.tiktok.com/", "https://accounts.google.com/", "https://notyoutube.com/", "https://youtube.com.example/"] {
+        for url in ["https://www.tiktok.com/", "https://www.google.com/", "https://notyoutube.com/", "https://youtube.com.example/"] {
             assert_eq!(wants(&state, url), None, "{url}");
         }
         state.chosen.insert(site(&Url::parse("https://www.youtube.com/").unwrap()), true);
