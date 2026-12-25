@@ -538,7 +538,7 @@ RO.on(".agent-app", (app) => {
   }
   $("#agent-leave", app)?.addEventListener("click", AgentRemote.leave);
   // A window of the desktop program (desktop/src/browser.rs). Its bar has no dictionary of its own.
-  const BAR = ["New tab", "Close tab", "asleep, opens again when you choose it", "Search or enter an address", "Back", "Forward", "Open in your own browser", "Keep above other windows", "Stop", "Reload", "What would you like to open?",
+  const BAR = ["New tab", "Close tab", "asleep, opens again when you choose it", "Search or enter an address", "Back", "Forward", "Open in your own browser", "Keep above other windows", "Page for phones: lighter, and it fits a narrow window", "Keep trackers and their ads out. Turn this off when a page or a sign-in does not work.", "Stop", "Reload", "What would you like to open?",
     "Two tabs at most, so that it stays light. A tab that is silent and out of view goes to sleep after three minutes.", "Saved in Downloads:", "The download failed"];
   if (config.browser) tools.append(button("Browser", { title: t("A small window for music, social media and looking things up"), onclick: async () => {
     const root = document.documentElement;

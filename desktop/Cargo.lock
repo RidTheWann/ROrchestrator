@@ -4402,6 +4402,7 @@ name = "rorchestrator-desktop"
 version = "1.0.2"
 dependencies = [
  "gtk",
+ "objc2-foundation",
  "rorchestrator-server",
  "serde",
  "serde_json",

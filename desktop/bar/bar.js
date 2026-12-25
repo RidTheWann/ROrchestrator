@@ -80,6 +80,9 @@ function draw(next) {
   const label = (s, text) => { const b = $(s); b.title = text; b.setAttribute("aria-label", text); return b; };
   label("[data-order=back]", t("Back")).disabled = !next.back;
   label("[data-order=forward]", t("Forward")).disabled = !next.forward;
+  const phone = label("[data-order=phone]", t("Page for phones: lighter, and it fits a narrow window"));
+  phone.disabled = !now.awake;
+  phone.setAttribute("aria-pressed", !!now.phone);
   label("[data-order=outside]", t("Open in your own browser")).disabled = !now.url;
   label("[data-order=float]", t("Keep above other windows")).setAttribute("aria-pressed", next.floats);
   const again = label("#again", now.loading ? t("Stop") : t("Reload"));
@@ -90,6 +93,9 @@ function draw(next) {
   main.hidden = !!now.url;
   $("h1").textContent = t("What would you like to open?");
   $("main p").textContent = t("Two tabs at most, so that it stays light. A tab that is silent and out of view goes to sleep after three minutes.");
+  $("#shield").hidden = next.shield == null;
+  $("#shield input").checked = !!next.shield;
+  $("#shield span").textContent = t("Keep trackers and their ads out. Turn this off when a page or a sign-in does not work.");
   if (!main.hidden && (was || before.id !== now.id)) address.focus();
 
   if (next.said) {
@@ -104,6 +110,7 @@ window.draw = draw;
 
 $("#places").append(...PLACES.map(place));
 for (const b of document.querySelectorAll("[data-order]")) b.onclick = () => order(b.dataset.order);
+$("#shield input").onchange = () => order("shield");
 $("#again").onclick = () => order(tab().loading ? "stop" : "reload");
 $("#way").onsubmit = (e) => {
   e.preventDefault();
