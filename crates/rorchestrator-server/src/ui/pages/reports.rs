@@ -67,6 +67,8 @@ pub(super) async fn usage(c: &Context) -> Result<String> {
                 ),
             ));
     }
+    // The first page: what is left to do before the first answer, or the address for apps.
+    html.insert_str(0, &start::card(c, &c.get("/api/settings").await?).await?);
     let stats = c.get(&format!("/api/usage/stats?period={period}")).await?;
     let chart = c.get(&format!("/api/usage/chart?period={period}")).await?;
     html += r#"<div class="lg-inset">"#;

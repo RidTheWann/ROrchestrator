@@ -1,4 +1,4 @@
-//! The first card of the settings: what is left to do before the first answer, and the
+//! The first card of the usage page and of the settings: what is left to do before the first answer, and the
 //! address that apps use.
 use super::*;
 

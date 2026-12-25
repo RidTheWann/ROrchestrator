@@ -143,7 +143,7 @@ async fn dashboard_child() {
     let (_, page) = gateway.ask("/dashboard/quota", None).await;
     assert!(page.contains("auto-ping") && page.contains("data-quota-size"), "{page}");
     let icons = include_str!("../ui/icons.svg");
-    for name in page.split("/ui/icons.svg#").skip(1).filter_map(|rest| rest.split('"').next()) {
+    for name in page.split("/ui/icons.svg?v=").skip(1).filter_map(|rest| rest.split_once('#')?.1.split('"').next()) {
         assert!(icons.contains(&format!("id=\"{name}\"")), "no icon {name}");
     }
     assert_eq!(gateway.ask("/dashboard/providers/kilocode", None).await.0, 200);

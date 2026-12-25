@@ -202,6 +202,9 @@ fn open_window(app: &AppHandle, url: Url) {
     let sso = AtomicBool::new(false);
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("ROrchestrator")
+        // The page shows the frame of a program instead of that of a web site (ui/first.js).
+        // This is for the looks only: any page can say so, and the server never asks.
+        .initialization_script("if (location.origin === 'http://localhost:20128') window.roWindow = true;")
         .visible(false)
         .on_page_load(move |window, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {

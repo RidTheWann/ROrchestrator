@@ -133,6 +133,9 @@ fn data_page(title: &str, body: &str, dark: bool) -> Response {
     document(title, body, if dark { "dark" } else { "light" }, "en")
 }
 
+/// With the version, so that a new program does not wait for old drawings to leave the browser.
+const SPRITE: &str = concat!("/ui/icons.svg?v=", env!("UI_VERSION"));
+
 /// Icons are written as `<span class="material-symbols-outlined">name</span>`, the markup of
 /// the original. Draws them from the sprite in `ui/icons.svg` instead of a font.
 fn icons(html: &str) -> String {
@@ -155,7 +158,7 @@ fn icons(html: &str) -> String {
         let attributes = &rest[start + "<span".len()..close];
         let hidden = if attributes.contains("aria-hidden") { "" } else { r#" aria-hidden="true""# };
         out += &rest[..start];
-        out += &format!(r##"<svg{attributes}{hidden}><use href="/ui/icons.svg#{}"/></svg>"##, name.trim());
+        out += &format!(r##"<svg{attributes}{hidden}><use href="{SPRITE}#{}"/></svg>"##, name.trim());
         rest = &rest[close + 1 + name.len() + "</span>".len()..];
     }
     out + rest
@@ -166,7 +169,7 @@ fn icons_come_from_the_sprite() {
     let icon = |name: &str| format!(r#"<b><span class="material-symbols-outlined">{name}</span></b>"#);
     assert_eq!(
         icons(&icon("add")),
-        r##"<b><svg class="material-symbols-outlined" aria-hidden="true"><use href="/ui/icons.svg#add"/></svg></b>"##
+        format!(r##"<b><svg class="material-symbols-outlined" aria-hidden="true"><use href="{SPRITE}#add"/></svg></b>"##)
     );
     for same in [icon("a b"), icon("<i>x</i>"), "<span>material-symbols-outlined</span>".into()] {
         assert_eq!(icons(&same), same);

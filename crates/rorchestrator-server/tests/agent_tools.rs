@@ -51,6 +51,12 @@ async fn model(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
             2 => (String::new(), vec![call("s2", "run_command", json!({"command": "echo externally-managed-environment; exit 1", "why": "Install"}))]),
             _ => (results.join(" | "), vec![]),
         }
+    } else if request == "danger" {
+        match results.len() {
+            0 => (String::new(), vec![call("d1", "run_command", json!({"command": "rm -rf ./gone", "why": "Clean"}))]),
+            1 => (String::new(), vec![call("d2", "read_file", json!({"path": ".env"}))]),
+            _ => (results.join(" | "), vec![]),
+        }
     } else if request == "wait" {
         match results.len() {
             0 => (String::new(), vec![call("9", "run_command", json!({"command": "echo never", "why": "Wait"}))]),
@@ -280,10 +286,57 @@ async fn agent_child() {
     let again = json!({"text": better.at("prompt"), "original": "say \"bye\"", "model": "test/tiny", "answers": [{"question": "Where?", "answer": "There"}]});
     assert_eq!(p.ask(Method::POST, "/api/agent/enhance", again).await.1.at("prompt"), "With \"bye\" in the answer");
 
+    // Full access asks before what is hard to undo. Ultra access asks for nothing, and lets go what
+    // waits already. An answer to a step that is not there any more counts for no other step.
+    let gone = p.folder.join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    std::fs::write(p.folder.join(".env"), "KEY=1").unwrap();
+    p.send("danger", "auto").await;
+    p.waiting("d1").await;
+    let answer = format!("/api/agent/threads/{}/answer", p.thread);
+    assert_eq!(p.ask(Method::POST, &answer, json!({"call": "d1", "item": 0, "decision": "once"})).await.0, 400);
+    assert!(gone.is_dir());
+    let chat = format!("/api/agent/threads/{}", p.thread);
+    assert_eq!(p.ask(Method::POST, &chat, json!({"mode": "edits"})).await.0, 200);
+    p.waiting("d1").await;
+    assert_eq!(p.ask(Method::POST, &chat, json!({"mode": "ultra"})).await.0, 200);
+    let items = p.idle().await;
+    assert!(!gone.exists() && items.last().unwrap().at("text").text().contains("KEY=1"), "{:?}", items.last());
+
+    // A message is changed: the answers after it are gone for the model too, and the files are back.
+    let before = p.idle().await.len();
+    p.send("change it", "ultra").await;
+    let items = p.idle().await;
+    assert_eq!((text().as_str(), items[before].at("text").text()), ("bye\n", "change it"));
+    let send = format!("/api/agent/threads/{}/send", p.thread);
+    let body = |put_back: bool| json!({"text": "say more", "model": "test/tiny", "mode": "ask", "folder": p.folder, "instead": before, "putBack": put_back});
+    std::fs::write(&file, "mine").unwrap();
+    let (status, problem) = p.ask(Method::POST, &send, body(true)).await;
+    assert!(status == 400 && problem.at("error").text().contains("a.txt has changed since"), "{problem}");
+    assert_eq!((p.idle().await.len(), text().as_str()), (items.len(), "mine"));
+    std::fs::write(&file, "bye\n").unwrap();
+    assert_eq!(p.ask(Method::POST, &send, body(true)).await.0, 200);
+    let items = p.idle().await;
+    assert_eq!((items.len(), items[before].at("text").text(), text().as_str()), (before + 2, "say more", "hello\n"));
+    let sent = seen.lock().unwrap().last().unwrap().at("messages").to_string();
+    assert!(sent.contains("say more") && sent.contains("KEY=1") && !sent.contains("change it"), "{sent}");
+
+    // Back to before a message, which the page gets to change it. Files stay unless they are asked for.
+    p.send("change once more", "ultra").await;
+    let turn = p.idle().await.iter().rposition(|i| i.at("type").eq_str("user")).unwrap();
+    let rewind = format!("/api/agent/threads/{}/rewind", p.thread);
+    assert_eq!(p.ask(Method::POST, &rewind, json!({"turn": turn + 1})).await.0, 400);
+    let (status, old) = p.ask(Method::POST, &rewind, json!({"turn": turn, "files": false})).await;
+    assert_eq!((status, old.at("text").text(), old.at("restored")), (200, "change once more", &json!(0)));
+    assert_eq!((p.idle().await.len(), text().as_str()), (turn, "bye\n"));
+    std::fs::write(&file, "hello\n").unwrap();
+
     // Other pages, also those of other programs on this computer.
     for origin in ["https://evil.example", "http://127.0.0.1:1"] {
-        let res = p.http.post(p.gateway.url(&format!("/api/agent/threads/{}/send", p.thread))).header("origin", origin).body("{}").send().await.unwrap();
-        assert_eq!(res.status(), 403, "{origin}");
+        for path in ["send", "rewind"] {
+            let res = p.http.post(p.gateway.url(&format!("/api/agent/threads/{}/{path}", p.thread))).header("origin", origin).body("{}").send().await.unwrap();
+            assert_eq!(res.status(), 403, "{origin} {path}");
+        }
     }
     let rebound = p.http.get(p.gateway.url("/api/agent/folders")).header("host", "evil.example").send().await.unwrap();
     assert_eq!(rebound.status(), 403);
@@ -305,6 +358,11 @@ async fn remote_child() {
     assert_eq!(p.send("hello", "auto").await.0, 200);
     assert_eq!(p.idle().await.last().unwrap().at("text"), "plain, tools: false");
     assert!(!seen.lock().unwrap()[0].to_string().contains("be kind"));
+    // Going back works there as well, but never touches a file.
+    let rewind = format!("/api/agent/threads/{}/rewind", p.thread);
+    let (status, old) = p.ask(Method::POST, &rewind, json!({"turn": 0, "files": true})).await;
+    assert_eq!((status, old.at("text").text(), old.at("restored")), (200, "hello", &json!(0)));
+    assert!(p.idle().await.is_empty());
     for path in ["/api/agent/folders", "/api/agent/extensions", "/api/agent/files?folder=x"] {
         assert_eq!(p.ask(Method::GET, path, Value::Null).await.0, 403, "{path}");
     }

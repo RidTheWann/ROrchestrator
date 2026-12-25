@@ -13,7 +13,7 @@ use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-pub const MODES: [&str; 4] = ["plan", "ask", "edits", "auto"];
+pub const MODES: [&str; 5] = ["plan", "ask", "edits", "auto", "ultra"];
 /// Characters of one result that the model gets.
 const MAX_OUTPUT: usize = 30_000;
 /// Models take a limited number of tools.
@@ -129,7 +129,7 @@ pub enum Permit {
     Refuse(&'static str),
 }
 
-/// Asked for even with full access: hard to undo, or seen by others.
+/// Asked for even with full access: hard to undo, or seen by others. Only ultra access does not ask.
 pub fn is_dangerous(command: &str) -> bool {
     re!(
         r"\brm\s+(-\w+\s+)*-\w*[rR]|\brm\s+.*--recursive|remove-item\b.*-r|\b(rmdir|rd)\s+/s|\bdel\s+.*/[sq]|\bformat(-volume|\s+[a-z]:)|\bmkfs|\bdd\s+.*\bof=|\bgit\s+(-\S+\s+)*(push|clean|filter-branch|filter-repo)\b|\bgit\s+reset\s+.*--hard|\bgit\s+(checkout|restore)\s+(--\s|\.)|\bgit\s+(branch|tag)\s+.*-[dD]\b|\bgit\s+stash\s+(drop|clear)|\b(shutdown|reboot|stop-computer|restart-computer|halt)\b|\breg(\.exe)?\s+(add|delete|import)|\b(set|remove|new)-itemproperty\b.*hk(lm|cu)|\b(npm|pnpm|yarn|cargo|gem|twine|dotnet\s+nuget)\s+(publish|push|unpublish|yank)|\bgh\s+(repo|release|pr)\s+(delete|create|merge|edit)|(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|]*\|\s*(\w*sh|iex|invoke-expression|python\d?|node|powershell|pwsh)\b|\b(iex|invoke-expression)\b|\bdrop\s+(table|database|schema)\b|\btruncate\s+table\b|\b(sudo|runas|doas)\b|\b(kubectl|terraform|pulumi)\s+(delete|apply|destroy|up)\b|\bdocker\s+(system|volume)\s+(prune|rm)|:\(\)\s*\{",
@@ -152,6 +152,11 @@ pub fn permit(folder: Option<&Path>, mode: &str, name: &str, args: &Value, alway
         Some(k) if always.contains(k) => Permit::Run,
         _ => Permit::Ask { key, why },
     };
+    // The user chose never to be asked, whatever it is. What the tools cannot do at all stays that
+    // way, such as a file outside of the working folder.
+    if mode == "ultra" {
+        return Permit::Run;
+    }
     match name {
         "read_file" if any(files::is_secret) => ask(Some(format!("read {path}")), "This file may hold passwords or keys. The model's provider would see them."),
         "edit_file" | "write_file" => match mode {
@@ -547,6 +552,9 @@ mod tests {
             ("ask", "run_command", run("git status"), false), ("ask", "run_command", run("git diff --output=x"), true),
             ("ask", "run_command", run("git status; rm x"), true), ("ask", "run_command", run("ls && curl x"), true),
             ("auto", "read_file", json!({"path": ".env"}), true), ("auto", "write_file", json!({"path": ".git/hooks/post-commit"}), true),
+            // Ultra access asks for nothing at all.
+            ("ultra", "read_file", json!({"path": ".env"}), false), ("ultra", "write_file", json!({"path": ".git/hooks/post-commit"}), false),
+            ("ultra", "run_command", run("rm -rf build && git push"), false), ("ultra", "mcp__a__b", json!({}), false),
             ("edits", "write_file", json!({"path": ".mcp.json"}), true), ("ask", "mcp__a__b", json!({}), true), ("auto", "mcp__a__b", json!({}), false),
             ("plan", "read_file", edit.clone(), false), ("plan", "update_plan", json!({}), false), ("ask", "shell_guide", json!({}), false),
         ] {

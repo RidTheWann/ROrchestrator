@@ -1,6 +1,6 @@
 //! One turn: the model answers or uses tools, until it has nothing more to do.
 
-use super::chats::{Answer, Chat, Input, Undo};
+use super::chats::{Answer, Chat, Input, Thread, Undo};
 use super::extensions::{self, Catalog};
 use super::mcp::{self, Connection};
 use super::rgecosystem::{self, Help};
@@ -21,6 +21,12 @@ use tokio::sync::oneshot;
 const MAX_STEPS: usize = 200;
 const MAX_ITEM: usize = 12_000;
 const SYSTEM: &str = include_str!("system.md");
+/// What this program says to the model in the name of the user begins with one of these.
+const SUMMARY: &str = "[Summary of the conversation so far]";
+const PICTURES: &str = "[Pictures that the tools returned]";
+const UNDONE: &str = "[The user has undone the file changes you made for this request. The files are as they were before it.]";
+/// What the user sees after a summary.
+const SUMMARIZED: &str = "The earlier conversation was summarized to make room.";
 
 /// Sends a request to a model through the gateway, with its accounts, combos and savers.
 async fn send(body: &Value, key: Option<&str>) -> Result<axum::response::Response, String> {
@@ -265,11 +271,11 @@ pub async fn compact(chat: &Chat, model: &str, key: Option<&str>, extra: usize, 
                 return Err(e);
             }
         };
-        messages = vec![json!({"role": "user", "content": format!("[Summary of the conversation so far]\n{summary}")})];
+        messages = vec![json!({"role": "user", "content": format!("{SUMMARY}\n{summary}")})];
         if !now {
             messages.extend(last);
         }
-        chat.update(i, |item| *item = json!({"type": "note", "text": "The earlier conversation was summarized to make room."}));
+        chat.update(i, |item| *item = json!({"type": "note", "text": SUMMARIZED}));
     }
     chat.with(|l| l.thread.messages = messages);
     Ok(())
@@ -277,7 +283,11 @@ pub async fn compact(chat: &Chat, model: &str, key: Option<&str>, extra: usize, 
 
 /// Puts waiting messages of the user into the chat.
 fn take_queue(chat: &Chat) -> bool {
-    let queue = chat.with(|l| std::mem::take(&mut l.queue));
+    let queue = chat.with(|l| {
+        // Nothing may come between a message and its place later on.
+        complete(&mut l.thread.messages);
+        std::mem::take(&mut l.queue)
+    });
     let any = !queue.is_empty();
     for input in queue {
         let Input { text, shown, draft, images, files } = input;
@@ -438,12 +448,14 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
 
         let mut pictures = Vec::new();
         for (id, name, args) in &calls {
+            // The user may have chosen another mode since the last step.
+            let mode = chat.with(|l| l.thread.mode.clone());
             let done = call(chat, folder.as_deref(), &mode, &catalog, help.as_ref(), &remote, id, name, args).await;
             pictures.extend(done.images.iter().map(|i| json!({"type": "image_url", "image_url": {"url": i}})));
             chat.with(|l| l.thread.messages.push(json!({"role": "tool", "tool_call_id": id, "content": tools::shorten(&done.text, 60_000)})));
         }
         if !pictures.is_empty() {
-            let mut parts = vec![json!({"type": "text", "text": "[Pictures that the tools returned]"})];
+            let mut parts = vec![json!({"type": "text", "text": PICTURES})];
             parts.extend(pictures);
             chat.with(|l| l.thread.messages.push(json!({"role": "user", "content": parts})));
         }
@@ -699,7 +711,20 @@ pub fn use_skill(chat: &Chat, skill: &extensions::Skill) -> Done {
 /// Puts back the files that the agent changed for the request at `turn`.
 pub fn undo(chat: &Chat, turn: usize) -> Result<usize, String> {
     let (changes, folder) = chat.with(|l| (l.thread.undo.iter().filter(|u| u.turn == turn).cloned().collect::<Vec<_>>(), l.thread.folder.clone()));
-    let folder = folder.ok_or("There is no working folder")?;
+    let files = put_back(&folder.ok_or("There is no working folder")?, &changes)?;
+    chat.with(|l| {
+        l.thread.undo.retain(|u| u.turn != turn);
+        l.seen.clear();
+        l.thread.messages.push(json!({"role": "user", "content": UNDONE}));
+    });
+    chat.update(turn, |item| item.set("undone", true));
+    chat.save();
+    Ok(files)
+}
+
+/// The files as they were before `changes`, which are in the order in which they were made. Nothing
+/// is written unless all of it can be, and never over something that the agent did not write.
+fn put_back(folder: &Path, changes: &[Undo]) -> Result<usize, String> {
     let mut paths: Vec<_> = changes.iter().map(|u| u.path.clone()).collect();
     paths.sort();
     paths.dedup();
@@ -712,10 +737,13 @@ pub fn undo(chat: &Chat, turn: usize) -> Result<usize, String> {
         Some((first, of.next_back().unwrap_or(first)))
     }).collect();
     for (first, last) in &steps {
-        files::inside(&folder, &first.path.to_string_lossy())?;
+        files::inside(folder, &first.path.to_string_lossy())?;
         let now = std::fs::read_to_string(&first.path).unwrap_or_default();
-        if now != last.after {
-            return Err(format!("{} has changed since. Nothing was undone.", files::shown(&folder, &first.path)));
+        // Between two requests somebody else may have worked on it.
+        let of: Vec<&Undo> = changes.iter().filter(|u| u.path == first.path).collect();
+        let foreign = of.windows(2).any(|w| w[0].turn != w[1].turn && w[1].before.as_deref() != Some(&w[0].after));
+        if now != last.after || foreign {
+            return Err(format!("{} has changed since. Nothing was undone.", files::shown(folder, &first.path)));
         }
     }
     for (first, _) in &steps {
@@ -724,14 +752,133 @@ pub fn undo(chat: &Chat, turn: usize) -> Result<usize, String> {
             None => std::fs::remove_file(&first.path).map_err(|e| e.to_string())?,
         }
     }
-    chat.with(|l| {
-        l.thread.undo.retain(|u| u.turn != turn);
-        l.seen.clear();
-        l.thread.messages.push(json!({"role": "user", "content": "[The user has undone the file changes you made for this request. The files are as they were before it.]"}));
-    });
-    chat.update(turn, |item| item.set("undone", true));
-    chat.save();
     Ok(paths.len())
+}
+
+/// A message that was taken out of a chat.
+#[derive(Debug, Default)]
+pub struct Taken {
+    pub text: String,
+    pub images: Vec<String>,
+    /// Name and text of attached files.
+    pub files: Vec<(String, String)>,
+    /// How many files were put back.
+    pub restored: usize,
+}
+
+fn is_user(item: &Value) -> bool {
+    item.at("type").eq_str("user")
+}
+
+fn words(message: &Value) -> &str {
+    message.at("content").as_str().unwrap_or_else(|| message.at("content").nth(0).at("text").text())
+}
+
+/// Where the message at `turn` is among those that the model gets. `None` if they were summarized since.
+fn place(thread: &Thread, turn: usize) -> Option<usize> {
+    let after = &thread.items[turn..];
+    if after.iter().any(|i| i.at("text").eq_str(SUMMARIZED)) {
+        return None;
+    }
+    let own = |m: &Value| m.at("role").eq_str("user") && ![SUMMARY, PICTURES, UNDONE].iter().any(|p| words(m).starts_with(p));
+    let from_end = after.iter().filter(|i| is_user(i)).count().checked_sub(1)?;
+    let (i, message) = thread.messages.iter().enumerate().rev().filter(|(_, m)| own(m)).nth(from_end)?;
+    let shown = thread.items[turn].at("text").text();
+    // `/name` stands for a longer text.
+    (words(message).starts_with(shown) || shown.starts_with('/')).then_some(i)
+}
+
+/// The conversation as the user sees it, for a model that has only a summary with later things in it.
+fn retold(items: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for item in items {
+        let role = match item.at("type").text() {
+            "user" => "user",
+            "text" => "assistant",
+            _ => continue,
+        };
+        let text = item.at("text").text();
+        match out.last_mut().filter(|m| m.at("role").eq_str(role)) {
+            Some(last) => {
+                let all = format!("{}\n\n{text}", last.at("content").text());
+                last.set("content", all);
+            }
+            None => out.push(json!({"role": role, "content": text})),
+        }
+    }
+    out
+}
+
+/// The files that were attached to a message. Their text is at its end.
+fn attached(text: &str, names: &[Value]) -> Vec<(String, String)> {
+    let mut rest = text;
+    let mut out = Vec::new();
+    for (n, name) in names.iter().enumerate() {
+        let head = |name: &Value| format!("\n\n<file name=\"{}\">\n", name.text());
+        let Some((_, body)) = rest.split_once(&head(name)) else { break };
+        let end = names.get(n + 1).and_then(|next| body.find(&head(next))).unwrap_or(body.len());
+        out.push((name.text().to_string(), body[..end].trim_end_matches("\n</file>").to_string()));
+        rest = &body[end..];
+    }
+    out
+}
+
+/// Takes the message at `turn` and all that came after it out of the chat, also for the model. With
+/// `files`, what the agent changed since then is put back first; if that cannot be, nothing happens.
+pub fn rewind(chat: &Chat, turn: usize, files: bool) -> Result<Taken, String> {
+    let (busy, there, folder, changes, made) = chat.with(|l| {
+        let t = &l.thread;
+        let mut undone = false;
+        // Undo forgets the oldest changes when there are many.
+        let made = t.items.iter().skip(turn).filter(|i| {
+            if is_user(i) {
+                undone = i.at("undone").truthy();
+            }
+            !undone && i.at("type").eq_str("tool") && i.at("state").eq_str("done") && i.has("diff")
+        }).count();
+        let changes: Vec<Undo> = t.undo.iter().filter(|u| u.turn >= turn).cloned().collect();
+        (l.busy, t.items.get(turn).is_some_and(is_user), t.folder.clone(), changes, made)
+    });
+    if busy {
+        return Err("Wait until the agent has finished".into());
+    }
+    if !there {
+        return Err("This message is not there any more".into());
+    }
+    let mut taken = Taken::default();
+    if files && made > 0 {
+        if changes.len() < made {
+            return Err("Some of the changes are too old to be put back. Nothing was changed.".into());
+        }
+        taken.restored = put_back(&folder.ok_or("There is no working folder")?, &changes)?;
+    }
+    let gone = chat.with(|l| {
+        let place = place(&l.thread, turn);
+        let gone = l.thread.items.split_off(turn);
+        taken.text = gone[0].at("text").text().into();
+        taken.images = gone[0].at("images").items().iter().map(|i| i.text().into()).collect();
+        match place {
+            Some(i) => {
+                taken.files = attached(words(&l.thread.messages[i]), gone[0].at("files").items());
+                l.thread.messages.truncate(i);
+            }
+            None => l.thread.messages = retold(&l.thread.items),
+        }
+        l.thread.undo.retain(|u| u.turn < turn);
+        // What it read then, it does not know any more.
+        l.seen.clear();
+        if l.thread.tokens.has("context") {
+            l.thread.tokens.set("context", (size(&l.thread.messages) as f64 / 3.6).round());
+        }
+        gone
+    });
+    // Nobody could stop these any more.
+    for id in gone.iter().filter_map(|i| i.at("background").non_empty()) {
+        tools::background_output(id, &chat.id, true);
+    }
+    chat.save();
+    chat.refresh();
+    Ok(taken)
 }
 
 #[cfg(test)]
@@ -748,6 +895,36 @@ mod tests {
         let before = all.clone();
         complete(&mut all);
         assert_eq!(all, before);
+    }
+
+    #[test]
+    fn a_message_is_found_among_those_of_the_model() {
+        let user = |t: &str| json!({"type": "user", "text": t});
+        let says = |role: &str, t: &str| json!({"role": role, "content": t});
+        let picture = json!({"role": "user", "content": [{"type": "text", "text": PICTURES}, {"type": "image_url"}]});
+        let mut t = Thread {
+            items: vec![user("one"), json!({"type": "text", "text": "a"}), json!({"type": "text", "text": "b"}), user("/review"), json!({"type": "tool"}), user("three")],
+            messages: vec![says("user", "one"), says("assistant", "a"), says("user", UNDONE), says("user", "Review the changes"), picture, says("user", "three\n\n<file name=\"x\">\n1\n</file>")],
+            ..Default::default()
+        };
+        assert_eq!([0, 3, 5].map(|turn| place(&t, turn)), [Some(0), Some(3), Some(5)]);
+        // Only a summary is left, and it tells of what came later.
+        t.items.push(json!({"type": "note", "text": SUMMARIZED}));
+        t.messages = vec![says("user", &format!("{SUMMARY}\nAll of it")), says("user", "three")];
+        assert_eq!(place(&t, 5), None);
+        assert_eq!(retold(&t.items[..3]), [says("user", "one"), says("assistant", "a\n\nb")]);
+        // After the summary the way back is known again.
+        t.items.push(user("four"));
+        t.messages.push(says("user", "four"));
+        assert_eq!(place(&t, 7), Some(2));
+    }
+
+    #[test]
+    fn attached_files_come_back() {
+        let text = "look\n\n<file name=\"a.txt\">\none\n</file>\n\n<file name=\"b.txt\">\ntwo\n\n</file>";
+        let names = [json!("a.txt"), json!("b.txt")];
+        assert_eq!(attached(text, &names), [("a.txt".to_string(), "one".to_string()), ("b.txt".to_string(), "two\n".to_string())]);
+        assert_eq!(attached("look", &names), []);
     }
 
     #[test]

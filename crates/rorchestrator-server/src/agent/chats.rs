@@ -3,7 +3,7 @@
 //! shows the same, and work goes on when nobody looks.
 
 use super::mcp::lock;
-use super::tools::Seen;
+use super::tools::{Permit, Seen, permit};
 use jsval::{Js, JsMut, Value, env::now_ms, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -323,6 +323,22 @@ impl Chat {
 }
 
 impl Live {
+    /// What waits for a yes that the new mode does not ask for goes on. A question of the agent waits.
+    pub fn set_mode(&mut self, mode: &str) {
+        self.thread.mode = mode.into();
+        let free = |i: &&Value| {
+            let (name, args) = (i.at("name").text(), i.at("args"));
+            // Long arguments are cut for the page, so they cannot be judged here.
+            i.at("state").eq_str("waiting") && name != "ask_user" && (mode == "ultra" || !args.has("arguments"))
+                && permit(self.thread.folder.as_deref(), mode, name, args, &self.always) == Permit::Run
+        };
+        for id in self.thread.items.iter().filter(free).map(|i| i.at("id").text().to_string()).collect::<Vec<_>>() {
+            if let Some(waiting) = self.waiting.remove(&id) {
+                let _ = waiting.send(Answer { decision: "once".into(), text: String::new() });
+            }
+        }
+    }
+
     fn all(&self) -> Value {
         let mut chat = self.thread.head();
         chat.set("items", self.thread.items.clone());

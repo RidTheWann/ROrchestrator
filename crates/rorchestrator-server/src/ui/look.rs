@@ -3,7 +3,7 @@
 use super::*;
 use pages::kit;
 
-/// Nothing chosen: neutral surfaces, no drawing behind them and no pet.
+/// Nothing chosen: neutral surfaces, soft light behind the frames, and no pet.
 const PLAIN: &str = "plain";
 /// The name in the settings and in `ui/css/00-tokens.css`, and what people read.
 const THEMES: [(&str, &str); 9] = [
@@ -29,7 +29,9 @@ const EFFECTS: [(&str, &str, &str); 4] = [
     ("light", "Simple glass", "Glass without blur. For older computers."),
     ("off", "Off", "Plain surfaces, nothing moves."),
 ];
-const WALLS: [(&str, &str); 3] = [("none", "None"), ("scene", "Drawing"), ("own", "Your picture")];
+const WALLS: [(&str, &str); 4] = [("none", "None"), (GLOW, "Soft light"), ("scene", "Drawing"), ("own", "Your picture")];
+/// Drawn by `ui/css/shell.css` alone, without a blur.
+const GLOW: &str = "glow";
 const SCENE: &str = include_str!("../../ui/html/scene.svg");
 
 pub(super) struct Look {
@@ -54,7 +56,7 @@ impl Look {
             theme,
             pet: PETS.iter().find(|p| p.0 == text("pet")),
             effects: EFFECTS.iter().find(|e| e.0 == text("effects")).map_or("auto", |e| e.0),
-            wall: chosen.unwrap_or(if theme == PLAIN { "none" } else { "scene" }),
+            wall: chosen.unwrap_or(if theme == PLAIN { GLOW } else { "scene" }),
             follows: chosen.is_none(),
             sharp: saved.at("sharp").truthy(),
         }
@@ -76,6 +78,9 @@ impl Look {
     pub fn scene(&self, front: bool, private: bool) -> String {
         if self.wall == "none" {
             return String::new();
+        }
+        if self.wall == GLOW {
+            return r#"<div class="scene glow" aria-hidden="true"></div>"#.into();
         }
         let picture = Some(()).filter(|_| self.wall == "own" && private).and_then(|()| crate::api::wallpaper::version());
         match picture {
@@ -113,7 +118,7 @@ impl Look {
             .iter()
             .map(|(id, label)| {
                 let inside = match *id {
-                    "none" => String::new(),
+                    "none" | GLOW => String::new(),
                     "scene" => SCENE.to_owned(),
                     _ => picture.clone(),
                 };
@@ -189,7 +194,8 @@ fn only_known_names_reach_the_page() {
         assert!(id == PLAIN || css.contains(&format!("[data-look={id}]")), "{id} has no colours");
     }
     let look = Look::load();
-    assert!(!look.wants_graphics() && look.theme == PLAIN && look.pet().is_empty() && look.scene(true, true).is_empty(), "nothing is chosen for anybody");
+    assert!(!look.wants_graphics() && look.theme == PLAIN && look.pet().is_empty(), "nothing is chosen for anybody");
+    assert_eq!(look.scene(true, true), r#"<div class="scene glow" aria-hidden="true"></div>"#, "light glass is the look to start with");
     for (id, _, svg) in PETS {
         for part in ["pet-body", "pet-eyes", "pet-foot"] {
             assert!(svg.contains(part), "{id} has no {part}");

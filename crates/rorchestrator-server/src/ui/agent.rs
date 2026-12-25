@@ -7,11 +7,12 @@ use std::fmt::Write;
 const PATH: &str = "/dashboard/agent";
 const YEAR: i64 = 31_536_000;
 /// Value, name and explanation. What they allow is decided in `agent::tools`.
-const MODES: [(&str, &str, &str); 4] = [
+const MODES: [(&str, &str, &str); 5] = [
     ("ask", "Ask first", "Reads by itself. Asks before every change and command."),
     ("edits", "Accept edits", "Changes files by itself. Asks before commands."),
     ("plan", "Plan", "Only reads, and presents a plan."),
     ("auto", "Full access", "Asks only before steps that are hard to undo."),
+    ("ultra", "Ultra access", "Never asks, not even before steps that cannot be undone."),
 ];
 
 fn who(c: &Context, headers: &HeaderMap) -> Result<Who> {
@@ -92,27 +93,138 @@ fn icon(name: &str) -> String {
     format!(r#"<span class="material-symbols-outlined" aria-hidden="true">{name}</span>"#)
 }
 
-/// The chats, under headings by age.
-fn history(who: &Who, current: &str) -> String {
-    let (mut html, mut last) = (String::new(), "");
-    let day = 86_400_000;
-    let today = jsval::env::now_ms();
-    for chat in agent::list(who) {
-        let age = today - chat.at("updated").as_i64().unwrap_or(0);
-        let group = if age < day { "Today" } else if age < 7 * day { "Last 7 days" } else { "Older" };
-        if group != last {
-            write!(html, "<h2>{group}</h2>").unwrap();
-            last = group;
-        }
-        let id = chat.at("id").text();
-        let folder = chat.at("folder").text().rsplit(['/', '\\']).next().unwrap_or_default();
-        let marker = if id == current { r#" aria-current="page""# } else { "" };
-        let busy = if chat.at("busy").truthy() { r#"<i class="busy" title="Working"></i>"# } else { "" };
-        let title = chat.at("title").non_empty().unwrap_or("Untitled");
-        // The button needs scripts; without them the open chat has one in its header.
-        write!(html, r#"<div class="agent-row"><a href="{PATH}?thread={0}" title="{1}"{marker}><span>{1}</span><small>{2}</small>{busy}</a><button type="button" class="agent-icon" data-remove="{0}" aria-label="Delete chat" title="Delete chat">{3}</button></div>"#, esc(id), esc(title), esc(folder), icon("delete")).unwrap();
+/// How a chat is doing, as the ring of the logo. A chat at rest needs no words.
+fn ring(state: &str) -> String {
+    let (name, label) = match state {
+        "ask" => ("ring_ask", "Needs you"),
+        "work" => ("ring", "Working"),
+        _ => ("ring", ""),
+    };
+    let said = if label.is_empty() { r#" aria-hidden="true""#.into() } else { format!(r#" role="img" aria-label="{label}" title="{label}""#) };
+    format!(r#"<span class="ag-ring" data-state="{state}"{said}>{}</span>"#, icon(name))
+}
+
+/// What a chat waits for: the command, the file or the question.
+fn asked(items: &[Value]) -> Option<String> {
+    let item = items.iter().rfind(|i| i.at("state").eq_str("waiting"))?;
+    let args = item.at("args");
+    let what = item.at("tool").non_empty().or_else(|| ["command", "path", "question"].iter().find_map(|k| args.at(k).non_empty()));
+    Some(what.unwrap_or(item.at("name").text()).chars().take(200).collect())
+}
+
+/// The last part of a path, and the one before it if another folder has the same name.
+fn folder_name(path: &str, all: &[&str]) -> String {
+    let parts = |path: &str| path.split(['/', '\\']).filter(|p| !p.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let mine = parts(path);
+    let same = |other: &&&str| **other != path && parts(other).last() == mine.last();
+    let shown = if all.iter().any(|other| same(&other)) { 2 } else { 1 };
+    mine[mine.len().saturating_sub(shown)..].join("/")
+}
+
+/// How long ago, as short as it can be. `ui/js/agent-list.js` writes it in the language of the reader.
+fn age(ms: i64) -> String {
+    match ms / 60_000 {
+        ..1 => "now".into(),
+        m @ 1..60 => format!("{m}m"),
+        m @ 60..1440 => format!("{}h", m / 60),
+        m @ 1440..10_080 => format!("{}d", m / 1440),
+        m => format!("{}w", m / 10_080),
     }
-    if html.is_empty() { "<p>Your conversations will appear here.</p>".into() } else { html }
+}
+
+/// The chats: first those that wait for the user, then the others by the folder they work in.
+/// `ui/js/agent-list.js` draws the same list again when something changes.
+fn history(who: &Who, current: &str) -> String {
+    let chats = agent::list(who);
+    if chats.is_empty() {
+        return "<p>Your conversations will appear here.</p>".into();
+    }
+    let now = jsval::env::now_ms();
+    let folders: Vec<&str> = chats.iter().map(|c| c.at("folder").text()).fold(Vec::new(), |mut all, f| {
+        if !all.contains(&f) {
+            all.push(f);
+        }
+        all
+    });
+    let row = |chat: &Value, state: &str, note: &str| {
+        let (id, title, updated) = (chat.at("id").text(), chat.at("title").non_empty().unwrap_or("Untitled"), chat.at("updated").as_i64().unwrap_or(0));
+        let here = if id == current { r#" aria-current="page""# } else { "" };
+        let folder = folder_name(chat.at("folder").text(), &folders);
+        let note = if note.is_empty() {
+            // Found by the search, though nothing shows it twice.
+            format!("<small hidden>{}</small>", esc(&folder))
+        } else {
+            format!("<small>{}{}</small>", if folder.is_empty() { String::new() } else { format!("<b>{}</b> ", esc(&folder)) }, esc(note))
+        };
+        // The button needs scripts; without them the open chat has one in its header.
+        format!(
+            r#"<div class="agent-row" data-id="{0}"><a href="{PATH}?thread={0}" title="{1}"{here}>{2}<span>{1}</span><time datetime="{3}">{4}</time>{note}</a><button type="button" class="agent-icon" data-more aria-haspopup="menu" aria-label="Rename or delete" title="Rename or delete">{5}</button></div>"#,
+            esc(id), esc(title), ring(state), jsval::date::iso(updated), esc(&age(now - updated)), icon("more_horiz")
+        )
+    };
+    let (mut needs, mut waits) = (String::new(), 0);
+    let mut groups: Vec<(&str, String, usize)> = folders.iter().map(|f| (*f, String::new(), 0)).collect();
+    // Plain talk without a folder comes last.
+    groups.sort_by_key(|g| g.0.is_empty());
+    for chat in &chats {
+        let busy = chat.at("busy").truthy();
+        let question = busy.then(|| agent::transcript(who, chat.at("id").text())).flatten().and_then(|t| asked(t.at("items").items()));
+        if let Some(question) = question {
+            needs += &row(chat, "ask", &question);
+            waits += 1;
+        } else if let Some(group) = groups.iter_mut().find(|g| g.0 == chat.at("folder").text()) {
+            group.1 += &row(chat, if busy { "work" } else { "rest" }, "");
+            group.2 += 1;
+        }
+    }
+    let mut html = String::new();
+    if waits > 0 {
+        write!(html, r#"<section class="agent-needs"><h2><span>Needs you</span><small>{}</small></h2>{needs}</section>"#, esc(&waits.to_string())).unwrap();
+    }
+    for (path, rows, count) in groups.iter().filter(|g| g.2 > 0) {
+        let (symbol, name) = if path.is_empty() { ("chat", "No folder".into()) } else { ("folder_open", esc(&folder_name(path, &folders))) };
+        let (many, more) = if *count > SHOWN { (" many", r#"<button type="button" class="agent-more" data-all>Show all</button>"#) } else { ("", "") };
+        write!(
+            html,
+            r#"<section class="agent-group{many}" data-folder="{0}"><details open><summary title="{0}">{1}{2}<span>{name}</span><small>{3}</small></summary>{rows}{more}</details></section>"#,
+            esc(path), icon("chevron_right"), icon(symbol), esc(&count.to_string())
+        ).unwrap();
+    }
+    html + r#"<p class="agent-none">Nothing found</p>"#
+}
+
+/// So many chats of a folder are in view at first: see `.agent-group` in `ui/css/15-agent.css`.
+const SHOWN: usize = 6;
+
+/// What stands in the middle before the first message.
+fn start() -> String {
+    format!(
+        r#"<div class="agent-welcome">{}<h2>What are we working on?</h2><p>Describe it in your own words. Pick any model, or a <a href="/dashboard/combos">combo</a> to bring several into one chat.</p></div>"#,
+        shell::mark()
+    )
+}
+
+#[test]
+fn folders_with_one_name_can_be_told_apart() {
+    let all = ["/home/me/projects/blog", "/home/me/work/blog", r"C:\code\shop", ""];
+    let names: Vec<_> = all.iter().map(|path| folder_name(path, &all)).collect();
+    assert_eq!(names, ["projects/blog", "work/blog", "shop", ""]);
+    let ages = [0, 59_999, 60_000, 7_200_000, 90_000_000, 700_000_000].map(age);
+    assert_eq!(ages, ["now", "now", "1m", "2h", "1d", "1w"]);
+}
+
+#[test]
+fn a_waiting_chat_says_what_it_waits_for() {
+    let item = |state: &str, more: Value| {
+        let mut item = json!({"type": "tool", "name": "run_command", "state": state});
+        item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        item
+    };
+    let done = item("done", json!({"args": {"command": "ls"}}));
+    assert_eq!(asked(std::slice::from_ref(&done)), None);
+    assert_eq!(asked(&[done, item("waiting", json!({"args": {"command": "npm install"}}))]).as_deref(), Some("npm install"));
+    // The name of a tool says more than one of its arguments.
+    assert_eq!(asked(&[item("waiting", json!({"tool": "add", "server": "sums", "args": {"path": "x"}}))]).as_deref(), Some("add"));
 }
 
 async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Response> {
@@ -132,13 +244,12 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
     let mut html = format!(
         r##"{scene}<div class="agent-app" data-config="{config}"><a class="agent-scrim" href="#" tabindex="-1" aria-label="Close sidebar"></a>
         <aside class="agent-side" id="agent-side" aria-label="Chat history">
-        <div class="agent-brand"><strong>Chats</strong>
-        <a class="agent-icon" id="theme-toggle" href="?theme={next}{theme}" aria-label="Switch to {next} mode" title="Switch to {next} mode">{theme_icon}</a><button type="button" class="agent-icon" popovertarget="look" aria-haspopup="dialog" aria-label="Appearance" title="Appearance">{palette}</button></div>
-        <a class="agent-new" href="{PATH}">{add}New chat</a>
-        <input class="agent-search" type="search" aria-label="Search chats" placeholder="Search chats" data-filter=".agent-row">
+        <div class="agent-brand">{mark}<strong>Chats</strong><a class="agent-new" href="{PATH}">{add}New chat</a></div>
+        <input class="agent-search" type="search" aria-label="Search chats" placeholder="Search chats">
         <nav class="agent-recent" aria-label="Recent chats">{chats}</nav>
+        <div class="agent-base">{places}<div class="agent-own"><a class="agent-icon" id="theme-toggle" href="?theme={next}{theme}" aria-label="Switch to {next} mode" title="Switch to {next} mode">{theme_icon}</a><button type="button" class="agent-icon" popovertarget="look" aria-haspopup="dialog" aria-label="Appearance" title="Appearance">{palette}</button></div></div>
         </aside>
-        <main class="agent-main"><header><a class="agent-icon" id="agent-toggle" href="#agent-side" aria-label="Toggle sidebar" title="Toggle sidebar (Ctrl+B)">{menu}</a><h1>{title}</h1><div class="agent-tools"></div>"##,
+        <main class="agent-main"><header><a class="agent-icon" id="agent-toggle" href="#agent-side" aria-label="Toggle sidebar" title="Toggle sidebar (Ctrl+B)">{menu}</a><a class="agent-icon agent-again" href="{PATH}" aria-label="New chat" title="New chat">{add}</a><div class="agent-title"><h1>{title}</h1></div><div class="agent-tools"></div>"##,
         config = esc(&config.to_string()),
         theme_icon = icon(mode_icon),
         add = icon("add"),
@@ -146,6 +257,8 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
         scene = look.scene(items.is_empty(), true),
         menu = icon("menu"),
         chats = history(who, current),
+        mark = shell::mark(),
+        places = shell::places(PATH),
     );
     if !current.is_empty() {
         write!(html, r#"<details class="agent-delete"><summary class="agent-icon" aria-label="Delete chat" title="Delete chat">{}</summary>
@@ -153,8 +266,7 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
     }
     html += "</header>";
     if items.is_empty() {
-        html += r#"<div class="agent-turns"><div class="agent-welcome"><img src="/ui/logo.svg" width="44" height="44" alt="">
-            <h2>What are we working on?</h2><p>Describe it in your own words. Pick any model, or a <a href="/dashboard/combos">combo</a> to bring several into one chat.</p></div></div>"#;
+        write!(html, r#"<div class="agent-turns">{}</div>"#, start()).unwrap();
     } else {
         html += r#"<div class="agent-turns" role="log" aria-label="Conversation" tabindex="0"><div>"#;
         for item in items {
@@ -213,7 +325,9 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
         }
     }
     write!(html, r#"<button type="submit" class="agent-send" aria-label="Send" title="Send">{}</button></div></div></form></main></div>"#, icon("arrow_upward")).unwrap();
-    html += &shell::dock(PATH, &look);
+    // For a new chat that starts without loading the page again.
+    write!(html, r#"<template id="agent-start">{}</template>"#, start()).unwrap();
+    html += &look.pet();
     html += &shell::look_dialog(&look, c.theme());
     Ok(document("Agent Chat", &c.localized(html), c.theme(), c.language()))
 }
@@ -254,6 +368,7 @@ pub(super) async fn submit(c: &Context, fields: &Form) -> Result<Response> {
         // Without scripts nobody can be asked, so there is nothing that needs a yes.
         mode: "plan".into(),
         folder: None,
+        instead: None,
     };
     match agent::accept(&who, message).await {
         Ok(working) => {

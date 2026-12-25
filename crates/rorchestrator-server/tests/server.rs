@@ -427,9 +427,9 @@ async fn native_dashboard_login_provision_and_oauth_callback() {
         assert_eq!(reply.status(), 303);
         token = reply.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
     }
-    // The first page is the chat.
+    // The first page shows how everything is doing. The desktop program opens the chat.
     let first = http.get(s.url("/dashboard")).header("cookie", &token).send().await.unwrap();
-    assert_eq!((first.status().as_u16(), first.headers()["location"].to_str().unwrap()), (303, "/dashboard/agent"));
+    assert_eq!((first.status().as_u16(), first.headers()["location"].to_str().unwrap()), (303, "/dashboard/usage"));
     let page = http.get(s.url("/dashboard/endpoint")).header("cookie", &token).send().await.unwrap();
     assert_eq!(page.status(), 200);
     assert!(page.headers()["content-security-policy"].to_str().unwrap().contains("default-src 'none'"));
@@ -690,7 +690,7 @@ async fn ready_made_combos_take_what_is_connected() {
 }
 
 #[tokio::test]
-async fn looks_are_plain_until_chosen_and_the_wallpaper_is_private() {
+async fn looks_are_light_glass_until_chosen_and_the_wallpaper_is_private() {
     let s = start(None, &[("INITIAL_PASSWORD", "test-only"), ("PATH", "")]).await;
     let http = client(None);
     let (_, session, _) = login(&http, &s, r#"{"password":"test-only"}"#).await;
@@ -701,7 +701,11 @@ async fn looks_are_plain_until_chosen_and_the_wallpaper_is_private() {
             .header("content-type", "application/x-www-form-urlencoded").body(format!("action=look&{body}")).send().await.unwrap()
     };
     let html = page("/dashboard/usage").await;
-    assert!(html.contains(r#"data-look="plain""#) && !html.contains(r#"class="scene"#) && !html.contains(r#"class="pet""#), "{html}");
+    assert!(html.contains(r#"data-look="plain""#) && html.contains(r#"class="scene glow""#) && !html.contains(r#"class="pet""#), "{html}");
+    // Without any light behind it, for people who like it flat.
+    assert_eq!(choose("wallpaper=none").await.status(), 303);
+    assert!(!page("/dashboard/usage").await.contains(r#"class="scene"#));
+    assert_eq!(choose("wallpaper=scene").await.status(), 303);
 
     let res = choose("theme=forest&pet=cat&mode=dark").await;
     assert_eq!(res.status(), 303);

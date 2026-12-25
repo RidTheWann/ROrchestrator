@@ -16,7 +16,7 @@ ROrchestrator retains its own desktop and combo strategy.
 | Area | Native behavior and gaps |
 |---|---|
 | Gateway | Rust handles routing, translation, streaming, orchestration, fallback, SQLite, quota and scheduled refresh for supported accounts. |
-| Dashboard | Server-rendered pages, plain or with colours, wallpaper and a pet. Includes quota, usage, combos, providers, media tests, CLI tools, MITM, proxy pools, translator and settings. |
+| Dashboard | Server-rendered pages, in light glass, plain, or with colours, wallpaper and a pet. Includes quota, usage, combos, providers, media tests, CLI tools, MITM, proxy pools, translator and settings. |
 | Agent Chat | Not from 9Router. RGEcosystem, its help with the shell of the computer, is `agent/rgecosystem.rs` with the rules and guides in `rorchestrator-server/assets/rgecosystem`. |
 | CLI | Launcher, numbered terminal menus, `show`, `connect`, reset and xAI video. The terminal menus cover common actions. Tray mode and optional startup at login use the desktop executable. `rorchestrator update` installs the latest published release of this repository. |
 | Auth | Password, OIDC, SAML and supported provider sign-ins. Use a trusted base URL and verify the identity provider configuration before enabling SSO. SAML signature verification has automated tests but still needs independent review. |

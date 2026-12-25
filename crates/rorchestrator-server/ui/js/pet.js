@@ -6,8 +6,14 @@
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   const quiet = () => still.matches || root.dataset.effects === "off" || document.hidden || !document.hasFocus();
   let pet, next, seen = Date.now(), at = Number(sessionStorage.getItem("pet-x")) || 150, working = 0;
-  /** Where it may stand: beside the menu, or above it on a phone. */
-  const range = () => [innerWidth > 680 ? 116 : 10, innerWidth - pet.offsetWidth - 14];
+  /** Where it may stand: beside the menu or the list of chats, or above the menu on a phone. */
+  const range = () => {
+    const side = $(".agent-app") ? $(".agent-side")?.getBoundingClientRect() : null;
+    // In Agent Chat there is no menu at the bottom of a phone. There it walks on top of the composer.
+    const box = innerWidth <= 680 && $(".agent-input");
+    pet.style.bottom = box ? `${Math.round(innerHeight - box.getBoundingClientRect().top)}px` : "";
+    return [innerWidth > 860 && side ? side.right + 8 : innerWidth > 680 && !side ? 116 : 10, innerWidth - pet.offsetWidth - 14];
+  };
 
   function feel(mood, time) {
     if (!pet) return;

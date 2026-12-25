@@ -279,8 +279,9 @@ pub(super) async fn render(c: &Context) -> Result<Response> {
     let machine_id = crate::machine_id::machine_id();
     let machine_attr = format!(r#" data-machine-id="{}""#, esc(&machine_id));
     let (title, subtitle, content) = match parts.as_slice() {
-        // Work starts in the chat. What is set once is in the settings.
-        [] => return Ok(Redirect::to("/dashboard/agent").into_response()),
+        // In the browser this is the place to see how everything is doing. The desktop program
+        // opens the chat by itself: see `run_server` in `desktop/src/main.rs`.
+        [] => return Ok(Redirect::to("/dashboard/usage").into_response()),
         ["endpoint"] => (
             "Address and keys",
             "Your apps reach every connected model through this address, with a key.",

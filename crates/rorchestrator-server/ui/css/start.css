@@ -1,4 +1,4 @@
-/* The first card of the settings: the way to the first answer, then the address. */
+/* The first card of the usage page and of the settings: the way to the first answer, then the address. */
 .hero{padding:clamp(1.25rem,3vw,1.75rem);border-radius:var(--round);background:var(--card);border:1px solid var(--edge);box-shadow:var(--rest)}
 .address{display:flex;align-items:center;gap:.35rem .75rem;flex-wrap:wrap}
 .address>span{font-size:.875rem;color:var(--color-text-muted)}

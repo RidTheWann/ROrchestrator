@@ -1,6 +1,24 @@
 # Unreleased
 
+## Features
+- **A new look**: light glass. The menu and the list of chats let a soft light through, and what you read stays on a solid sheet. Nothing is blurred for it, so it costs the computer next to nothing. Under **Appearance**, "None" brings back the flat look, and a look that you have chosen stays.
+- **Chats by project**: the list is grouped by folder, and a group can be folded. Chats that need you are always on top. Search finds titles and folders. A chat opens without loading the page again, and what you have begun to write stays with its chat.
+- **Rename** a chat from its menu, which also has **Delete**.
+- **One sidebar** in Agent Chat: the chats, and below them the menu above **Settings**. Hide it, and only the conversation is left.
+- **Edit a message** that you have sent, and send it again, or **go back** to before it. What came after leaves the chat, and the files that the agent changed since can be put back too, if nothing else has changed them.
+- **Ultra access** is a new mode in which the agent never asks for permission, not even before it deletes folders, runs `git push` or reads secrets. **Security**: use it only where nothing can be lost. **Full access** still asks before such steps.
+- **A small sign at the logo** says how the chats are doing: a ring turns while an agent works, has a dot when one needs you, and is a green dot when something is new. The list has the same signs.
+- **Questions come to you**: when another chat waits for an answer, its question shows above the composer. You can answer it there, for this one step. A long one opens in its own chat, so that you see all of it first.
+- **Steps**: all that the agent did in a chat on one line, like the notes of a score. A click on a note goes to that step.
+- **While you were away**: after five minutes or more, a card says which chats have finished, stopped, or wait.
+- **Finished steps** are one sentence, such as "Read 4 files, changed 1 file". A click shows them. The files that changed are listed below the answer, and each leads to its change.
+- **Keyboard shortcuts**, such as Ctrl+K to search and Alt+↑ and ↓ to go from chat to chat. Ctrl+/ lists them.
+- **Browser and desktop program** have frames of their own around the same pages: the browser opens **Usage**, and the desktop program opens **Chat**.
+- With a wallpaper, the menu is solid on phones and in the desktop program on Windows, unless **Full glass** is chosen. That saves work for the graphics card.
+
 ## Fixes
+- **The mode** can be changed while the agent waits: what the new mode allows goes on by itself. Before, a question stayed open after changing to **Full access**, and the choice jumped back while its question was open.
+- **Security**: characters that show nothing or turn text around are visible in a command that waits for your yes, and an answer counts only for the step that you saw.
 - **Address and keys** shows the address of the tunnel and of Tailscale again. It stayed at "Tunnel checking..." or "Waiting for tunnel ready...", because the page asked the address itself and the security rules of the dashboard refuse that. The server looks now, and the rules stay as strict as they were.
 - The **tunnel** opens when the service behind its lasting address (`abc-tunnel.us`) cannot be reached. It then has an address at `trycloudflare.com`, which changes with every start.
 - **Security**: a tunnel that could not be set up is closed. Before, `cloudflared` could stay open to the internet while the page said that enabling had failed.

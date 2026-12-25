@@ -48,6 +48,7 @@ pub fn routes() -> Router {
         .route("/api/agent/threads/{id}/stop", post(stop_turn))
         .route("/api/agent/threads/{id}/retry", post(retry))
         .route("/api/agent/threads/{id}/undo", post(undo))
+        .route("/api/agent/threads/{id}/rewind", post(rewind))
         .route("/api/agent/threads/{id}/compact", post(compact))
         .route("/api/agent/enhance", post(enhance_draft))
         .route("/api/agent/folders", get(folders).post(new_folder))
@@ -153,7 +154,7 @@ async fn change(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: B
                 l.thread.title = title.trim().chars().take(120).collect();
             }
             if tools::MODES.contains(&body.at("mode").text()) {
-                l.thread.mode = body.at("mode").text().into();
+                l.set_mode(body.at("mode").text());
             }
         });
         chat.tell();
@@ -209,6 +210,14 @@ pub struct Message {
     pub key_id: String,
     pub mode: String,
     pub folder: Option<String>,
+    /// It takes the place of the message at this index, with all that came after that. `true`: the
+    /// files that the agent changed since are put back too.
+    pub instead: Option<(usize, bool)>,
+}
+
+/// The title of a chat that has none: the first line of its first message.
+fn first_line(text: &str) -> String {
+    text.lines().find(|l| !l.trim().is_empty()).unwrap_or("Attachments").trim().chars().take(80).collect()
 }
 
 async fn send(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Bytes) -> Response {
@@ -224,6 +233,7 @@ async fn send(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Byt
         key_id: text("keyId"),
         mode: text("mode"),
         folder: body.at("folder").as_str().map(str::to_string),
+        instead: body.at("instead").as_u64().map(|turn| (turn as usize, body.at("putBack").truthy())),
     };
     answered(accept(&who, message).await.map(|_| ok(&json!({"success": true}))).map_err(bad))
 }
@@ -254,21 +264,28 @@ pub async fn accept(who: &Who, m: Message) -> Result<Working, String> {
         None => chats::create(&who.owner, &m.id).ok_or("Invalid chat")?,
     };
     let mut text = if who.local { command(&chat, &shown, folder.clone()).await? } else { shown.clone() };
+    // Last, so that nothing is lost if one of the things above is wrong.
+    let (mut images, mut attached) = (m.images, m.files);
+    if let Some((turn, files)) = m.instead {
+        let old = run::rewind(&chat, turn, files && who.local)?;
+        chat.with(|l| if l.thread.title == first_line(&old.text) { l.thread.title.clear() });
+        // What was attached stays attached.
+        (images, attached) = (old.images, old.files);
+    }
     let mut names = Vec::new();
-    for (name, content) in &m.files {
+    for (name, content) in &attached {
         let name: String = name.chars().filter(|c| !matches!(c, '"' | '<' | '>') && !c.is_control()).take(200).collect();
         text += &format!("\n\n<file name=\"{name}\">\n{content}\n</file>");
         names.push(name);
     }
     chat.with(|l| {
         if l.thread.title.is_empty() {
-            let line = shown.lines().find(|l| !l.trim().is_empty()).unwrap_or("Attachments");
-            l.thread.title = line.trim().chars().take(80).collect();
+            l.thread.title = first_line(&shown);
         }
         l.thread.model = m.model.trim().into();
         l.thread.key_id = m.key_id.clone();
         if tools::MODES.contains(&m.mode.as_str()) {
-            l.thread.mode = m.mode.clone();
+            l.set_mode(&m.mode);
         }
         // The folder of a running turn stays.
         if !l.busy && l.thread.folder != folder {
@@ -276,7 +293,7 @@ pub async fn accept(who: &Who, m: Message) -> Result<Working, String> {
             l.seen.clear();
             l.always.clear();
         }
-        l.queue.push(Input { text, shown, draft: m.draft.trim().into(), images: m.images, files: names });
+        l.queue.push(Input { text, shown, draft: m.draft.trim().into(), images, files: names });
     });
     run::start(&chat, who.local);
     Ok(Working(chat))
@@ -347,7 +364,10 @@ async fn answer(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: B
             });
             return Ok(ok(&json!({"success": true})));
         }
-        let waiting = chat.with(|l| l.waiting.remove(call)).ok_or(bad("This question has been answered already"))?;
+        // Some models give each step the same id, so a page may also say which step it shows.
+        let shown = body.at("item").as_u64().map(|i| i as usize);
+        let same = |l: &mut chats::Live| shown.is_none_or(|i| l.thread.items.get(i).is_some_and(|i| i.at("id").eq_str(call) && i.at("state").eq_str("waiting")));
+        let waiting = chat.with(|l| same(l).then(|| l.waiting.remove(call)).flatten()).ok_or(bad("This question has been answered already"))?;
         let _ = waiting.send(Answer { decision: body.at("decision").text().into(), text: body.at("text").text().chars().take(20_000).collect() });
         Ok(ok(&json!({"success": true})))
     };
@@ -390,6 +410,18 @@ async fn undo(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Byt
         let turn = body(&bytes).at("turn").as_u64().ok_or(bad("Which request?"))? as usize;
         let files = run::undo(&chat, turn).map_err(bad)?;
         Ok(ok(&json!({"files": files})))
+    };
+    answered(run())
+}
+
+/// Goes back to before a message: `{turn, files}`. Returns the message, so that it can be changed.
+async fn rewind(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Bytes) -> Response {
+    let run = || -> Reply {
+        let (chat, body) = (chat(&who, &id)?, body(&bytes));
+        let turn = body.at("turn").as_u64().ok_or(bad("Which message?"))? as usize;
+        let old = run::rewind(&chat, turn, body.at("files").truthy() && who.local).map_err(bad)?;
+        let files: Vec<Value> = old.files.iter().map(|(name, text)| json!({"name": name, "text": text})).collect();
+        Ok(ok(&json!({"text": old.text, "images": old.images, "files": files, "restored": old.restored})))
     };
     answered(run())
 }

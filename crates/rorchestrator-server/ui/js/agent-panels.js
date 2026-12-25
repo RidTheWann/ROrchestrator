@@ -2,7 +2,7 @@
 // and the dialogs for the folder and for what is installed.
 const AgentPanels = (() => {
   "use strict";
-  const { $, $$, el, icon, t, api, toast } = RO;
+  const { $, $$, el, icon, t, count, api, toast } = RO;
   const skip = { "data-i18n-skip": true };
   const button = (label, attrs = {}, symbol) => el("button", { type: "button", class: "ag-btn", ...attrs }, symbol ? icon(symbol) : null, label);
 
@@ -43,21 +43,67 @@ const AgentPanels = (() => {
     }
   }
 
+  /** Characters that show nothing, or turn the text around them, can make a command look like another one. */
+  const plainly = (text) => String(text ?? "").replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\u2800\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDFFF]/g,
+    (c) => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
+
+  /** What a step waits for: the tool, the command, the file or the question. The server says the same in `asked`. */
+  const asked = (item) => plainly(item.tool || item.args?.command || item.args?.path || item.args?.question || item.name).slice(0, 200);
+
+  /** What happens now, in a few words. */
+  function doing(items) {
+    const item = items.findLast((i) => i.state === "waiting") || items.findLast((i) => i.state === "running") || items.at(-1);
+    if (item?.state === "waiting") return t(item.name === "ask_user" ? "Waiting for your answer" : "Waiting for your OK");
+    if (item?.type === "note" && item.state === "running") return t(item.text);
+    if (item?.type === "tool" && item.state === "running") {
+      const [, verb, target] = headline(item), command = item.name === "run_command";
+      if (command) return t("Running #").replace("#", () => target);
+      return `${item.server ? verb : t(verb)} ${item.server ? target : String(target).split(/[\\/]/).pop()}`.trim();
+    }
+    return t(item?.type === "text" ? "Writing" : "Thinking");
+  }
+
+  /** What was done, counted: "read 4 files, changed 1 file, 1 failed". */
+  function words(items) {
+    const read = new Set(), changed = new Set(), n = { searched: 0, ran: 0, began: 0, used: 0, failed: 0, denied: 0 };
+    for (const i of items) {
+      if (i.type !== "tool" || i.state === "running" || i.state === "waiting") continue;
+      if (i.state === "denied") { n.denied++; continue; }
+      if (i.state === "failed") n.failed++;
+      if (i.name === "read_file") read.add(i.args?.path);
+      else if (i.name === "search" || i.name === "find_files") n.searched++;
+      else if (i.name === "edit_file" || i.name === "write_file") { if (i.state === "done") changed.add(i.args?.path); }
+      else if (i.name === "run_command") n[i.args?.background ? "began" : "ran"]++;
+      else if (!["command_output", "ask_user"].includes(i.name)) n.used++;
+    }
+    return [["read 1 file", "read # files", read.size], ["searched once", "searched # times", n.searched], ["changed 1 file", "changed # files", changed.size],
+      ["ran 1 command", "ran # commands", n.ran], ["started 1 command in the background", "started # commands in the background", n.began],
+      ["used 1 tool", "used # tools", n.used], ["1 failed", "# failed", n.failed], ["1 was not run", "# were not run", n.denied],
+    ].filter((p) => p[2]).map((p) => count(...p)).join(", ");
+  }
+
   const MARK = { done: "check", failed: "error", denied: "close", stopped: "stop" };
+
+  const WANTS = { read_file: "Wants to read", edit_file: "Wants to edit", write_file: "Wants to write", run_command: "Wants to run a command", ask_user: "Question" };
 
   /** @param act (decision, text, more) sends the answer of the user. */
   function tool(item, act, open) {
-    const [symbol, verb, target] = headline(item);
+    let [symbol, verb, target] = headline(item);
     const waiting = item.state === "waiting", running = item.state === "running";
+    // The command stands below, whole.
+    if (waiting) [verb, target] = [WANTS[item.name] || "Wants to use a tool", item.name === "run_command" ? "" : item.server ? `${item.server}: ${item.tool}` : target];
+    target = plainly(target);
     const body = el("div", { class: "ag-body" });
     if (item.name === "run_command") {
+      // Why it asks is what the agent says, and not a promise.
+      if (waiting && item.args.why) body.append(el("p", { class: "ag-note ag-says" }, "The agent says:", el("q", skip, plainly(item.args.why))));
       if (item.unfit) body.append(el("p", { class: "ag-note" }, "This command cannot work in the shell of this computer. The agent was told how to write it, and nothing was run."));
-      body.append(el("pre", { class: "ag-term", tabindex: "0" }, el("span", { class: "cmd", ...skip }, item.args.command || ""), item.output ? `\n${item.output}` : ""));
+      body.append(el("pre", { class: "ag-term", tabindex: "0" }, el("span", { class: "cmd", ...skip }, plainly(item.args.command)), item.output ? `\n${item.output}` : ""));
     } else if (item.name === "ask_user") {
       body.append(el("p", { class: "ag-question", ...skip }, item.args.question || ""));
       if (item.output) body.append(el("p", { class: "ag-answer", ...skip }, item.output));
     } else {
-      if (item.server && Object.keys(item.args || {}).length) body.append(el("pre", { class: "ag-term", tabindex: "0", ...skip }, JSON.stringify(item.args, null, 2)));
+      if (item.server && Object.keys(item.args || {}).length) body.append(el("pre", { class: "ag-term", tabindex: "0", ...skip }, plainly(JSON.stringify(item.args, null, 2))));
       if (item.diff) body.append(diff(item.diff));
       const plain = item.output && !(item.diff && item.state === "done");
       if (plain) body.append(el("pre", { class: "ag-term", tabindex: "0", ...skip }, item.output));
@@ -84,7 +130,7 @@ const AgentPanels = (() => {
     const state = running ? icon("progress_activity", "spin") : waiting ? el("em", {}, item.name === "ask_user" ? "Needs your answer" : "Needs your OK") : item.unfit ? el("small", {}, "Not run") : MARK[item.state] ? icon(MARK[item.state], `is-${item.state}`) : null;
     const time = item.ms > 2000 ? el("small", skip, item.ms > 60000 ? `${Math.floor(item.ms / 60000)}m ${Math.round(item.ms / 1000) % 60}s` : `${Math.round(item.ms / 1000)}s`) : null;
     const node = el("details", { class: "ag-tool", "data-state": item.state, "data-name": item.name },
-      el("summary", {}, icon(symbol), el("span", { class: "what", ...(item.server || item.name === "run_command" ? skip : {}) }, verb), target ? el("code", { title: target }, target) : null, item.diff ? stats(item.diff) : null, el("span", { class: "end" }, time, state)),
+      el("summary", {}, icon(symbol), el("span", { class: "what", ...(!waiting && (item.server || (item.name === "run_command" && item.args.why)) ? skip : {}) }, verb), target ? el("code", { title: target }, target) : null, item.diff ? stats(item.diff) : null, el("span", { class: "end" }, time, state)),
       body);
     node.open = open ?? (waiting || Boolean(item.diff) || item.name === "ask_user" || Boolean(item.images?.length) || (running && item.name === "run_command"));
     if (!body.childNodes.length) node.classList.add("bare");
@@ -219,5 +265,13 @@ const AgentPanels = (() => {
     load().catch((e) => { list.replaceChildren(el("p", { class: "bad" }, e.message)); });
   }
 
-  return { tool, plan, stats, button, pickFolder, extensions, dialog };
+  /** The keys, for people who like to stay on them. */
+  function shortcuts() {
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform), ctrl = mac ? "⌘" : "Ctrl", shift = mac ? "⇧" : "Shift", alt = mac ? "⌥" : "Alt";
+    const all = [["New chat", ctrl, shift, "O"], ["Search chats", ctrl, "K"], ["Chat above or below", alt, "↑ ↓"], ["Rename a chat", "F2"], ["Show or hide the chats", ctrl, "B"], ["Enhance prompt", ctrl, shift, "E"],
+      ["New line", shift, "Enter"], ["Edit your last message", "↑"], ["Commands and skills", "/"], ["Name a file", "@"], ["Stop the agent", "Esc"], ["Keyboard shortcuts", ctrl, "/"]];
+    dialog("Keyboard shortcuts", "small", el("dl", { class: "ag-keys" }, all.flatMap(([label, ...keys]) => [el("dt", {}, label), el("dd", skip, keys.map((k) => el("kbd", skip, k)))])));
+  }
+
+  return { headline, asked, doing, words, tool, plan, stats, button, pickFolder, extensions, dialog, shortcuts };
 })();

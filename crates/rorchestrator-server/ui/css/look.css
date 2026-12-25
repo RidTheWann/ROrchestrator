@@ -19,6 +19,7 @@
 .mini>.material-symbols-outlined{font-size:22px;color:var(--color-text-muted)}
 .upload .mini,.pets .mini{background:var(--color-surface-2)}
 .wall-none .mini{background:var(--color-bg)}
+.wall-glow .mini{background:radial-gradient(6rem 4.5rem at 0 0,var(--light-a),#0000),radial-gradient(5rem 4rem at 100% 0,var(--light-b),#0000),radial-gradient(6rem 4rem at 70% 100%,var(--light-c),#0000),var(--light-base)}
 .upload .mini{border-style:dashed}
 .upload:hover .mini{border-color:var(--accent)}
 .wall:has(:checked) .mini{outline:2.5px solid var(--color-text-main);outline-offset:3px}

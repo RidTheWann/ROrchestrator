@@ -24,15 +24,18 @@ See [what is covered and what is not](crates/README.md) before switching an exis
 
 | Menu | What is there |
 |---|---|
-| **Chat** | Agent Chat, the first page |
+| **Chat** | Agent Chat, the first page of the desktop program |
 | **Connect** | your AI accounts, the address and keys for your apps, and the setup of the apps on this computer |
 | **Models** | combos, and services for pictures, sound and search. Running a test there sends your input to the service and can cost money. |
 | **Usage** | what was sent, the limits of each account, and Token Saver |
 | **Tools** | skills, proxies and the log of the server |
 | **Settings** | the way to the first answer, language, security, network and looks |
 
-It starts plain, in black and white. Under **Appearance** (the palette icon) you can choose colours, a drawing or your own
-picture as wallpaper, a pet, and how much effect your computer should draw. The choice is saved with the settings, so the
+In the browser it opens with **Usage**, where you see how everything is doing. The desktop program opens **Chat**. The pages
+are the same. In **Chat** the menu stands below the list of chats, and both can be hidden, so that only the conversation is left.
+
+It starts in black and white, with a soft light behind the menu and the chats. Under **Appearance** (the palette icon) you
+can turn that off, or choose colours, a drawing or your own picture as wallpaper, a pet, and how much effect your computer should draw. The choice is saved with the settings, so the
 desktop program looks the same. A picture is made smaller in the browser, stays on your computer, and is only shown to
 somebody who has signed in. All forms also work without JavaScript.
 
@@ -98,11 +101,19 @@ its diff or output. The model needs to support tools. Without a folder it only a
 | Ask first | Reads. Every change and command waits for your yes. |
 | Accept edits | Reads and changes files. Commands wait. |
 | Full access | Everything except steps that are hard to undo, such as deleting folders or `git push`. |
+| Ultra access | Everything. It never asks for permission. |
 
-In every mode it asks before it reads files that look like secrets, such as `.env`, and before it changes
-files that control other programs, such as `.git` or `.mcp.json`. File tools stay in the working folder.
+In every mode but Ultra access it asks before it reads files that look like secrets, such as `.env`, and before it
+changes files that control other programs, such as `.git` or `.mcp.json`. File tools stay in the working folder.
 Commands run with your rights and can reach further, so use Full access only with content you trust.
-**Undo** puts back the files of a request. It does not undo what commands did.
+
+> **Ultra access** deletes, overwrites, uploads and reads secrets without a word. The text of a file, a web page or a tool
+> can lead the agent to do that. Use it only where nothing can be lost, such as a copy of the project or a virtual machine.
+
+**Undo** puts back the files of a request. Under each message that you sent there are two more buttons: one to **edit** it
+and send it again, and one to **go back** to before it. What came after leaves the chat, and the files that the agent
+changed since can be put back with it. If a file was changed by something else in the meantime, nothing happens and it says
+which one. None of these undoes what commands did.
 
 - **Enhance** (Ctrl+Shift+E) rewrites your draft before you send it. It uses the names of your files, your
   commands and your AGENTS.md or CLAUDE.md, lists what it assumed and asks what only you can answer. It then
@@ -118,13 +129,16 @@ Commands run with your rights and can reach further, so use Full access only wit
   PowerShell, goes back to the model with the right one before you are asked, and errors that come from the
   computer are explained. It permits nothing: every command still follows the mode. It is a part of Agent Chat
   with nothing to install; the switch is under **Settings → Agent Chat**.
+- Chats are grouped by project, and those that need you are on top. The question of another chat also shows above
+  the composer, where you can answer it for this one step. **Steps** shows all that the agent did on one line; a click
+  goes there. Ctrl+/ lists the keyboard shortcuts.
 - Type `/` for commands and skills and `@` for files. Attach text files and pictures, or drop them on the page.
   A message sent during work is read at the next step. Esc stops.
 
 Files, commands, skills and MCP servers are only for a user on the computer of the server. On another
 computer Agent Chat is a plain chat. The conversation, including files the agent reads, goes to the provider
-of the selected model. Chats are saved in `DATA_DIR/agent` until you delete them with the button
-on each one in the list.
+of the selected model. Chats are saved in `DATA_DIR/agent` until you delete them from the menu (⋯)
+of each one in the list.
 
 ## Run the server
 
