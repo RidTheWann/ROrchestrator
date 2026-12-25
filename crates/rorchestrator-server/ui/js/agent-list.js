@@ -31,9 +31,14 @@ const AgentList = (() => {
   }
 
   /** A chat as it is now, without staying connected to it. */
-  async function peek(id) {
+  async function peek(id, far) {
     const enough = new AbortController();
     try {
+      if (far) {
+        const { events: [all] } = await api(`/api/agent/threads/${id}/next`);
+        // It comes over the air, so it is read less often.
+        return { ...all, size: JSON.stringify(all).length * 5 };
+      }
       const res = await fetch(`/api/agent/threads/${id}/events`, { credentials: "same-origin", signal: enough.signal });
       if (!res.ok) return null;
       const reader = res.body.getReader(), decoder = new TextDecoder(), pieces = [];
@@ -71,7 +76,7 @@ const AgentList = (() => {
    * @param go (id or null, folder) opens a chat, or a new one
    * @param call (text) for somebody who looks elsewhere
    */
-  function open({ app, dock, local, store, now, go, call, renamed, deleted }) {
+  function open({ app, dock, local, far, store, now, go, call, renamed, deleted }) {
     const nav = $(".agent-recent", app), search = $(".agent-search", app);
     const read = (key, other) => { try { return JSON.parse(store.get(key)) ?? other; } catch { return other; } };
     const folds = read("folds", []), closed = new Set(Array.isArray(folds) ? folds : []);
@@ -193,7 +198,7 @@ const AgentList = (() => {
     async function peeks(want) {
       for (const c of want) {
         if (document.hidden) return;
-        const data = await peek(c.id);
+        const data = await peek(c.id, far);
         // One that cannot be read is not asked again until it changes.
         known.set(c.id, data ? judge(data, c.updated) : { busy: false, updated: c.updated, at: Date.now(), rest: MINUTE, waiting: [], end: "done", doing: "", did: "" });
       }
@@ -413,7 +418,7 @@ const AgentList = (() => {
         const to = at + (e.key === "ArrowDown" ? 1 : -1);
         (to < 0 ? search : all[Math.min(to, all.length - 1)]).focus();
       } else if (id && e.key === "F2") { e.preventDefault(); rename(id); }
-      else if (id && e.key === "Delete") { e.preventDefault(); remove(id); }
+      else if (id && e.key === "Delete" && !far) { e.preventDefault(); remove(id); }
     });
 
     const chat = (id) => threads.find((c) => c.id === id);
@@ -423,7 +428,7 @@ const AgentList = (() => {
       menued?.remove();
       const entry = (symbol, label, run, className = "") => el("button", { type: "button", role: "menuitem", class: className, onclick: () => { box.hidePopover(); run(); } }, icon(symbol), el("span", {}, label));
       const box = menued = el("div", { class: "ag-menu", role: "menu", popover: "auto", "aria-label": "Rename or delete" },
-        entry("edit", "Rename", () => rename(id)), entry("delete", "Delete chat", () => remove(id), "bad"));
+        entry("edit", "Rename", () => rename(id)), far ? "" : entry("delete", "Delete chat", () => remove(id), "bad"));
       document.body.append(box);
       box.showPopover();
       const place = button.getBoundingClientRect(), x = at?.clientX || place.right - box.offsetWidth, y = at?.clientY || place.bottom + 4;

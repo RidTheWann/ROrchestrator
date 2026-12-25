@@ -238,6 +238,7 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
                 query: Form::new(),
                 dark: c.dark,
                 local: c.local,
+                device: None,
             };
             ctx.headers.insert(
                 "x-9r-password",

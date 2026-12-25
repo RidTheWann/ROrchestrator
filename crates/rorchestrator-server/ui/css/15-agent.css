@@ -120,13 +120,15 @@ body:has(>.scene:not(.glow)) .agent-main:has(.agent-welcome){background:none;box
 /* A picture can be of any colour, so the words get a ground of their own. */
 body:has(>.photo) :is(.agent-main:has(.agent-welcome)>header,.agent-turns>.agent-welcome){background:color-mix(in srgb,var(--sheet) 90%,transparent)}
 body:has(>.photo) .agent-turns>.agent-welcome{padding:1.6rem;border-radius:24px}
-.agent-main>header{display:flex;align-items:center;gap:.5rem;height:3.4rem;flex:none;padding:0 .75rem 0 .7rem}
+.agent-main>header{container:head/inline-size;display:flex;align-items:center;gap:.5rem;height:3.4rem;flex:none;padding:0 .75rem 0 .7rem}
 .agent-title{flex:1;min-width:0}
 .agent-title>*{display:block;font-weight:600;letter-spacing:-.005em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .agent-title>.agent-where{display:none;font-size:.72rem;font-weight:400;line-height:1.2;color:var(--color-text-muted)}
 .agent-tools{display:flex;align-items:center;gap:.35rem}
 .agent-tools .ag-btn{border-color:transparent;background:none;color:var(--color-text-muted);padding:0 .6rem}
 .agent-tools .ag-btn:is(:hover,[aria-pressed=true]){background:var(--soft);color:var(--color-text-main)}
+/* With little room their signs are enough. */
+@container head (max-width:720px){.agent-tools .ag-btn{font-size:0;gap:0;padding:0 .5rem}}
 .ag-meter{display:inline-flex;align-items:center;gap:.4rem;margin-right:.3rem;font-size:.75rem;color:var(--color-text-muted);font-variant-numeric:tabular-nums}
 .ag-meter i{width:15px;height:15px;border-radius:50%;background:conic-gradient(var(--accent) var(--part),var(--color-surface-3) 0);mask:radial-gradient(circle,#0000 4px,#000 4.5px)}
 /* With scripts, a chat is deleted from its menu. */
@@ -299,6 +301,12 @@ body:has(>.photo) .agent-turns>.agent-welcome{padding:1.6rem;border-radius:24px}
 .ag-error{display:flex;align-items:flex-start;gap:.6rem;padding:.7rem .9rem;border:1px solid #d4412a66;border-radius:10px;background:#d4412a14;color:var(--bad)}
 .ag-error p{flex:1;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
 .ag-note-line{display:flex;align-items:center;gap:.5rem;font-size:.8rem;color:var(--color-text-muted)}
+.ag-proof{display:flex;gap:.65rem;padding:.7rem .9rem;border:1px solid var(--line);border-radius:14px;font-size:.84rem}
+.ag-proof>.material-symbols-outlined{margin-top:.1rem;color:var(--color-text-muted)}
+.ag-proof ul{margin:.25rem 0 0;padding-left:1.1rem;list-style:disc;color:var(--color-text-muted)}
+.ag-proof code{color:var(--color-text-main);overflow-wrap:anywhere}
+/* An answer that did not hold: the corrected one follows. */
+.ag-text.was{opacity:.6}
 .ag-foot{display:flex;align-items:flex-start;gap:.5rem;flex-wrap:wrap}
 .ag-foot>small{align-self:center}
 .ag-changes{flex:1 1 100%;min-width:0;border:1px solid var(--line);border-radius:14px;font-size:.84rem}
@@ -477,7 +485,6 @@ body:has(>.photo) .agent-turns>.agent-welcome{padding:1.6rem;border-radius:24px}
 @media(max-width:560px){
  .agent-main>header{padding:0 .4rem 0 .45rem}
  .agent-tools{gap:.1rem}
- .agent-tools .ag-btn{font-size:0;gap:0;padding:0 .5rem}
  /* One row: what is seldom changed shows its sign only. */
  .ag-chip>span{display:none}
  .ag-chip{flex:none;min-width:0;padding:0 .45rem}
@@ -500,11 +507,11 @@ body:has(>.photo) .agent-turns>.agent-welcome{padding:1.6rem;border-radius:24px}
  .agent-welcome h2{font-size:1.4rem}
  .agent-title>.agent-where{display:block}
 }
-.agent-app .spin{animation:none}
+:is(.agent-app,.ag-dialog) .spin{animation:none}
 @media(prefers-reduced-motion:no-preference){
  html:not([data-effects=off]){
   & .agent-side{transition:transform .2s cubic-bezier(.2,.8,.3,1)}
-  & .agent-app .spin{animation:spin 1.2s linear infinite}
+  & :is(.agent-app,.ag-dialog) .spin{animation:spin 1.2s linear infinite}
   & .agent-app .busy{animation:ag-pulse 1.4s ease-in-out infinite}
   /* In steps, so that a chat that works for an hour does not keep the computer busy. */
   & .ag-ring[data-state=work] svg{animation:spin 2.4s steps(30) infinite}

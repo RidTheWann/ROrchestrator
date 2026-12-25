@@ -19,7 +19,7 @@ use tokio::process::Child;
 use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
-const HEALTH: Health =
+pub const HEALTH: Health =
     Health { fetch: Duration::from_secs(5), dns: Duration::from_secs(2), total: Duration::from_secs(60) };
 const REGISTER: Duration = Duration::from_secs(15);
 /// The answer of an enable whose process was ended by a newer one or a disable.

@@ -1,0 +1,38 @@
+/* Remote control: the dialog on this computer, and Agent Chat on a phone that was paired. */
+.ag-remote{display:grid;gap:.85rem;overflow:auto;scrollbar-width:thin;flex:0 1 auto!important}
+.ag-remote>*{margin:0}
+.ag-remote .ag-note{margin:0}
+.ag-points,.ag-first ul{display:grid;gap:.6rem;margin:0;padding:0;list-style:none}
+:is(.ag-points,.ag-first) li{display:flex;gap:.65rem;line-height:1.45}
+:is(.ag-points,.ag-first) li>.material-symbols-outlined{margin-top:.15rem;color:var(--color-text-muted)}
+.ag-first{display:grid;gap:.6rem;padding:.85rem 1rem;border-radius:14px;background:var(--color-surface-2)}
+.ag-first a{text-decoration:underline;text-underline-offset:.2em}
+.ag-scan{position:relative;justify-self:center;display:grid;place-items:center;width:min(15rem,70vw);aspect-ratio:1;padding:.5rem;border:1px solid var(--color-border);border-radius:18px;background:#fff}
+.ag-scan>svg:not(.material-symbols-outlined){width:100%;height:100%;fill:#000;shape-rendering:crispEdges}
+.ag-scan:focus{outline:none}
+.ag-scan.old>svg:not(.material-symbols-outlined){opacity:.07}
+.ag-scan>.ag-btn{position:absolute}
+.ag-remote ol{display:grid;gap:.25rem;margin:0;padding-left:1.3rem;list-style:decimal;line-height:1.5}
+.ag-devices{display:grid;gap:.5rem;margin:0;padding:0;list-style:none}
+.ag-devices li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.4rem .7rem;padding:.6rem .7rem;border:1px solid var(--color-border);border-radius:13px}
+.ag-devices strong{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-devices small{font-size:.78rem;color:var(--color-text-muted)}
+.ag-devices .good{color:var(--good)}.ag-devices .bad,.ag-trouble{color:var(--bad)}
+.ag-remote .ag-more{padding:0;font-size:inherit;color:var(--color-text-main);text-decoration:underline;text-underline-offset:.2em;cursor:pointer}
+.ag-trouble details{margin-top:.3rem;font-size:.76rem;color:var(--color-text-muted)}
+.ag-trouble summary{cursor:pointer}
+.ag-trouble{display:flex;gap:.55rem;font-size:.84rem;overflow-wrap:anywhere}
+.ag-remote footer .ag-btn{min-height:2.2rem}
+.gate [role=alert]{color:var(--color-danger,#c0392b);font-size:.86rem}
+/* The button says that a way in is open. */
+.agent-tools .ag-btn[data-on]{position:relative;color:var(--color-text-main)}
+.agent-tools .ag-btn[data-on]:after{content:"";position:absolute;left:1.35rem;top:.4rem;width:6px;height:6px;border-radius:50%;background:var(--good);box-shadow:0 0 0 2px var(--sheet)}
+/* On a paired device: where the work is done, and the way out. */
+.agent-far{display:flex;align-items:center;gap:.55rem;min-width:0;height:2.5rem;padding:0 .6rem;font-size:.845rem;color:var(--color-text-muted)}
+.agent-far>span:not(.material-symbols-outlined){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-side:has(.agent-far) .agent-own{position:static;margin-left:auto}
+.agent-base:has(.agent-far){display:flex;align-items:center}
+.ag-lost{display:flex;align-items:center;gap:.6rem;margin-bottom:.5rem;padding:.6rem .8rem;border:1px solid var(--color-border);border-radius:14px;background:var(--color-surface);font-size:.84rem}
+.ag-lost[hidden]{display:none}
+/* A finger has no keys. */
+@media(hover:none){.ag-live>small,.agent-app[data-far] .ag-help{display:none}}

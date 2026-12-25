@@ -71,7 +71,7 @@ fn home_of(path: &str) -> &str {
 }
 
 /// Puts values in place of `@@NAME@@`. The same text inside a value stays as it is.
-fn fill(template: &str, values: &[(&str, &str)]) -> String {
+pub(super) fn fill(template: &str, values: &[(&str, &str)]) -> String {
     let part = |(n, text)| match values.iter().find(|(name, _)| n % 2 == 1 && *name == text) {
         Some((_, value)) => *value,
         None => text,

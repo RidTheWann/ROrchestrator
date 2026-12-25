@@ -3,6 +3,7 @@
 mod actions;
 mod agent;
 mod locale;
+pub(crate) use locale::wanted;
 mod look;
 mod pages;
 mod shell;
@@ -38,6 +39,8 @@ struct Context {
     query: Form,
     /// The user sits at this computer.
     local: bool,
+    /// A phone that was paired asks for Agent Chat, see `crate::agent::remote`.
+    device: Option<crate::agent::remote::Device>,
 }
 /// The body of a form, or `None` when it is larger than `most`. The rest of it is still read
 /// and dropped: a browser that cannot finish sending reports a broken connection, not our answer.
@@ -306,7 +309,7 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
     }
     if !matches!(
         path.as_str(),
-        "/login" | "/callback" | "/landing" | "/dashboard"
+        "/login" | "/callback" | "/landing" | "/dashboard" | "/remote"
     ) && !path.starts_with("/dashboard/")
     {
         return StatusCode::NOT_FOUND.into_response();
@@ -332,8 +335,12 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
         path,
         dark,
         local,
+        device: req.extensions().get().cloned(),
     };
     let post = req.method() == Method::POST;
+    if post && c.path == "/remote" {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
     if post {
         let origin = c.headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
         let form = c.headers.get(header::CONTENT_TYPE).is_some_and(|v| {
@@ -391,6 +398,7 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
             .await
             .unwrap_or_else(|e| c.notice(&e, false)),
         "/landing" => pages::landing(&c),
+        "/remote" => agent::entrance(&c),
         _ => pages::render(&c)
             .await
             .unwrap_or_else(|e| c.notice(&e, false)),

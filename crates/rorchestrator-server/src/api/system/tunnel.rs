@@ -180,7 +180,7 @@ pub fn reachable(seen: &'static Mutex<Seen>, url: &str, limits: Health) -> Value
 
 /// Settings can be changed by a request, so an address from there could lead this server to
 /// another computer of the network. Only names of the tunnel services are looked at.
-fn is_tunnel_address(url: &str) -> bool {
+pub fn is_tunnel_address(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| {
         let host = u.host_str().unwrap_or_default();
         u.scheme() == "https"

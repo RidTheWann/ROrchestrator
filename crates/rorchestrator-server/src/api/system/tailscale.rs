@@ -172,6 +172,17 @@ async fn funnel_url() -> Option<String> {
     (!name.is_empty()).then(|| format!("https://{name}"))
 }
 
+/// Where the funnel is open, as Tailscale itself says. Asked again after ten seconds.
+pub async fn open_at() -> Option<String> {
+    static KNOWN: LazyLock<tokio::sync::Mutex<(i64, Option<String>)>> = LazyLock::new(Default::default);
+    let mut known = KNOWN.lock().await;
+    if now_ms() - known.0 > 10_000 {
+        let url = if funnel_open().await == Some(true) { funnel_url().await } else { None };
+        *known = (now_ms(), url);
+    }
+    known.1.clone()
+}
+
 // ---- the sudo password ----
 
 /// The password saved for the MITM server (`loadEncryptedPassword`), or `""`.

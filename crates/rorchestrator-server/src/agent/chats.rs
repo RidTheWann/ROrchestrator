@@ -68,6 +68,8 @@ pub struct Live {
     pub busy: bool,
     pub stop: Arc<Notify>,
     pub queue: Vec<Input>,
+    /// [`super::Message::once`] of the last message.
+    pub once: String,
     pub waiting: HashMap<String, oneshot::Sender<Answer>>,
     /// What the user has allowed for the rest of the chat.
     pub always: Vec<String>,
@@ -99,11 +101,11 @@ pub fn valid_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
-fn read(path: PathBuf) -> Value {
+pub(super) fn read(path: PathBuf) -> Value {
     std::fs::read(path).ok().and_then(|b| jsval::parse_body(&b)).unwrap_or_default()
 }
 
-fn write(path: PathBuf, value: &Value) {
+pub(super) fn write(path: PathBuf, value: &Value) {
     // Nobody else on this computer reads along.
     #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|d| !d.exists()) {
@@ -228,6 +230,7 @@ impl Chat {
             busy: false,
             stop: Arc::default(),
             queue: Vec::new(),
+            once: String::new(),
             waiting: HashMap::new(),
             always: Vec::new(),
             seen: Seen::new(),

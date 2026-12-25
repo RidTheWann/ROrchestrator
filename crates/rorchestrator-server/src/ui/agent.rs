@@ -1,7 +1,7 @@
 //! Agent Chat. The page works without scripts as a plain chat; `ui/js/agent*.js` makes it
 //! the coding agent of `crate::agent`. The browser and the desktop program show the same page.
 use super::*;
-use crate::agent::{self, COOKIE, Message, Who};
+use crate::agent::{self, COOKIE, Message, Who, remote};
 use std::fmt::Write;
 
 const PATH: &str = "/dashboard/agent";
@@ -16,6 +16,9 @@ const MODES: [(&str, &str, &str); 5] = [
 ];
 
 fn who(c: &Context, headers: &HeaderMap) -> Result<Who> {
+    if let Some(device) = &c.device {
+        return Ok(device.who());
+    }
     agent::who(headers, c.local).ok_or_else(|| "Reopen Agent Chat to start a new session".into())
 }
 
@@ -197,11 +200,22 @@ fn history(who: &Who, current: &str) -> String {
 const SHOWN: usize = 6;
 
 /// What stands in the middle before the first message.
-fn start() -> String {
-    format!(
-        r#"<div class="agent-welcome">{}<h2>What are we working on?</h2><p>Describe it in your own words. Pick any model, or a <a href="/dashboard/combos">combo</a> to bring several into one chat.</p></div>"#,
-        shell::mark()
-    )
+fn start(here: bool) -> String {
+    let words = if here {
+        r#"Describe it in your own words. Pick any model, or a <a href="/dashboard/combos">combo</a> to bring several into one chat."#
+    } else {
+        "Describe it in your own words. The work is done on your computer."
+    };
+    format!(r#"<div class="agent-welcome">{}<h2>What are we working on?</h2><p>{words}</p></div>"#, shell::mark())
+}
+
+/// Where the code of the remote control leads. The code stands behind the `#`, so only the script
+/// of the page sees it (`ui/js/agent-remote.js`).
+pub(super) fn entrance(c: &Context) -> Response {
+    let paired = if c.device.is_some() { " data-paired" } else { "" };
+    let html = shell::fill(include_str!("../../ui/html/remote.html"), &[("SCENE", &look::Look::load().scene(true, false)), ("PAIRED", paired)]);
+    let lang = c.spoken();
+    document("Remote control", &locale::in_language(lang, html), c.theme(), lang)
 }
 
 #[test]
@@ -229,8 +243,11 @@ fn a_waiting_chat_says_what_it_waits_for() {
 
 async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Response> {
     let current = c.query.get("thread").map(String::as_str).unwrap_or_default();
+    let device = who.device.as_ref();
     let chat = match current {
         "" => Value::Null,
+        // It gets no page of the dashboard, not even one with an error.
+        id if device.is_some() && agent::transcript(who, id).is_none() => return Ok(Redirect::to(PATH).into_response()),
         id => agent::transcript(who, id).ok_or("This chat does not exist any more, or belongs to somebody else.")?,
     };
     let thread = if current.is_empty() { jsval::env::uuid() } else { current.to_owned() };
@@ -238,35 +255,41 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
     let look = look::Look::load();
     let (mode_icon, next) = if c.dark { ("light_mode", "light") } else { ("dark_mode", "dark") };
     let theme = if current.is_empty() { String::new() } else { format!("&thread={current}") };
-    let config = json!({"thread": thread, "saved": !current.is_empty(), "local": who.local, "folder": chat.at("folder"), "mode": chat.at("mode").non_empty().unwrap_or("ask")});
+    let config = json!({"thread": thread, "saved": !current.is_empty(), "local": who.local, "browser": who.here() && crate::ON_BROWSER.get().is_some(),
+        "remote": if who.here() { Value::Bool(remote::is_on()) } else { Value::Null }, "far": device.is_some(), "folder": chat.at("folder"), "mode": chat.at("mode").non_empty().unwrap_or("ask")});
     let items = chat.at("items").items();
     let title = chat.at("title").non_empty().map_or_else(|| "New chat".to_string(), esc);
+    let theme_button = format!(r#"<a class="agent-icon" id="theme-toggle" href="?theme={next}{theme}" aria-label="Switch to {next} mode" title="Switch to {next} mode">{}</a>"#, icon(mode_icon));
+    let base = if device.is_some() {
+        let name = hostname::get().unwrap_or_default().to_string_lossy().into_owned();
+        format!(r#"<span class="agent-far" title="The work is done on this computer">{}<span data-i18n-skip>{}</span></span><div class="agent-own">{theme_button}<button type="button" class="agent-icon" id="agent-leave" aria-label="Disconnect this device" title="Disconnect this device">{}</button></div>"#, icon("computer"), esc(&name), icon("link_off"))
+    } else {
+        format!(r#"{}<div class="agent-own">{theme_button}<button type="button" class="agent-icon" popovertarget="look" aria-haspopup="dialog" aria-label="Appearance" title="Appearance">{}</button></div>"#, shell::places(PATH), icon("palette"))
+    };
     let mut html = format!(
-        r##"{scene}<div class="agent-app" data-config="{config}"><a class="agent-scrim" href="#" tabindex="-1" aria-label="Close sidebar"></a>
+        r##"{scene}<div class="agent-app" data-config="{config}"{far}><a class="agent-scrim" href="#" tabindex="-1" aria-label="Close sidebar"></a>
         <aside class="agent-side" id="agent-side" aria-label="Chat history">
         <div class="agent-brand">{mark}<strong>Chats</strong><a class="agent-new" href="{PATH}">{add}New chat</a></div>
         <input class="agent-search" type="search" aria-label="Search chats" placeholder="Search chats">
         <nav class="agent-recent" aria-label="Recent chats">{chats}</nav>
-        <div class="agent-base">{places}<div class="agent-own"><a class="agent-icon" id="theme-toggle" href="?theme={next}{theme}" aria-label="Switch to {next} mode" title="Switch to {next} mode">{theme_icon}</a><button type="button" class="agent-icon" popovertarget="look" aria-haspopup="dialog" aria-label="Appearance" title="Appearance">{palette}</button></div></div>
+        <div class="agent-base">{base}</div>
         </aside>
         <main class="agent-main"><header><a class="agent-icon" id="agent-toggle" href="#agent-side" aria-label="Toggle sidebar" title="Toggle sidebar (Ctrl+B)">{menu}</a><a class="agent-icon agent-again" href="{PATH}" aria-label="New chat" title="New chat">{add}</a><div class="agent-title"><h1>{title}</h1></div><div class="agent-tools"></div>"##,
         config = esc(&config.to_string()),
-        theme_icon = icon(mode_icon),
+        far = if device.is_some() { " data-far" } else { "" },
         add = icon("add"),
-        palette = icon("palette"),
         scene = look.scene(items.is_empty(), true),
         menu = icon("menu"),
         chats = history(who, current),
         mark = shell::mark(),
-        places = shell::places(PATH),
     );
-    if !current.is_empty() {
+    if !current.is_empty() && device.is_none() {
         write!(html, r#"<details class="agent-delete"><summary class="agent-icon" aria-label="Delete chat" title="Delete chat">{}</summary>
         <form method="post"><p>Delete this chat?</p><input type="hidden" name="action" value="delete-agent"><input type="hidden" name="id" value="{current}"><button name="confirmed" value="yes">Confirm deletion</button></form></details>"#, icon("delete")).unwrap();
     }
     html += "</header>";
     if items.is_empty() {
-        write!(html, r#"<div class="agent-turns">{}</div>"#, start()).unwrap();
+        write!(html, r#"<div class="agent-turns">{}</div>"#, start(device.is_none())).unwrap();
     } else {
         html += r#"<div class="agent-turns" role="log" aria-label="Conversation" tabindex="0"><div>"#;
         for item in items {
@@ -308,11 +331,14 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
         html += "</select>";
     }
     if crate::settings().is_some_and(|s| s.at("requireApiKey").truthy()) {
-        let all = c.get("/api/keys").await?;
+        // A paired device gets the names here, and never the keys or the route that has them.
+        let all = if device.is_some() { json!({"keys": rorchestrator_db::api_keys::get_api_keys().map_err(|e| e.to_string())?}) } else { c.get("/api/keys").await? };
         let keys: Vec<_> = all.at("keys").items().iter().filter(|k| k.at("isActive").truthy()).collect();
         if let [only] = keys[..] {
             // Nothing to choose.
             write!(html, r#"<input type="hidden" name="key_id" value="{}">"#, esc(only.at("id").text())).unwrap();
+        } else if keys.is_empty() && device.is_some() {
+            html += r#"<span class="agent-key">Create an API key on the computer first</span>"#;
         } else if keys.is_empty() {
             html += r#"<a class="agent-key" href="/dashboard/endpoint">Create an API key first</a>"#;
         } else {
@@ -326,10 +352,16 @@ async fn page(c: &Context, who: &Who, retry: Option<(&Form, &str)>) -> Result<Re
     }
     write!(html, r#"<button type="submit" class="agent-send" aria-label="Send" title="Send">{}</button></div></div></form></main></div>"#, icon("arrow_upward")).unwrap();
     // For a new chat that starts without loading the page again.
-    write!(html, r#"<template id="agent-start">{}</template>"#, start()).unwrap();
+    write!(html, r#"<template id="agent-start">{}</template>"#, start(device.is_none())).unwrap();
     html += &look.pet();
-    html += &shell::look_dialog(&look, c.theme());
-    Ok(document("Agent Chat", &c.localized(html), c.theme(), c.language()))
+    if device.is_none() {
+        html += &shell::look_dialog(&look, c.theme());
+    }
+    let mut res = document("Agent Chat", &c.localized(html), c.theme(), c.language());
+    if device.is_some() {
+        remote::renew(&mut res, &c.headers);
+    }
+    Ok(res)
 }
 
 /// The form of a page without scripts: a message, and the whole answer.
@@ -369,6 +401,7 @@ pub(super) async fn submit(c: &Context, fields: &Form) -> Result<Response> {
         mode: "plan".into(),
         folder: None,
         instead: None,
+        once: String::new(),
     };
     match agent::accept(&who, message).await {
         Ok(working) => {

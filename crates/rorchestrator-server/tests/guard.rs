@@ -42,7 +42,7 @@ fn rust_decision(t: &Table, path: &str, client: &Client, mut h: HeaderMap, setti
     let cli_token = client_ip::first(&h, "x-9r-cli-token").is_some_and(|x| x == t.cli);
     client_ip::sanitize(&mut h, cli_token);
     let session = cookie(&h).and_then(|token| rorchestrator_server::auth::verify_token(b"oracle-secret", &token)).is_some();
-    let request = guard::Request { route: &route, query, headers: &h, client, session, cli_token };
+    let request = guard::Request { route: &route, query, headers: &h, client, session, cli_token, device: false };
     match guard::decide(&request, || Some(settings.clone()).filter(|s| !s.is_null()), |k| k == "sk-valid") {
         Decision::Allow => "next".into(),
         Decision::Redirect(to) => to.into(),

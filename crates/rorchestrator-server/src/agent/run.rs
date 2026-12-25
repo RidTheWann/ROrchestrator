@@ -5,7 +5,7 @@ use super::extensions::{self, Catalog};
 use super::mcp::{self, Connection};
 use super::rgecosystem::{self, Help};
 use super::tools::{self, Done, Permit};
-use super::{enhance, files, first_line};
+use super::{enhance, files, first_line, proof};
 use crate::api::system::process::{command, output, which};
 use crate::chat::handler;
 use bytes::Bytes;
@@ -25,6 +25,7 @@ const SYSTEM: &str = include_str!("system.md");
 /// What this program says to the model in the name of the user begins with one of these.
 const SUMMARY: &str = "[Summary of the conversation so far]";
 const PICTURES: &str = "[Pictures that the tools returned]";
+const CHECKED: &str = "[Check of your answer by ROrchestrator, not by the user]";
 const UNDONE: &str = "[The user has undone the file changes you made for this request. The files are as they were before it.]";
 /// What the user sees after a summary.
 const SUMMARIZED: &str = "The earlier conversation was summarized to make room.";
@@ -253,8 +254,7 @@ async fn compact(chat: &Chat, model: &str, key: Option<&str>, extra: usize, now:
     if now || size(&messages) + extra >= most * 8 / 10 {
         let i = chat.push(json!({"type": "note", "text": "Summarizing the earlier conversation…", "state": "running"}));
         complete(&mut messages);
-        let last = messages.iter().rposition(|m| m.at("role").eq_str("user") && m.at("content").is_string());
-        let last = last.map(|i| messages[i].clone());
+        let last = last_request(&messages);
         let mut question = messages;
         question.push(json!({"role": "user", "content": "Write a handover for a colleague who continues this conversation without seeing it. Include: what the user wants, in their own words where they matter; decisions and preferences; what was done, with file paths; the state of the work, including checks and failures; what is next. Facts only, no introduction."}));
         // It must fit itself.
@@ -280,6 +280,18 @@ async fn compact(chat: &Chat, model: &str, key: Option<&str>, extra: usize, now:
     }
     chat.with(|l| l.thread.messages = messages);
     Ok(())
+}
+
+/// What the model still has to work on, word for word.
+fn last_request(messages: &[Value]) -> Vec<Value> {
+    let mut last: Vec<Value> = messages.iter().rfind(|m| is_from_user(m) && m.at("content").is_string()).cloned().into_iter().collect();
+    // An answer that is about to be corrected.
+    if let [.., answer, check] = messages
+        && words(check).starts_with(CHECKED)
+    {
+        last.extend([answer.clone(), check.clone()]);
+    }
+    last
 }
 
 /// Puts waiting messages of the user into the chat.
@@ -310,6 +322,9 @@ fn take_queue(chat: &Chat) -> bool {
                 l.thread.told.push((i, text));
             }
         });
+    }
+    if any {
+        chat.tell();
     }
     any
 }
@@ -400,6 +415,9 @@ pub fn summarize(chat: &Chat, local: bool) -> Result<JoinHandle<Result<(), Strin
 
 async fn work(chat: &Chat, local: bool) -> Result<(), String> {
     take_queue(chat);
+    // The request that this is about, also when it is tried again.
+    let request = || chat.with(|l| l.thread.items.iter().rposition(is_user).unwrap_or(0));
+    let mut from = request();
     chat.save();
     let (folder, model, key_id) = chat.with(|l| (l.thread.folder.clone().filter(|_| local), l.thread.model.clone(), l.thread.key_id.clone()));
     if let Some(f) = folder.as_ref().filter(|f| !f.is_dir()) {
@@ -418,8 +436,13 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
         .filter_map(|(s, made)| made.inspect_err(|e| { chat.push(json!({"type": "note", "text": format!("MCP server {} is not available: {e}", s.name)})); }).ok())
         .collect();
 
+    let known = || folder.as_deref().map(proof::packages).unwrap_or_default();
+    let (mut packages, mut corrected) = (known(), false);
     for _ in 0..MAX_STEPS {
-        take_queue(chat);
+        // What was reported once is not reported again under the answer to another message.
+        if take_queue(chat) && corrected {
+            (from, packages, corrected) = (request(), known(), false);
+        }
         let mode = chat.with(|l| l.thread.mode.clone());
         let intro = system(folder.as_deref(), &mode, &catalog, help.as_ref(), local).await;
         let (mut list, remote) = tools::list(folder.is_some(), &mode, &catalog, &servers);
@@ -479,9 +502,26 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
                 chat.push(json!({"type": "note", "text": "The answer was cut off at the limit of the model. Send “continue” to go on."}));
             }
             chat.save();
-            if chat.with(|l| l.queue.is_empty()) {
+            if chat.with(|l| !l.queue.is_empty()) {
+                continue;
+            }
+            // A plan names what is not there yet, and a model without tools cannot look.
+            let Some(folder) = folder.as_deref().filter(|_| mode != "plan" && body.has("tools") && reply.finish != "length") else { return Ok(()) };
+            let thread = chat.with(|l| l.thread.clone());
+            let found = proof::look(folder, &thread, from, &reply.text, (!corrected).then_some(&packages)).await;
+            if found.is_empty() {
                 return Ok(());
             }
+            if !corrected {
+                chat.update(thread.items.len() - 1, |item| item.set("old", true));
+                chat.with(|l| l.thread.messages.push(json!({"role": "user", "content": format!("{CHECKED}\n{}", found.question())})));
+            }
+            chat.push(found.shown(corrected));
+            chat.save();
+            if corrected {
+                return Ok(());
+            }
+            corrected = true;
             continue;
         }
 
@@ -851,15 +891,19 @@ fn words(message: &Value) -> &str {
     message.at("content").as_str().unwrap_or_else(|| message.at("content").nth(0).at("text").text())
 }
 
+/// Not what the program says in the place of the user.
+fn is_from_user(message: &Value) -> bool {
+    message.at("role").eq_str("user") && ![SUMMARY, PICTURES, CHECKED, UNDONE].iter().any(|p| words(message).starts_with(p))
+}
+
 /// Where the message at `turn` is among those that the model gets. `None` if they were summarized since.
 fn place(thread: &Thread, turn: usize) -> Option<usize> {
     let after = &thread.items[turn..];
     if after.iter().any(|i| i.at("text").eq_str(SUMMARIZED)) {
         return None;
     }
-    let own = |m: &Value| m.at("role").eq_str("user") && ![SUMMARY, PICTURES, UNDONE].iter().any(|p| words(m).starts_with(p));
     let from_end = after.iter().filter(|i| is_user(i)).count().checked_sub(1)?;
-    let (i, message) = thread.messages.iter().enumerate().rev().filter(|(_, m)| own(m)).nth(from_end)?;
+    let (i, message) = thread.messages.iter().enumerate().rev().filter(|(_, m)| is_from_user(m)).nth(from_end)?;
     let shown = thread.items[turn].at("text").text();
     // `/name` stands for a longer text.
     (words(message).starts_with(shown) || shown.starts_with('/')).then_some(i)
@@ -1011,6 +1055,18 @@ mod tests {
         t.items.push(user("four"));
         t.messages.push(says("user", "four"));
         assert_eq!(place(&t, 7), Some(2));
+    }
+
+    #[test]
+    fn a_summary_keeps_the_request_and_not_the_check() {
+        let says = |role: &str, text: &str| json!({"role": role, "content": text});
+        let check = format!("{CHECKED}\nYour answer does not hold yet");
+        let mut all = vec![says("user", "one"), says("assistant", "a"), says("user", "two"), says("assistant", "b")];
+        assert_eq!(last_request(&all), [says("user", "two")]);
+        all.push(says("user", &check));
+        assert_eq!(last_request(&all), [says("user", "two"), says("assistant", "b"), says("user", &check)]);
+        all.push(says("assistant", "c"));
+        assert_eq!(last_request(&all), [says("user", "two")]);
     }
 
     #[test]

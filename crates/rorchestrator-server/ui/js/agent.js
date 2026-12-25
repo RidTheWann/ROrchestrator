@@ -9,6 +9,8 @@ RO.on(".agent-app", (app) => {
     get: (k) => { try { return localStorage.getItem(`agent-${k}`); } catch { return null; } },
     set: (k, v) => { try { if (v) localStorage.setItem(`agent-${k}`, v); else localStorage.removeItem(`agent-${k}`); } catch { /* not remembered */ } },
   };
+  /** The chats and their folders are on this computer, or on one far away that this device was paired with. */
+  const far = config.far, here = config.local && !far;
   app.classList.add("live");
 
   // ---- sidebar ----
@@ -58,8 +60,9 @@ RO.on(".agent-app", (app) => {
   const dock = el("div", { class: "agent-dock" });
   const queue = el("div", { class: "ag-queue", hidden: true });
   const jump = button("Latest", { class: "ag-btn ag-jump", hidden: true, onclick: () => bottom() }, "arrow_downward");
+  const lost = el("p", { class: "ag-lost", role: "status", hidden: true }, icon("wifi_off"), el("span"));
   form.before(dock);
-  dock.append(jump, queue);
+  dock.append(jump, queue, lost);
 
   // ---- conversation ----
   const near = () => turns.scrollHeight - turns.scrollTop - turns.clientHeight < 80;
@@ -136,17 +139,21 @@ RO.on(".agent-app", (app) => {
   function draw(i) {
     const item = items[i], old = nodes[i];
     // More text of what is there already.
-    if (old?.isConnected && item.type === "text" && old.matches(".ag-text")) return AgentText.fill(old, item.text);
+    if (old?.isConnected && item.type === "text" && old.matches(".ag-text")) { old.classList.toggle("was", Boolean(item.old)); return AgentText.fill(old, item.text); }
     if (old?.isConnected && item.type === "think" && item.state === "running" && old.matches(".ag-think.now")) return old.read();
     let node;
     switch (item.type) {
       case "user": node = human(item, i); break;
-      case "text": node = el("article", { class: "ag-text" }); AgentText.fill(node, item.text); break;
+      case "text": node = el("article", { class: `ag-text ${item.old ? "was" : ""}` }); AgentText.fill(node, item.text); break;
       case "think": node = thought(item, i); break;
       case "tool": node = AgentPanels.tool(item, act(item, i), opened.get(i)); break;
       case "plan": node = AgentPanels.plan(item); break;
       case "error":
         node = el("div", { class: "ag-error", role: "alert" }, icon("error"), el("p", {}, item.text), i === items.length - 1 && !busy ? button("Try again", { onclick: retry }, "refresh") : null);
+        break;
+      // What an answer says, and what has really happened: src/agent/proof.rs.
+      case item.list && "note":
+        node = el("div", { class: "ag-proof" }, icon("checklist"), el("div", {}, el("p", {}, item.text), el("ul", {}, item.list.map((l) => el("li", {}, el("span", {}, l.text), l.names.map((n) => [" ", el("code", skip, n)]))))));
         break;
       default: node = el("p", { class: "ag-note-line" }, item.state === "running" ? icon("progress_activity", "spin") : null, item.text);
     }
@@ -352,9 +359,7 @@ RO.on(".agent-app", (app) => {
 
   function connect() {
     source?.close();
-    const mine = source = new EventSource(`${base()}/events`);
-    mine.onmessage = (e) => {
-      const m = JSON.parse(e.data);
+    const hear = (m) => {
       heard = Date.now();
       if (m.t === "all") {
         // The whole chat comes again when a turn has ended. For somebody who reads further up,
@@ -373,6 +378,8 @@ RO.on(".agent-app", (app) => {
           folder = m.chat.folder || "";
           installed = undefined;
           if (m.chat.model) model.value = m.chat.model;
+          // A phone that was just paired has chosen none yet.
+          if (far && !store.get("model")) store.set("model", model.value);
           pickKey(m.chat.keyId);
           if (mode) mode.disabled = false;
           inMode(m.chat.mode || "ask");
@@ -400,6 +407,19 @@ RO.on(".agent-app", (app) => {
         later(m.i);
       } else if (m.t === "head") head(m);
     };
+    if (far) {
+      source = AgentRemote.listen(base(), uuid(), {
+        hear,
+        lost: (seconds) => {
+          lost.hidden = !seconds;
+          lost.lastChild.textContent = t(seconds < 40 ? "No connection to the computer. Trying again…" : "The computer does not answer. It may be asleep or turned off. If its address has changed, scan a new code there.");
+        },
+        gone: (status) => { if (status === 401) return location.replace("/remote"); toast("This chat does not exist any more", false); go(null); },
+      });
+      return;
+    }
+    const mine = source = new EventSource(`${base()}/events`);
+    mine.onmessage = (e) => hear(JSON.parse(e.data));
     mine.onerror = () => {
       if (mine !== source || mine.readyState !== EventSource.CLOSED) return;
       // The server says why a chat cannot be opened.
@@ -465,7 +485,7 @@ RO.on(".agent-app", (app) => {
     if (mode) mode.disabled = fresh;
     RO.tell("work", false);
     if (!back) history.pushState({}, "", id ? `/dashboard/agent?thread=${id}` : "/dashboard/agent");
-    live.hidden = queue.hidden = used.hidden = true;
+    live.hidden = queue.hidden = used.hidden = lost.hidden = true;
     if (saved) {
       name($(`.agent-row[data-id="${id}"] a>span:not(.ag-ring)`, app)?.textContent || t("Chat"));
       connect();
@@ -508,9 +528,22 @@ RO.on(".agent-app", (app) => {
     used.replaceChildren(el("i"), el("span", skip, `${Math.round(part * 100)}%`));
   }
   const more = el("button", { type: "button", class: "agent-icon", hidden: !saved, "aria-haspopup": "menu", "aria-label": "Rename or delete", title: "Rename or delete", onclick: () => side.menu(more, thread) }, icon("more_horiz"));
-  tools.append(used, steps);
-  if (config.local) tools.append(button("Extensions", { title: t("Skills, MCP servers and plugins"), onclick: () => AgentPanels.extensions(folder, () => { installed = undefined; }) }, "extension"));
-  tools.append(more);
+  tools.append(used, steps, more);
+  if (here) tools.append(button("Extensions", { title: t("Skills, MCP servers and plugins"), onclick: () => AgentPanels.extensions(folder, () => { installed = undefined; }) }, "extension"));
+  if (typeof config.remote === "boolean") {
+    const remote = button("Remote control", { "aria-haspopup": "dialog", onclick: () => AgentRemote.open(saved ? thread : "", signal) }, "devices");
+    const signal = (on) => { remote.toggleAttribute("data-on", on); remote.title = `${t("Remote control")}: ${t(on ? "on" : "continue the chats on your phone")}`; };
+    signal(config.remote);
+    tools.append(remote);
+  }
+  $("#agent-leave", app)?.addEventListener("click", AgentRemote.leave);
+  // A window of the desktop program (desktop/src/browser.rs). Its bar has no dictionary of its own.
+  const BAR = ["New tab", "Close tab", "asleep, opens again when you choose it", "Search or enter an address", "Back", "Forward", "Open in your own browser", "Keep above other windows", "Stop", "Reload", "What would you like to open?",
+    "Two tabs at most, so that it stays light. A tab that is silent and out of view goes to sleep after three minutes.", "Saved in Downloads:", "The download failed"];
+  if (config.browser) tools.append(button("Browser", { title: t("A small window for music, social media and looking things up"), onclick: async () => {
+    const root = document.documentElement;
+    try { await api("/api/agent/browser", { method: "POST", body: { dark: root.classList.contains("dark"), still: root.dataset.effects === "off", lang: root.lang, words: Object.fromEntries(BAR.map((w) => [w, t(w)])) } }); } catch (e) { toast(e.message, false); }
+  } }, "public"));
   $("header", $(".agent-main", app)).after(score.box);
   title.addEventListener("dblclick", () => { if (saved) side.rename(thread); });
 
@@ -525,6 +558,8 @@ RO.on(".agent-app", (app) => {
   prompt.before(added);
   form.append(attach);
   prompt.required = false;
+  // What is missing is said by `ready`, which also opens the list to choose from.
+  form.noValidate = true;
   if (config.local) options.insertBefore(mode, $(".agent-model", options));
 
   // On a phone the button for the folder is only its sign, so its name stands below the title.
@@ -538,7 +573,7 @@ RO.on(".agent-app", (app) => {
   }
   async function choose() {
     if (busy) return toast("Wait until the agent has finished", false);
-    const picked = await AgentPanels.pickFolder(folder);
+    const picked = await (far ? AgentRemote.pickFolder(folder, side.folders()) : AgentPanels.pickFolder(folder));
     if (picked === null) return;
     settle(picked);
     prompt.focus();
@@ -669,7 +704,7 @@ RO.on(".agent-app", (app) => {
       if (turn === asked) offer(found.map((f) => ({ icon: "article", label: f.split("/").pop(), about: f, insert: `@${f}` })));
       return;
     }
-    if (config.local && !installed) installed = await api(`/api/agent/extensions?folder=${encodeURIComponent(folder)}`).catch(() => null);
+    if (here && !installed) installed = await api(`/api/agent/extensions?folder=${encodeURIComponent(folder)}`).catch(() => null);
     if (turn !== asked) return;
     const run = { enhance: () => improve(), new: () => go(null), compact };
     const all = [
@@ -893,6 +928,7 @@ RO.on(".agent-app", (app) => {
 
   // ---- sending ----
   const sending = new Set();
+  let once;
   /** Whether there is all that a message needs: a model, a key, and a yes to the mode. */
   async function ready() {
     if (!model.value.trim()) { toast("Choose a model first", false); $(".agent-model button", form)?.click(); return false; }
@@ -912,11 +948,15 @@ RO.on(".agent-app", (app) => {
     // While this is on its way, somebody may open another chat. Then nothing of that one is touched.
     const mine = thread, draft = kept();
     if (sending.has(mine)) return;
+    // If the answer to this gets lost, the same message is not taken twice.
+    if (once?.of !== mine + text) once = { of: mine + text, id: uuid() };
+    body.once = once.id;
     sending.add(mine);
     send.disabled = true;
     store.set(draft, "");
     try {
       await api(`${base()}/send`, { method: "POST", body });
+      once = undefined;
       store.set("model", body.model);
       if (thread !== mine) return side.refresh();
       files.length = images.length = 0;
@@ -995,7 +1035,7 @@ RO.on(".agent-app", (app) => {
 
   // ---- the chats at the side ----
   const side = AgentList.open({
-    app, dock, store, go, local: config.local, call: mark,
+    app, dock, store, go, far, local: config.local, call: mark,
     now: () => ({ id: saved ? thread : "", busy, waiting: waits }),
     renamed: (id, text) => { if (id === thread) name(text); },
     deleted: (id) => {

@@ -139,7 +139,7 @@ pub fn is_dangerous(command: &str) -> bool {
 }
 
 /// Only shows something: `git status` and the like, without anything a shell would act on.
-fn is_harmless(command: &str) -> bool {
+pub fn is_harmless(command: &str) -> bool {
     re!(r"^(git\s+(status|diff|log|show)(\s+[\w./:=@~^-]+)*|ls(\s+[\w./-]+)*|dir|pwd|git\s+branch|git\s+branch\s+(-a|--list|--show-current))\s*$").test(command.trim())
         && !re!(r"--(output|ext-diff|textconv|no-index|exec)|(^|\s)-o").test(command)
 }

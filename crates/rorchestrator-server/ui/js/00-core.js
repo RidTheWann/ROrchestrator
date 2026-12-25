@@ -95,16 +95,17 @@ const RO = (() => {
 
   // JSON calls to the dashboard's own API, with its session cookie.
   async function api(path, { method = "GET", body, signal } = {}) {
+    const cut = (e) => { throw e.name === "AbortError" || !$(".agent-app") ? e : new Error("No connection to the computer. Try again in a moment."); };
     const res = await fetch(path, {
       method, signal, credentials: "same-origin",
       headers: body === undefined ? {} : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    if (res.status === 401 && await signedOut()) { location.href = "/login"; throw new Error("Signed out"); }
-    const text = await res.text();
+    }).catch(cut);
+    if (res.status === 401 && await signedOut()) { location.href = $(".agent-app[data-far]") ? "/remote" : "/login"; throw new Error("Signed out"); }
+    const text = await res.text().catch(cut);
     let data;
     try { data = JSON.parse(text); } catch { data = { error: text.slice(0, 500) }; }
-    if (!res.ok) throw new Error(data?.error?.message || data?.error || data?.message || `HTTP ${res.status}`);
+    if (!res.ok) throw new Error(data?.error?.message || data?.error || data?.message || `HTTP ${res.status}`, { cause: res.status });
     return data;
   }
 
