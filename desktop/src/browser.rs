@@ -84,6 +84,8 @@ struct Tab {
     phone: bool,
     /// Asks for them where a site has no say.
     prefers: bool,
+    /// The page that is there came as one for phones.
+    came: bool,
     title: String,
     loading: bool,
     /// Files on their way to the computer.
@@ -512,6 +514,9 @@ fn wake(app: &AppHandle, id: u32, url: Url) -> Result<(), String> {
             move |event, url| later(&app, move |app| {
                 with(|s| if let Some(tab) = s.tab(id) {
                     tab.loading = matches!(event, PageLoadEvent::Started);
+                    if tab.loading {
+                        tab.came = tab.phone;
+                    }
                     if let Some(url) = Url::parse(&url).ok().filter(is_page) {
                         tab.url = Some(url);
                     }
@@ -540,7 +545,18 @@ fn wake(app: &AppHandle, id: u32, url: Url) -> Result<(), String> {
                 if let Some(dir) = &downloads {
                     *destination = unused(dir, &name);
                 }
-                later(&app, move |_| with(|s| if let Some(tab) = s.tab(id) { tab.downloads += 1 }));
+                later(&app, move |app| {
+                    // The page that was there stays, whatever its site has asked for.
+                    let stays = with(|s| {
+                        let tab = s.tab(id)?;
+                        tab.downloads += 1;
+                        (std::mem::replace(&mut tab.phone, tab.came) != tab.came).then(|| (tab.view.clone(), tab.came))
+                    });
+                    if let Some((Some(view), phone)) = stays {
+                        dress(&view, phone);
+                        tell(app);
+                    }
+                });
                 true
             }
         })
