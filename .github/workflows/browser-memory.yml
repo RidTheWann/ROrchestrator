@@ -14,40 +14,82 @@ env:
   SAVER: "--js-flags=--memory-saver-mode,--max-semi-space-size=4"
 
 jobs:
-  sign:
+  lab:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        corpus: [feed, news]
     steps:
-      - shell: bash
+      - name: Program
+        shell: bash
         run: |
-          mkdir sign && cd sign
-          cat > sign.cs <<'END'
-          using System; using System.IO; using System.Drawing; using System.Linq; using System.Threading.Tasks; using System.Windows.Forms; using System.Collections.Generic; using Microsoft.Web.WebView2.Core;
-          static class Sign {
-            static readonly string[] SITES = { "https://www.tiktok.com/login", "https://accounts.spotify.com/en/login", "https://www.pinterest.com/login/", "https://www.canva.com/login", "https://www.tokopedia.com/login", "https://soundcloud.com/signin", "https://www.reddit.com/login/", "https://x.com/i/flow/login", "https://www.quora.com/", "https://medium.com/m/signin", "https://www.airbnb.com/login", "https://id.shp.ee/", "https://shopee.co.id/buyer/login", "https://www.deezer.com/login", "https://www.goodreads.com/user/sign_in", "https://www.twitch.tv/login", "https://www.kompas.com/", "https://imgur.com/signin" };
-            [STAThread] static void Main(string[] a) { var f = new Form { Width = 456, Height = 760 }; f.Load += async (_, _) => { try { await Go(f, a[0] == "strict", a[1]); } catch (Exception e) { Console.WriteLine("ERR " + e.Message); } Application.Exit(); }; Application.Run(f); }
-            static async Task Go(Form f, bool strict, string args) { var a2 = !strict;
-              var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Path.GetTempPath(), "sign-" + Guid.NewGuid()), new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = args }); Directory.CreateDirectory("shots");
-              foreach (var site in SITES) {
-                var c = await env.CreateCoreWebView2ControllerAsync(f.Handle); c.Bounds = new Rectangle(0, 0, 440, 720); var v = c.CoreWebView2; v.Profile.PreferredTrackingPreventionLevel = strict ? CoreWebView2TrackingPreventionLevel.Strict : CoreWebView2TrackingPreventionLevel.Balanced;
-                if (a2) v.Settings.UserAgent = v.Settings.UserAgent.Replace("(Windows NT 10.0; Win64; x64)", "(Linux; Android 10; K)").Replace(" Safari/", " Mobile Safari/").Replace(" Edg/", " EdgA/"); var opened = new List<string>(); v.NewWindowRequested += (_, e) => { opened.Add($"window {Host(e.Uri)} size {e.WindowFeatures.HasSize} place {e.WindowFeatures.HasPosition} bar {e.WindowFeatures.ShouldDisplayToolbar}"); e.Handled = true; }; var host = new Uri(site).Host; var armed = false; v.NavigationStarting += (_, e) => { if (armed) opened.Add("goes " + Host(e.Uri)); };
-                v.Navigate(site); await Task.Delay(9000); var name = host.Replace("www.", ""); await Shot(v, $"{name}-{(strict ? "strict" : "balanced")}");
-                var line = new List<string>(); foreach (var who in new[] { "facebook", "google" }) {
-                  opened.Clear(); armed = true; var js = "(()=>{const all=[...document.querySelectorAll('button,a,[role=button],[role=link],[data-e2e=channel-item]')].filter(b=>new RegExp('" + who + "','i').test((b.innerText||'')+(b.getAttribute('aria-label')||'')+(b.id||''))&&(b.innerText||b.getAttribute('aria-label')||b.id||'').length<60);const b=all.at(-1);if(!b)return document.querySelector('iframe[src*=\"accounts.google.com/gsi\"]')&&'" + who + "'=='google'?'frame':'none';b.click();return 'clicked'})()";
-                  var r = await v.CallDevToolsProtocolMethodAsync("Runtime.evaluate", "{\"userGesture\":true,\"returnByValue\":true,\"expression\":" + System.Text.Json.JsonSerializer.Serialize(js) + "}"); var said = System.Text.Json.JsonDocument.Parse(r).RootElement.GetProperty("result").GetProperty("value").ToString(); await Task.Delay(4500); armed = false;
-                  line.Add($"{who}: {said} -> {string.Join(", ", opened.Distinct().Take(3))}"); if (opened.Any(o => o.StartsWith("goes"))) { v.Navigate(site); await Task.Delay(7000); } }
-                Console.WriteLine($"SIGN {(strict ? "strict  " : "balanced")} {name} | {string.Join(" | ", line)}"); Console.Out.Flush(); c.Close();
-              }
+          mkdir lab && cd lab
+          cat > lab.cs <<'END'
+          using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Windows.Forms; using System.Drawing; using System.Linq; using System.IO; using System.Collections.Generic; using System.Threading.Tasks; using System;
+          using Microsoft.Web.WebView2.Core;
+          static class Lab {
+            [DllImport("psapi")] static extern bool GetProcessMemoryInfo(IntPtr h, out EX2 c, int size);
+            [StructLayout(LayoutKind.Sequential)] struct EX2 { public uint cb, faults; public UIntPtr PeakWS, WS, a, b, c, d, Pagefile, PeakPagefile, PrivateUsage, PrivateWS; public ulong SharedCommit; }
+            static string name, opts; static CoreWebView2Environment env = null!; static Form form = null!;
+            static bool Has(string k) => opts.Split(',').Contains(k);
+            [STAThread] static void Main(string[] a) {
+              name = a[0]; opts = a[2]; form = new Form { Width = 456, Height = 760, Text = "lab", TopMost = true, StartPosition = FormStartPosition.Manual, Location = new Point(20, 0) };
+              form.Load += async (_, _) => { try { await Go(a[1], a[3], a[4].Split('|')); } catch (Exception e) { Console.WriteLine($"{name} ERR {e.GetType().Name} {e.Message}"); } Application.Exit(); };
+              Application.Run(form);
             }
-            static string Host(string u) => Uri.TryCreate(u, UriKind.Absolute, out var x) ? x.Host + (x.AbsolutePath.Length > 30 ? x.AbsolutePath[..30] : x.AbsolutePath) : u;
-            static async Task Shot(CoreWebView2 v, string n) { try { using var o = File.Create($"shots/{n}.png"); await v.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, o); } catch { } }
+            static async Task<CoreWebView2Controller> View(int top) { var c = await env.CreateCoreWebView2ControllerAsync(form.Handle); c.Bounds = new Rectangle(0, top, 440, 720 - top); c.IsVisible = true; if (Has("strict")) c.CoreWebView2.Profile.PreferredTrackingPreventionLevel = CoreWebView2TrackingPreventionLevel.Strict; return c; }
+            static void Phone(CoreWebView2 v) { var u = v.Settings.UserAgent; v.Settings.UserAgent = System.Text.RegularExpressions.Regex.Replace(u, @"\(Windows[^)]*\)", "(Linux; Android 10; K)").Replace(" Safari/", " Mobile Safari/").Replace(" Edg/", " EdgA/"); }
+            static async Task Open(CoreWebView2 v, string url, int ms) { var done = new TaskCompletionSource(); void H(object? s, CoreWebView2NavigationCompletedEventArgs e) => done.TrySetResult(); v.NavigationCompleted += H; v.Navigate(url); await Task.WhenAny(done.Task, Task.Delay(30000)); v.NavigationCompleted -= H; await Task.Delay(ms); }
+            static void Say(string step) {
+              long ws = 0, priv = 0; double cpu = 0; var by = new SortedDictionary<string, List<long>>();
+              foreach (var p in env.GetProcessInfos()) { try { using var q = Process.GetProcessById(p.ProcessId); if (!GetProcessMemoryInfo(q.Handle, out var m, Marshal.SizeOf<EX2>())) continue; ws += (long)m.PrivateWS; priv += (long)m.PrivateUsage; cpu += q.TotalProcessorTime.TotalSeconds; var k = p.Kind.ToString(); if (!by.ContainsKey(k)) by[k] = new(); by[k].Add((long)m.PrivateWS >> 20); } catch { } }
+              Console.WriteLine($"{name} {step} PWS {ws >> 20} COMMIT {priv >> 20} CPU {cpu:0} " + string.Join(" ", by.Select(x => x.Key + ":" + string.Join(",", x.Value.OrderByDescending(y => y))))); Console.Out.Flush();
+            }
+            static async Task Shot(CoreWebView2 v, string n) { try { using var f = File.Create($"shots/{name}-{n}.png"); await v.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, f); } catch { } }
+            static async Task Go(string args, string a, string[] b) {
+              Directory.CreateDirectory("shots"); var dir = Path.Combine(Path.GetTempPath(), "lab-" + Guid.NewGuid());
+              env = await CoreWebView2Environment.CreateAsync(null, dir, new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = args });
+              if (Has("version")) Console.WriteLine("runtime " + env.BrowserVersionString);
+              var bar = await View(0); bar.CoreWebView2.NavigateToString("<body style='background:#eee'>bar"); await Task.Delay(1500); Say("bar");
+              CoreWebView2Controller? one = null;
+              if (a != "-") { one = await View(84); if (Has("phoneA")) Phone(one.CoreWebView2); await Open(one.CoreWebView2, a, 9000); await Shot(one.CoreWebView2, "a"); one.IsVisible = false; one.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; }
+              var two = await View(84); var v = two.CoreWebView2; if (Has("phoneB")) Phone(v);
+              if (Has("version")) Console.WriteLine("agent " + await v.ExecuteScriptAsync("navigator.userAgent+' | '+JSON.stringify(navigator.userAgentData)"));
+              foreach (var url in b) { await Open(v, url, 6000); for (var i = 0; i < (b.Length > 1 ? 5 : 12); i++) { await v.ExecuteScriptAsync("scrollBy(0,innerHeight*.9)"); await Task.Delay(1000); } }
+              await Task.Delay(3000); await Shot(v, "b"); Say("busy");
+              if (Has("low")) { v.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; bar.CoreWebView2.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; await Task.Delay(5000); Say("low+5s"); await Task.Delay(25000); Say("low+30s"); v.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; await Task.Delay(5000); Say("back"); }
+              if (Has("bf")) { await v.AddScriptToExecuteOnDocumentCreatedAsync("addEventListener('pageshow',e=>{window.kept=e.persisted})"); await Open(v, "https://example.com/", 2000); await Open(v, "https://example.org/", 2000); v.GoBack(); await Task.Delay(3000); Console.WriteLine("back/forward cache used: " + await v.ExecuteScriptAsync("window.kept")); }
+            }
           }
           END
-          cat > sign.csproj <<'END'
+          cat > lab.csproj <<'END'
           <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms><Nullable>enable</Nullable><RollForward>Major</RollForward></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" /></ItemGroup></Project>
           END
           dotnet build -c Release -o out 2>&1 | tail -3
-          timeout 800 ./out/sign.exe phone "$OLD $SAVER"
+      - name: Measure
+        shell: bash
+        working-directory: lab
+        run: |
+          spotify=https://open.spotify.com/playlist/37i9dQZF1DWWQRwui0ExPn
+          case ${{ matrix.corpus }} in
+            feed) a=$spotify; b=https://www.tiktok.com/explore;;
+            news) a=$spotify; b="https://www.kompas.com/|https://www.liputan6.com/|https://news.detik.com/";;
+            mix) a=https://music.youtube.com/; b="https://x.com/natgeo|https://www.threads.com/@natgeo";;
+          esac
+          one() { timeout 150 ./out/lab.exe "$1" "$2" "$3" "$a" "$b" || echo "$1 failed"; }
+          for r in 1 2; do
+            one before "$OLD" x
+            one after "$OLD $SAVER" phoneB,low
+            one strict "$OLD $SAVER" phoneB,strict
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.corpus }}
+          path: lab/shots
+
   app:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -55,7 +97,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: before, ref: 295cd49 }
           - { name: after, ref: HEAD }
     steps:
       - uses: actions/checkout@v6
