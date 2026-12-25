@@ -170,9 +170,9 @@ const AgentList = (() => {
     /** The logo says how all chats together are doing. */
     function logo() {
       const all = threads.map(state), many = (s) => all.filter((x) => x === s).length;
-      const asks = many("ask"), works = many("work") + (now().busy && !threads.some((c) => c.id === now().id) ? 1 : 0), news = many("new") + many("failed");
+      const asks = many("ask"), works = many("work") + (now().busy && !threads.some((c) => c.id === now().id) ? 1 : 0), bad = many("failed"), news = many("new");
       const [sign, text] = asks ? ["ask", count("1 chat needs you", "# chats need you", asks)] : works ? ["work", count("1 chat is working", "# chats are working", works)]
-        : news ? ["new", count("1 chat has something new", "# chats have something new", news)] : ["rest", "ROrchestrator"];
+        : bad ? ["failed", count("1 chat ended with an error", "# chats ended with an error", bad)] : news ? ["new", count("1 chat has something new", "# chats have something new", news)] : ["rest", "ROrchestrator"];
       // At rest the logo says the version, as the server wrote it.
       const mark = $(".agent-brand .mark", app);
       mark.dataset.name ||= mark.title;
@@ -271,9 +271,12 @@ const AgentList = (() => {
         box.inert = true;
         try {
           await api(`/api/agent/threads/${c.id}/answer`, { method: "POST", body: { call: item.id, item: item.at, decision, text } });
+          // Whoever has opened that chat meanwhile sees it there.
           const k = known.get(c.id);
-          k.waiting = k.waiting.filter((i) => i !== item);
-          k.at = Date.now();
+          if (k) {
+            k.waiting = k.waiting.filter((i) => i.at !== item.at || i.id !== item.id);
+            k.at = Date.now();
+          }
         } catch (e) { toast(e.message, false); known.delete(c.id); }
         box.inert = false;
         draw();
@@ -319,11 +322,15 @@ const AgentList = (() => {
       if (local) await peeks(told.slice(0, 4).map(chat).filter((c) => c && !known.has(c.id)));
       tell();
     }
-    let told = [];
+    let told = [], said = "";
     /** It says how things are now, also after something was answered below it. */
     function tell() {
       const all = told.map(chat).filter(Boolean);
       card.hidden = !all.length;
+      const view2 = JSON.stringify(all.map((c) => [c.id, c.title, state(c), known.get(c.id)?.end, known.get(c.id)?.did, c.id === now().id]));
+      if (view2 === said) return;
+      said = view2;
+      const on = card.contains(document.activeElement) && document.activeElement.getAttribute("href");
       if (!all.length) return card.replaceChildren();
       const line = (c) => {
         const k = known.get(c.id), sign = state(c);
@@ -333,8 +340,9 @@ const AgentList = (() => {
       };
       card.replaceChildren(el("header", {}, el("strong", {}, "While you were away"), el("button", { type: "button", class: "agent-icon", title: "Close", "aria-label": "Close", onclick: gone }, icon("close"))),
         el("ul", {}, all.slice(0, 4).map(line)), all.length > 4 ? el("small", skip, count("and 1 more", "and # more", all.length - 4)) : "");
+      if (on) ($$("a", card).find((n) => n.getAttribute("href") === on) || $("button", card)).focus();
     }
-    const gone = () => { told = []; card.hidden = true; card.replaceChildren(); };
+    const gone = () => { told = []; said = ""; card.hidden = true; card.replaceChildren(); };
     const leave = () => store.set("left", String(Date.now()));
     addEventListener("pagehide", leave);
     document.addEventListener("visibilitychange", () => { if (document.hidden) leave(); else back(); });
@@ -444,9 +452,6 @@ const AgentList = (() => {
           names.set(id, title);
           renamed(id, title);
           await refresh();
-          // The time of a chat moves with its name, but there is nothing new to read.
-          const c = chat(id);
-          if (c && !c.busy) { seen.at[id] = c.updated; store.set("seen", JSON.stringify(seen)); look(); draw(); }
         } catch (e) { toast(e.message, false); }
       };
       const [, close] = AgentPanels.dialog("Rename chat", "small", input, el("footer", {}, AgentPanels.button("Cancel", { onclick: () => close() }), AgentPanels.button("Save", { class: "ag-btn main", onclick: save })));
@@ -469,7 +474,8 @@ const AgentList = (() => {
 
     /** The chat above or below the open one. */
     function step(by) {
-      const all = $$(".agent-row", nav).filter((n) => n.offsetParent), at = all.findIndex((n) => n.dataset.id === now().id);
+      // Also while the whole list is hidden, but not to rows that would be hidden in it.
+      const all = $$(".agent-row", nav).filter((n) => getComputedStyle(n).display !== "none" && !n.closest("section[hidden],details:not([open])")), at = all.findIndex((n) => n.dataset.id === now().id);
       const next = all[at < 0 ? 0 : at + by];
       if (next) go(next.dataset.id);
     }

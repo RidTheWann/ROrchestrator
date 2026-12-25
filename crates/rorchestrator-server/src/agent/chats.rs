@@ -38,6 +38,9 @@ pub struct Thread {
     /// What the model gets, in the format of OpenAI.
     pub messages: Vec<Value>,
     pub undo: Vec<Undo>,
+    /// What the model got for the message at this index, where that is more than what was written:
+    /// attached files, or what `/name` stands for. A summary does not touch it.
+    pub told: Vec<(usize, String)>,
     pub tokens: Value,
 }
 
@@ -203,6 +206,7 @@ impl From<&Value> for Thread {
             items,
             messages: v.at("messages").items().to_vec(),
             undo: v.at("undo").items().iter().map(undo).collect(),
+            told: v.at("told").items().iter().map(|t| (t.at("i").as_u64().unwrap_or(0) as usize, t.at("text").text().into())).collect(),
             tokens: v.at("tokens").clone(),
         }
     }
@@ -263,12 +267,7 @@ impl Chat {
     }
 
     pub fn update(&self, i: usize, change: impl FnOnce(&mut Value)) {
-        self.with(|l| {
-            let Some(item) = l.thread.items.get_mut(i) else { return };
-            change(item);
-            let event = json!({"t": "item", "i": i, "item": item});
-            l.send(&event);
-        });
+        self.with(|l| l.update(i, change));
     }
 
     /// More text at the end of `field`.
@@ -291,15 +290,21 @@ impl Chat {
     }
 
     pub fn save(&self) {
-        let (value, title, folder, now) = self.with(|l| {
+        self.with(|l| l.thread.updated = now_ms());
+        self.keep();
+    }
+
+    /// Saves it with the time it has: another name or mode is nothing new to read.
+    pub fn keep(&self) {
+        let (value, title, folder, updated) = self.with(|l| {
             l.touched = now_ms();
-            l.thread.updated = l.touched;
             let t = &l.thread;
             let mut v = t.head();
             v.set("items", t.items.clone());
             v.set("messages", t.messages.clone());
             v.set("undo", t.undo.iter().map(|u| json!({"turn": u.turn, "path": u.path, "before": u.before, "after": u.after})).collect::<Vec<_>>());
-            (v, t.title.clone(), t.folder.clone(), l.touched)
+            v.set("told", t.told.iter().map(|(i, text)| json!({"i": i, "text": text})).collect::<Vec<_>>());
+            (v, t.title.clone(), t.folder.clone(), t.updated)
         });
         // Deleted while it worked.
         if !lock(&LIVE).get(&(self.owner.clone(), self.id.clone())).is_some_and(|c| Arc::ptr_eq(&c.live, &self.live)) {
@@ -308,7 +313,7 @@ impl Chat {
         write(dir(&self.owner).join(format!("{}.json", self.id)), &value);
         let mut old = Vec::new();
         change_list(&self.owner, |index| {
-            index.set(&self.id, json!({"title": title, "updated": now, "folder": folder}));
+            index.set(&self.id, json!({"title": title, "updated": updated, "folder": folder}));
             let mut all: Vec<(i64, String)> = index.as_object().into_iter().flatten().map(|(id, e)| (e.at("updated").as_i64().unwrap_or(0), id.clone())).collect();
             all.sort_unstable();
             for (_, id) in all.iter().take(all.len().saturating_sub(MAX_CHATS)) {
@@ -323,6 +328,13 @@ impl Chat {
 }
 
 impl Live {
+    pub fn update(&mut self, i: usize, change: impl FnOnce(&mut Value)) {
+        let Some(item) = self.thread.items.get_mut(i) else { return };
+        change(item);
+        let event = json!({"t": "item", "i": i, "item": item});
+        self.send(&event);
+    }
+
     /// What waits for a yes that the new mode does not ask for goes on. A question of the agent waits.
     pub fn set_mode(&mut self, mode: &str) {
         self.thread.mode = mode.into();

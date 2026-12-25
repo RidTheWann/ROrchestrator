@@ -10,7 +10,7 @@
   const range = () => {
     const side = $(".agent-app") ? $(".agent-side")?.getBoundingClientRect() : null;
     // In Agent Chat there is no menu at the bottom of a phone. There it walks on top of the composer.
-    const box = innerWidth <= 680 && $(".agent-input");
+    const box = innerWidth <= 860 && $(".agent-input");
     pet.style.bottom = box ? `${Math.round(innerHeight - box.getBoundingClientRect().top)}px` : "";
     return [innerWidth > 860 && side ? side.right + 8 : innerWidth > 680 && !side ? 116 : 10, innerWidth - pet.offsetWidth - 14];
   };
@@ -41,6 +41,10 @@
     sessionStorage.setItem("pet-x", String(Math.round(at)));
     feel("walk", time * 1000);
   }
+  /** The composer grows with what is written, and the pet stands on top of it. */
+  const stand = () => { if (pet?.isConnected) range(); };
+  RO.on(".agent-input", (box) => new ResizeObserver(stand).observe(box));
+  addEventListener("resize", stand);
   RO.on(".pet", (node) => {
     pet = node;
     const [from, end] = range();

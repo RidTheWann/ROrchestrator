@@ -6,7 +6,7 @@
 - **Rename** a chat from its menu, which also has **Delete**.
 - **One sidebar** in Agent Chat: the chats, and below them the menu above **Settings**. Hide it, and only the conversation is left.
 - **Edit a message** that you have sent, and send it again, or **go back** to before it. What came after leaves the chat, and the files that the agent changed since can be put back too, if nothing else has changed them.
-- **Ultra access** is a new mode in which the agent never asks for permission, not even before it deletes folders, runs `git push` or reads secrets. **Security**: use it only where nothing can be lost. **Full access** still asks before such steps.
+- **Ultra access** is a new mode in which the agent never asks for permission, not even before it deletes folders, runs `git push` or reads secrets. It starts by itself only in new chats of the folder for which you have chosen it. **Security**: use it only where nothing can be lost. **Full access** still asks before such steps.
 - **A small sign at the logo** says how the chats are doing: a ring turns while an agent works, has a dot when one needs you, and is a green dot when something is new. The list has the same signs.
 - **Questions come to you**: when another chat waits for an answer, its question shows above the composer. You can answer it there, for this one step. A long one opens in its own chat, so that you see all of it first.
 - **Steps**: all that the agent did in a chat on one line, like the notes of a score. A click on a note goes to that step.
@@ -17,6 +17,9 @@
 - With a wallpaper, the menu is solid on phones and in the desktop program on Windows, unless **Full glass** is chosen. That saves work for the graphics card.
 
 ## Fixes
+- **Undo** never deletes or overwrites what you have written into a file yourself between two changes of the agent. A temporary file that the agent has made and removed does not stand in its way any more, and it also covers what the agent changes after **Try again**.
+- **A summary** (`/compact`) keeps the messages that are sent while it is written.
+- **Without scripts**, or while they are still loading, the menu opens on a phone.
 - **The mode** can be changed while the agent waits: what the new mode allows goes on by itself. Before, a question stayed open after changing to **Full access**, and the choice jumped back while its question was open.
 - **Security**: characters that show nothing or turn text around are visible in a command that waits for your yes, and an answer counts only for the step that you saw.
 - **Address and keys** shows the address of the tunnel and of Tailscale again. It stayed at "Tunnel checking..." or "Waiting for tunnel ready...", because the page asked the address itself and the security rules of the dashboard refuse that. The server looks now, and the rules stay as strict as they were.

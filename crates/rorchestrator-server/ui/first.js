@@ -6,6 +6,8 @@
     apply();
     dark.addEventListener("change", apply);
   }
+  // The sidebar of Agent Chat, if somebody has hidden it: it would come up for a moment otherwise.
+  try { if (localStorage.getItem("agent-sidebar") === "closed") root.dataset.side = "closed"; } catch { /* not remembered */ }
   // The desktop program marks its own window (desktop/src/main.rs). The mark picks the frame around
   // the pages and nothing else: anybody can set it, so it must never decide what somebody may do.
   const program = window.roWindow === true;

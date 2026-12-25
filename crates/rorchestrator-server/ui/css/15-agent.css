@@ -84,11 +84,19 @@ body:has(>.glow) .agent-side{border-color:transparent;background:var(--pane);box
 .agent-own{position:absolute;right:0;bottom:0;display:flex}
 /* A low window keeps its room for the chats. */
 @media(max-height:620px){
+ .agent-side{gap:.4rem;padding-top:.5rem}
+ .agent-places a:last-child{margin:0}
+}
+@media(max-height:620px) and (hover:hover){
  .agent-places{display:flex}
  .agent-places a{width:2rem;padding:0;justify-content:center}
- .agent-places a:last-child{margin:0}
  .agent-places a>span:not(.material-symbols-outlined){position:absolute;opacity:0;pointer-events:none}
- .agent-side{gap:.4rem;padding-top:.5rem}
+}
+/* A finger gets no hint, so there the names stand below the signs. */
+@media(max-height:620px) and (hover:none){
+ .agent-places{display:flex;justify-content:space-between}
+ .agent-app .agent-places a{display:grid;justify-items:center;align-content:center;gap:.15rem;height:2.6rem;padding:0 .2rem;font-size:.68rem;line-height:1.1}
+ .agent-own{position:static;justify-content:flex-end}
 }
 /* How the chats are doing, while their list is hidden. */
 #agent-toggle{position:relative}
@@ -374,7 +382,8 @@ body:has(>.photo) .agent-turns>.agent-welcome{padding:1.6rem;border-radius:24px}
 .agent-options{display:flex;align-items:center;gap:.15rem;margin-top:.35rem;min-width:0}
 .agent-options :is(select,input){min-width:0;height:2rem;padding:0 .5rem;border:0;border-radius:8px;background-color:transparent;font-size:.8rem;color:var(--color-text-muted);cursor:pointer;text-overflow:ellipsis}
 .agent-options select{flex:none;max-width:9rem;padding-right:1.35rem;appearance:none;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23888' stroke-width='1.5'%3E%3Cpath d='m1 1 4 4 4-4'/%3E%3C/svg%3E") right .5rem center/.6rem no-repeat}
-.agent-key{padding:0 .5rem;font-size:.8rem;color:var(--color-primary);text-decoration:underline;text-underline-offset:.2em;white-space:nowrap}
+.agent-options select[name=key_id]{flex:0 1 auto;min-width:4rem}
+.agent-key{min-width:0;overflow:hidden;text-overflow:ellipsis;padding:0 .5rem;font-size:.8rem;color:var(--color-primary);text-decoration:underline;text-underline-offset:.2em;white-space:nowrap}
 .agent-options option{background:var(--color-bg);color:var(--color-text-main)}
 .agent-options select[name=mode]:has(option[value=auto]:checked){color:var(--color-primary);font-weight:600}
 .agent-options select[name=mode]:has(option[value=ultra]:checked){color:var(--bad);font-weight:600}
@@ -452,11 +461,12 @@ body:has(>.photo) .agent-turns>.agent-welcome{padding:1.6rem;border-radius:24px}
 .ag-dialog [role=switch][aria-checked=true]:after{left:18px}
 .ag-dialog [role=switch]:disabled{opacity:.4;cursor:default}
 
-@media(min-width:861px){.agent-app.closed{grid-template-columns:minmax(0,1fr)}.agent-app.closed .agent-side{display:none}.agent-app.closed .agent-again{display:inline-grid}}
+/* `data-side` is there before the first paint (ui/first.js), and the class once the scripts run. */
+@media(min-width:861px){:is(.agent-app.closed,[data-side=closed] .agent-app:not(.live)){grid-template-columns:minmax(0,1fr);& .agent-side{display:none}& .agent-again{display:inline-grid}}}
 @media(max-width:860px){
  .agent-app{grid-template-columns:minmax(0,1fr)}
  .agent-side,body:has(>.glow) .agent-side{position:fixed;inset:0 auto 0 0;border-color:transparent;border-radius:0 24px 24px 0;z-index:60;width:min(20rem,87vw);visibility:hidden;transform:translateX(-100%);background:var(--color-surface);box-shadow:none}
- .agent-side:target,.agent-app.open .agent-side{visibility:visible;transform:none;box-shadow:0 0 40px #0005!important}
+ .agent-app .agent-side:target,.agent-app.open .agent-side{visibility:visible;transform:none;box-shadow:0 0 40px #0005!important}
  .agent-sign{display:block}
  .agent-app:is(.open,:has(.agent-side:target)) .agent-scrim{display:block;position:fixed;inset:0;z-index:59;background:#0006}
  .agent-turns{padding:1rem .9rem}
@@ -474,7 +484,10 @@ body:has(>.photo) .agent-turns>.agent-welcome{padding:1.6rem;border-radius:24px}
  .agent-options select{max-width:6.4rem}
  .agent-model{flex:1 1 3rem;min-width:4.4rem;max-width:none}
  .agent-model input{field-sizing:fixed;width:100%;min-width:2.5rem!important}
+ .agent-options select[name=mode]{max-width:7.3rem;padding-left:.35rem;padding-right:1.15rem;background-position:right .35rem center}
  .agent-options:has(.agent-key,select[name=key_id]){flex-wrap:wrap}
+ .ag-edit footer small{flex-basis:100%}
+ @container composer (max-width:330px){.agent-options .agent-model{min-width:3.4rem;flex-basis:2rem}}
  @container composer (max-width:320px){.agent-options{flex-wrap:wrap}}
  .ag-score{margin:0 .6rem;padding-inline:.6rem}
  .ag-tool[data-state=waiting]>summary{flex-wrap:wrap}

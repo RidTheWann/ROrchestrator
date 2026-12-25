@@ -159,7 +159,7 @@ async fn change(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: B
         });
         chat.tell();
         if !chat.with(|l| l.busy) {
-            chat.save();
+            chat.keep();
         }
         Ok(ok(&json!({"success": true})))
     };
@@ -267,8 +267,7 @@ pub async fn accept(who: &Who, m: Message) -> Result<Working, String> {
     // Last, so that nothing is lost if one of the things above is wrong.
     let (mut images, mut attached) = (m.images, m.files);
     if let Some((turn, files)) = m.instead {
-        let old = run::rewind(&chat, turn, files && who.local)?;
-        chat.with(|l| if l.thread.title == first_line(&old.text) { l.thread.title.clear() });
+        let old = run::rewind(&chat, turn, files && who.local, true)?;
         // What was attached stays attached.
         (images, attached) = (old.images, old.files);
     }
@@ -404,8 +403,8 @@ async fn retry(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: By
 async fn undo(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Bytes) -> Response {
     let run = || -> Reply {
         let chat = chat(&who, &id)?;
-        if !who.local || chat.with(|l| l.busy) {
-            return Err(bad("Wait until the agent has finished"));
+        if !who.local {
+            return Err(bad("There is nothing to undo"));
         }
         let turn = body(&bytes).at("turn").as_u64().ok_or(bad("Which request?"))? as usize;
         let files = run::undo(&chat, turn).map_err(bad)?;
@@ -419,9 +418,9 @@ async fn rewind(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: B
     let run = || -> Reply {
         let (chat, body) = (chat(&who, &id)?, body(&bytes));
         let turn = body.at("turn").as_u64().ok_or(bad("Which message?"))? as usize;
-        let old = run::rewind(&chat, turn, body.at("files").truthy() && who.local).map_err(bad)?;
+        let old = run::rewind(&chat, turn, body.at("files").truthy() && who.local, false).map_err(bad)?;
         let files: Vec<Value> = old.files.iter().map(|(name, text)| json!({"name": name, "text": text})).collect();
-        Ok(ok(&json!({"text": old.text, "images": old.images, "files": files, "restored": old.restored})))
+        Ok(ok(&json!({"text": old.text, "images": old.images, "files": files, "missing": old.missing, "restored": old.restored})))
     };
     answered(run())
 }
@@ -429,13 +428,8 @@ async fn rewind(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: B
 async fn compact(Extension(who): Extension<Who>, Path(id): Path<String>) -> Response {
     let run = async || -> Reply {
         let chat = chat(&who, &id)?;
-        let (busy, model, key_id, size) = chat.with(|l| (l.busy, l.thread.model.clone(), l.thread.key_id.clone(), l.thread.messages.len()));
-        if busy || size < 3 {
-            return Err(bad(if busy { "Wait until the agent has finished" } else { "There is nothing to summarize yet" }));
-        }
-        let key = run::key(&key_id).map_err(bad)?;
-        run::compact(&chat, &model, key.as_deref(), 0, true).await.map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
-        chat.save();
+        let work = run::summarize(&chat, who.local).map_err(bad)?;
+        work.await.unwrap_or_else(|e| Err(e.to_string())).map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
         Ok(ok(&json!({"success": true})))
     };
     answered(run().await)

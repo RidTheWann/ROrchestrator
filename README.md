@@ -109,6 +109,7 @@ Commands run with your rights and can reach further, so use Full access only wit
 
 > **Ultra access** deletes, overwrites, uploads and reads secrets without a word. The text of a file, a web page or a tool
 > can lead the agent to do that. Use it only where nothing can be lost, such as a copy of the project or a virtual machine.
+> New chats in a folder for which you chose it start with it, and chats in other folders do not.
 
 **Undo** puts back the files of a request. Under each message that you sent there are two more buttons: one to **edit** it
 and send it again, and one to **go back** to before it. What came after leaves the chat, and the files that the agent
