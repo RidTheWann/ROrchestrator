@@ -180,9 +180,10 @@ through that one, and its address changes each time the tunnel starts, so then y
 The desktop program has a small browser in a window of its own, for music, social media or looking something up while an
 agent works. The button is at the top right of Agent Chat. The window floats above the others until you release the pin, and
 has two tabs at most. Nothing of it runs before you open it, and closing it ends its web pages. A tab that is silent and out of
-view goes to sleep after three minutes and loads again when you choose it. How much memory it takes depends on the pages. Sign-ins are kept apart from
-the dashboard and from your own browser. Some sites refuse small browsers like this one, for example the sign-in of Google, and on
-Linux music with copy protection (Spotify) does not play; the button on the right of the address opens the page in your own browser.
+view goes to sleep after three minutes and loads again when you choose it. How much memory it takes depends on the pages. In a narrow
+window sites are asked for their page for phones, which is lighter; the button with the phone changes that for a site. On Windows
+the page for a new tab has a switch that blocks trackers and many ads. Sign-ins are kept apart from the dashboard and from your own browser. Some sites refuse small browsers like this one, for example the sign-in of Google, and on
+Linux music with copy protection (Spotify) does not play; the button with the arrow, to the right of the address, opens the page in your own browser.
 
 ## Run the server
 

@@ -181,7 +181,8 @@ impl State {
         Some(id)
     }
 
-    /// Whether a site gets its page for phones. Nothing: it is all the same.
+    /// Whether a site gets its page for phones. Nothing: it is all the same, and a link leads to
+    /// whatever the tab has asked for so far.
     fn wants(&self, url: &Url) -> Option<bool> {
         let own = url.domain().is_none_or(|name| name == "localhost");
         self.chosen.get(&site(url)).copied().or((own || is_for_computers(url)).then_some(false))
@@ -216,8 +217,12 @@ fn is_page(url: &Url) -> bool {
 
 /// The name of a site, which often has another one for phones.
 fn site(url: &Url) -> String {
+    without(url, &["www.", "m.", "mobile."])
+}
+
+fn without(url: &Url, starts: &[&str]) -> String {
     let host = url.host_str().unwrap_or_default();
-    ["www.", "m.", "mobile."].iter().find_map(|start| host.strip_prefix(start)).unwrap_or(host).into()
+    starts.iter().find_map(|start| host.strip_prefix(start).filter(|rest| rest.contains('.'))).unwrap_or(host).into()
 }
 
 fn is_for_computers(url: &Url) -> bool {
@@ -510,9 +515,10 @@ fn wake(app: &AppHandle, id: u32, url: Url) -> Result<(), String> {
                         tab.url = Some(url);
                     }
                 });
-                // Windows decides that before anything is asked for, see `follow`. Here the page is
-                // there already, so only one that would stop the music is loaded again.
-                #[cfg(not(windows))]
+                // A link has led to a site that needs its page for computers. No system can change that
+                // before the page is asked for, so this one is loaded again; every other page stays
+                // as it came. It is `reload`, because an address that a page has chosen must not look
+                // like one that somebody has typed.
                 if matches!(event, PageLoadEvent::Started)
                     && let Some(url) = with(|s| s.tab(id).and_then(|t| t.url.clone())).filter(is_for_computers)
                     && fit(id, &url)
@@ -611,8 +617,7 @@ fn is_narrow(app: &AppHandle) -> bool {
 }
 
 /// Before `url` opens in a tab: the page for phones, or the one for computers. Says whether that has
-/// changed. It never loads anything again by itself: an address that a page has chosen would then
-/// look like one that the user has typed.
+/// changed.
 fn fit(id: u32, url: &Url) -> bool {
     let changed = with(|s| {
         let wants = s.wants(url);
@@ -644,7 +649,8 @@ fn guard(window: &WebviewWindow, on: bool) {
     });
 }
 
-/// What the web view says it is, from the next page on. On Windows that is also one that starts now.
+/// What the web view says it is, from the next page on. On Windows a page that has just started is
+/// not the next one, whatever the documentation says.
 #[cfg(windows)]
 fn dress(view: &WebView, phone: bool) {
     use webview2_com::{Microsoft::Web::WebView2::Win32::ICoreWebView2Settings2, take_pwstr};
@@ -833,10 +839,7 @@ fn leave_full_screen(app: &AppHandle, id: u32) {
 /// What a page does by itself: a video that fills the screen, a new window, or its own end.
 #[cfg(windows)]
 fn follow(app: &AppHandle, id: u32, view: &WebView) {
-    use webview2_com::{
-        ContainsFullScreenElementChangedEventHandler, FocusChangedEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-        WindowCloseRequestedEventHandler, take_pwstr,
-    };
+    use webview2_com::{ContainsFullScreenElementChangedEventHandler, FocusChangedEventHandler, NewWindowRequestedEventHandler, WindowCloseRequestedEventHandler};
     use wry::WebViewExtWindows;
     // The video fills only its web view, so the window has to follow.
     let full = ContainsFullScreenElementChangedEventHandler::create(Box::new({
@@ -872,19 +875,6 @@ fn follow(app: &AppHandle, id: u32, view: &WebView) {
         NEW_WINDOWS.with_borrow_mut(|c| c.entry(id).or_default().push_back((clicked.as_bool(), !whole.as_bool())));
         Ok(())
     }));
-    // Only here is it early enough, and nothing has to be asked for twice. It is at once, not
-    // `later`: `fit` calls nothing that could come back.
-    let start = NavigationStartingEventHandler::create(Box::new(move |_, asked| {
-        let mut url = windows_core::PWSTR::null();
-        if let Some(asked) = asked {
-            // SAFETY: a plain question about the event, while it is there.
-            unsafe { asked.Uri(&mut url) }?;
-        }
-        if let Some(url) = Url::parse(&take_pwstr(url)).ok().filter(is_page) {
-            fit(id, &url);
-        }
-        Ok(())
-    }));
     let end = WindowCloseRequestedEventHandler::create(Box::new({
         let app = app.clone();
         move |_, _| {
@@ -905,7 +895,6 @@ fn follow(app: &AppHandle, id: u32, view: &WebView) {
     // SAFETY: the handlers are kept by the web view for as long as that lives.
     let _ = unsafe { view.add_ContainsFullScreenElementChanged(&full, &mut token) };
     let _ = unsafe { view.add_NewWindowRequested(&new, &mut token) };
-    let _ = unsafe { view.add_NavigationStarting(&start, &mut token) };
     let _ = unsafe { view.add_WindowCloseRequested(&end, &mut token) };
     let _ = unsafe { controller.add_GotFocus(&came, &mut token) };
     let _ = unsafe { controller.add_LostFocus(&left, &mut token) };
@@ -1112,16 +1101,18 @@ fn obey(app: &AppHandle, order: &str, value: &str) {
         ("ready", ..) => tell(app),
         ("go", ..) => if let Some(url) = address(value) { go(app, front, url, true) },
         ("phone", Some(view), _) => {
-            note_address(front, Some(&view));
+            // While another page is on its way, the web view still says where it comes from.
+            if with(|s| s.tab(front).is_some_and(|t| !t.loading)) {
+                note_address(front, Some(&view));
+            }
             let url = with(|s| {
                 let tab = s.tab(front)?;
                 let (mut url, phone) = (tab.url.clone()?, tab.phone);
-                let site = site(&url);
+                s.chosen.insert(site(&url), !phone);
                 // Some sites send phones to an address of their own, but nobody back from there.
                 if phone {
-                    let _ = url.set_host(Some(&site));
+                    let _ = url.set_host(Some(&without(&url, &["m.", "mobile."])));
                 }
-                s.chosen.insert(site, !phone);
                 Some(url)
             });
             if let Some(url) = url {
@@ -1310,6 +1301,9 @@ mod tests {
         state.chosen.insert(site(&Url::parse("https://www.youtube.com/").unwrap()), true);
         assert_eq!(wants(&state, "https://m.youtube.com/"), Some(true));
         assert_eq!(wants(&state, "https://music.youtube.com/"), Some(false));
+        for (url, name) in [("https://www.example.com/", "example.com"), ("https://m.example.com/", "example.com"), ("https://www.mobile.de/", "mobile.de"), ("https://mobile.de/", "mobile.de")] {
+            assert_eq!(site(&Url::parse(url).unwrap()), name);
+        }
         assert_eq!(
             for_phones("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36 Edg/152.0.0.0"),
             "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Mobile Safari/537.36 EdgA/152.0.0.0"
