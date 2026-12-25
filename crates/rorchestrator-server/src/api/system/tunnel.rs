@@ -7,7 +7,7 @@ use http::StatusCode;
 use jsval::{Js, JsMut, Value, env, json, stringify_pretty};
 use rorchestrator_db::data_dir::data_dir;
 use rorchestrator_db::settings::get_settings;
-use rorchestrator_exec::http::{Request, fetch};
+use rorchestrator_exec::http::{Redirect, Request, fetch};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,13 +27,15 @@ pub fn dir() -> PathBuf {
     data_dir().join("tunnel")
 }
 
-/// `{ shortId, tunnelUrl }`, `null` when there is none.
+/// `{ shortId, tunnelUrl, registered }`, `null` when there is none.
 pub fn load_state() -> Value {
     std::fs::read_to_string(dir().join("state.json")).ok().and_then(|s| jsval::parse(&s)).unwrap_or_default()
 }
 
-pub fn save_state(short_id: &Value, tunnel_url: Option<&str>) -> Result<(), String> {
-    let state = stringify_pretty(&json!({"shortId": short_id, "tunnelUrl": tunnel_url}), 2);
+/// `registered`: whether the lasting address leads to the tunnel. Files of 9Router and of older
+/// versions do not say; there it always does.
+pub fn save_state(short_id: &Value, tunnel_url: Option<&str>, registered: bool) -> Result<(), String> {
+    let state = stringify_pretty(&json!({"shortId": short_id, "tunnelUrl": tunnel_url, "registered": registered}), 2);
     std::fs::create_dir_all(dir())
         .and_then(|()| std::fs::write(dir().join("state.json"), state))
         .map_err(|e| e.to_string())
@@ -119,8 +121,9 @@ pub async fn is_alive(url: &str, limits: Health) -> bool {
     if !resolves(host, limits.dns).await {
         return false;
     }
-    let health = fetch(Request::get(format!("{url}/api/health"), json!({})), &Value::Null);
-    matches!(timeout(limits.fetch, health).await, Ok(Ok(res)) if res.ok())
+    // This server does not redirect there, so whatever does is another one.
+    let health = Request { redirect: Redirect::Manual, ..Request::get(format!("{url}/api/health"), json!({})) };
+    matches!(timeout(limits.fetch, fetch(health, &Value::Null)).await, Ok(Ok(res)) if res.ok())
 }
 
 pub async fn wait_for_health(url: &str, cancelled: &AtomicBool, limits: Health) -> Result<(), String> {
@@ -138,6 +141,72 @@ pub async fn wait_for_health(url: &str, cancelled: &AtomicBool, limits: Health) 
 }
 
 pub const HEALTH_TIMEOUT: &str = "Health check timeout";
+
+/// Whether an address answers, as the last look at it found.
+#[derive(Default)]
+pub struct Seen {
+    url: String,
+    alive: Option<bool>,
+    at: i64,
+    looking: bool,
+}
+
+/// For the dashboard, whose Content-Security-Policy keeps the browser from looking itself. `null`
+/// while the answer is on its way: the look goes on in the background, so nobody waits for a dead
+/// address here.
+pub fn reachable(seen: &'static Mutex<Seen>, url: &str, limits: Health) -> Value {
+    const FRESH_MS: i64 = 5000;
+    if !is_tunnel_address(url) {
+        return Value::Bool(false);
+    }
+    let mut last = lock(seen);
+    if last.url != url {
+        *last = Seen { url: url.into(), ..Default::default() };
+    }
+    if !last.looking && env::now_ms() - last.at > FRESH_MS {
+        (last.looking, last.alive) = (true, None);
+        let url = url.to_string();
+        tokio::spawn(async move {
+            let alive = Some(is_alive(&url, limits).await);
+            let mut last = lock(seen);
+            // The tunnel may have got another address meanwhile.
+            if last.url == url {
+                *last = Seen { url, alive, at: env::now_ms(), looking: false };
+            }
+        });
+    }
+    last.alive.map_or(Value::Null, Value::Bool)
+}
+
+/// Settings can be changed by a request, so an address from there could lead this server to
+/// another computer of the network. Only names of the tunnel services are looked at.
+fn is_tunnel_address(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| {
+        let host = u.host_str().unwrap_or_default();
+        u.scheme() == "https"
+            && u.port().is_none()
+            && [".trycloudflare.com", ".abc-tunnel.us", ".ts.net"].iter().any(|end| host.ends_with(end))
+    })
+}
+
+#[test]
+fn only_addresses_of_the_tunnel_services_are_looked_at() {
+    for url in ["https://one-two.trycloudflare.com", "https://rabc123.abc-tunnel.us", "https://pc.tail1.ts.net"] {
+        assert!(is_tunnel_address(url), "{url}");
+    }
+    for url in [
+        "",
+        "http://pc.tail1.ts.net",
+        "https://pc.tail1.ts.net:8443",
+        "https://127.0.0.1",
+        "https://169.254.169.254/#.ts.net",
+        "https://pc.ts.net@localhost",
+        "https://pc.ts.net.example.com",
+        "https://evilts.net",
+    ] {
+        assert!(!is_tunnel_address(url), "{url}");
+    }
+}
 
 /// Then looks after what is on.
 async fn change(work: impl Future<Output = Result<Value, String>> + Send + 'static) -> Result<Value, String> {
@@ -182,6 +251,9 @@ pub async fn status() -> Response {
         probes = json!({"tunnel": cloudflared::status(&settings), "tailscale": tailscale::status(&settings)});
         *lock(&PROBES) = (env::now_ms(), probes.clone());
     }
+    let (tunnel, tailscale) = (cloudflared::reachable(probes.at("tunnel")), tailscale::reachable(probes.at("tailscale")));
+    probes.slot("tunnel").set("reachable", tunnel);
+    probes.slot("tailscale").set("reachable", tailscale);
     probes.set("download", cloudflared::download_status());
     crate::json(StatusCode::OK, &probes)
 }

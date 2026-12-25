@@ -27,5 +27,7 @@
 @media(prefers-reduced-motion:reduce){.spin{animation-duration:3s}}
 #connect-root{min-width:0;width:100%}
 #connect-root .lg-glass-strong,[data-connect-portal] .lg-glass-strong{background:var(--color-surface);border:1px solid var(--color-border);box-shadow:var(--lift)}
+/* Why a tunnel failed can take more than one line. */
+#connect-root .h-9.border-red-300{height:auto;min-height:2.25rem;padding-block:.375rem;overflow-wrap:anywhere}
 #connect-root .lg-scrim,[data-connect-portal] .lg-scrim{background:rgba(0,0,0,.45);backdrop-filter:blur(4px)}
 #connect-root .custom-scrollbar,[data-connect-portal] .custom-scrollbar{scrollbar-width:thin;scrollbar-color:var(--color-border) transparent}

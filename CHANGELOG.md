@@ -1,3 +1,11 @@
+# Unreleased
+
+## Fixes
+- **Address and keys** shows the address of the tunnel and of Tailscale again. It stayed at "Tunnel checking..." or "Waiting for tunnel ready...", because the page asked the address itself and the security rules of the dashboard refuse that. The server looks now, and the rules stay as strict as they were.
+- The **tunnel** opens when the service behind its lasting address (`abc-tunnel.us`) cannot be reached. It then has an address at `trycloudflare.com`, which changes with every start.
+- **Security**: a tunnel that could not be set up is closed. Before, `cloudflared` could stay open to the internet while the page said that enabling had failed.
+- When the tunnel fails, the page says why, for example that a name was not found or what `cloudflared` said last, instead of "fetch failed" or "cloudflared killed".
+
 # ROrchestrator 1.0.2 (2026-12-25)
 
 ## Features

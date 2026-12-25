@@ -36,6 +36,25 @@ const renamed = (text) =>
 // Only addresses and the package of 9Router.
 const upstreamConfig = path.join(vendorSrc, "shared", "constants", "config.js");
 
+// Where the page of 9Router asks the address of a tunnel itself. The Content-Security-Policy of the
+// dashboard refuses that, and the page would say "Tunnel checking..." for ever.
+const endpointPage = path.join(vendorSrc, "app", "(dashboard)", "dashboard", "endpoint");
+const HEALTH_CHECKS = new Map([
+  [path.join(endpointPage, "endpointPing.js"), ["fetch(`${url}/api/health`, "]],
+  [path.join(endpointPage, "EndpointPageClient.js"), ["fetch(h, ", "fetch(healthUrl, "]],
+]);
+function askingTheServer(file, source) {
+  const checks = HEALTH_CHECKS.get(file) || [];
+  let out = source;
+  for (const check of checks) {
+    if (out.split(check).length !== 2) throw new Error(`${file}: expected "${check}" once. Look how 9Router checks a tunnel now`);
+    out = out.replace(check, () => check.replace("fetch(", "tunnelHealth("));
+  }
+  // Each check that is left out of the list above would fail without a word.
+  if (/\bfetch\([^)]*mode: "(no-)?cors"/.test(out)) throw new Error(`${file}: a request to another site, which the dashboard refuses`);
+  return checks.length ? `import { tunnelHealth } from "connect-tunnel-health";\n${out}` : out;
+}
+
 const connectResolverPlugin = {
   name: "connect-resolver",
   setup(build) {
@@ -52,6 +71,8 @@ const connectResolverPlugin = {
 
     build.onResolve({ filter: /^connect-jsx\/jsx-runtime$/ }, () => ({ path: jsxRuntimePath }));
     build.onResolve({ filter: /^connect-jsx\/jsx-dev-runtime$/ }, () => ({ path: jsxDevRuntimePath }));
+
+    build.onResolve({ filter: /^connect-tunnel-health$/ }, () => ({ path: path.join(shimsDir, "tunnel-health.js") }));
 
     build.onResolve({ filter: /^next\/link$/ }, () => ({ path: nextLinkShim }));
     build.onResolve({ filter: /^next\/image$/ }, () => ({ path: nextImageShim }));
@@ -97,7 +118,7 @@ const connectResolverPlugin = {
       }
       const source = await fs.promises.readFile(args.path, "utf8");
       const isPage = args.path.startsWith(vendorSrc) && args.path !== upstreamConfig;
-      const contents = isPage ? renamed(source) : source;
+      const contents = isPage ? renamed(askingTheServer(args.path, source)) : source;
       return { contents, loader: "jsx" };
     });
   },

@@ -2,7 +2,7 @@
 //! daemon on a socket of our own, logs in and opens the funnel.
 
 use super::process::{self, Chunk, PLATFORM, chunks, command, detach, extended_path, output, succeeds, which};
-use super::tunnel::{self, HEALTH_TIMEOUT, Health, Service, lock, short_id, wait_for_health};
+use super::tunnel::{self, HEALTH_TIMEOUT, Health, Seen, Service, lock, short_id, wait_for_health};
 use super::{reply, sse};
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
@@ -153,6 +153,15 @@ pub fn status(settings: &Value) -> Value {
         "running": running,
         "loggedIn": logged_in,
     })
+}
+
+/// Whether the address in [`status`] answers.
+pub fn reachable(status: &Value) -> Value {
+    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Default::default);
+    if !status.at("settingsEnabled").truthy() {
+        return Value::Bool(false);
+    }
+    tunnel::reachable(&SEEN, status.at("tunnelUrl").text(), HEALTH)
 }
 
 /// `https://<name of this machine in the tailnet>`
