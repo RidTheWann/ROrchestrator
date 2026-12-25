@@ -47,10 +47,11 @@ const SEARCH: &str = "https://www.google.com/search";
 /// From this width on there is room for a page for computers.
 const WIDE: f64 = 700.0;
 /// Sites that keep their page for computers: the one for phones stops the music when it goes out of
-/// view, or only sends people to an app. The sign-in of Google sees the web view as it is.
-const FOR_COMPUTERS: [&str; 12] = [
+/// view, only sends people to an app, or needs a finger to go on to the next video (TikTok). The
+/// sign-in of Google sees the web view as it is.
+const FOR_COMPUTERS: [&str; 13] = [
     "youtube.com", "youtu.be", "spotify.com", "soundcloud.com", "music.apple.com", "deezer.com", "tidal.com", "joox.com", "whatsapp.com", "telegram.org",
-    "discord.com", "accounts.google.com",
+    "discord.com", "tiktok.com", "accounts.google.com",
 ];
 /// How wide the window is at first.
 const WIDTH: f64 = 440.0;
@@ -1295,7 +1296,7 @@ mod tests {
         for url in ["https://music.youtube.com/", "https://m.youtube.com/watch?v=1", "https://open.spotify.com/", "https://youtu.be/1", "https://accounts.google.com/", "https://web.whatsapp.com/", "http://localhost:5173/", "http://192.168.1.4/"] {
             assert_eq!(wants(&state, url), Some(false), "{url}");
         }
-        for url in ["https://www.tiktok.com/", "https://www.google.com/", "https://notyoutube.com/", "https://youtube.com.example/"] {
+        for url in ["https://www.instagram.com/", "https://www.google.com/", "https://notyoutube.com/", "https://youtube.com.example/"] {
             assert_eq!(wants(&state, url), None, "{url}");
         }
         state.chosen.insert(site(&Url::parse("https://www.youtube.com/").unwrap()), true);
