@@ -173,6 +173,25 @@ fn translate_page(dict: &Value, html: &str) -> String {
     out
 }
 
+/// The language that a browser asks for, if we have it.
+pub(crate) fn wanted(headers: &HeaderMap) -> &'static str {
+    let all = crate::client_ip::first(headers, header::ACCEPT_LANGUAGE).unwrap_or_default();
+    let known = |tag: &str| {
+        let tag = tag.split(';').next().unwrap_or_default().trim();
+        let short = tag.split('-').next().unwrap_or_default();
+        let like = |name: &str| NAMES.iter().find(|(id, ..)| id.eq_ignore_ascii_case(name)).map(|v| v.0);
+        like(tag).or_else(|| like(short))
+    };
+    all.split(',').find_map(known).unwrap_or("en")
+}
+
+pub(super) fn in_language(code: &str, html: String) -> String {
+    match messages(code) {
+        Some(dict) => translate_page(dict, &html),
+        None => html,
+    }
+}
+
 impl Context {
     pub(super) fn language(&self) -> &'static str {
         auth::cookie(&self.headers, "locale")
@@ -180,10 +199,14 @@ impl Context {
             .unwrap_or("en")
     }
     pub(super) fn localized(&self, html: String) -> String {
-        match messages(self.language()) {
-            Some(dict) => translate_page(dict, &html),
-            None => html,
+        in_language(self.language(), html)
+    }
+    /// The same for a browser that is here for the first time: what it asks for, if we have that.
+    pub(super) fn spoken(&self) -> &'static str {
+        if auth::cookie(&self.headers, "locale").is_some() {
+            return self.language();
         }
+        wanted(&self.headers)
     }
 }
 

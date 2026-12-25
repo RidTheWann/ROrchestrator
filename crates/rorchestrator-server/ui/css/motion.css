@@ -4,6 +4,10 @@
  @view-transition{navigation:auto}
  .scene{view-transition-name:scene}
  .dock{view-transition-name:dock}
+ /* One and the same pane: it grows into the list of chats, and back into the menu. */
+ @media(min-width:861px){.agent-side{view-transition-name:dock}}
+ /* Without a name of its own the conversation would lie under the light until the end. */
+ .agent-main{view-transition-name:sheet}
  .pet{view-transition-name:pet}
  html:not([data-effects=off]){
   & .dock.ready .dock-blob{transition:translate .42s cubic-bezier(.3,1.35,.45,1),width .42s cubic-bezier(.3,1.35,.45,1),height .42s}
@@ -24,6 +28,9 @@
  }
  @starting-style{html:not([data-effects=off]) :is(:is(.shell-dialog,#app-menu):popover-open,.picker[open]){opacity:0;translate:0 10px}}
  ::view-transition-group(*){animation-duration:.26s;animation-timing-function:cubic-bezier(.2,.8,.3,1)}
+ /* The pane is cut, and what is in it keeps its size. */
+ ::view-transition-group(dock){overflow:clip}
+ ::view-transition-old(dock),::view-transition-new(dock){width:auto;height:auto}
  ::view-transition-old(root){animation:leave .1s ease-in both}
  ::view-transition-new(root){animation:enter .24s cubic-bezier(.2,.8,.3,1) both}
  [data-effects=off]::view-transition-group(*),[data-effects=off]::view-transition-old(*),[data-effects=off]::view-transition-new(*){animation-duration:0s}
@@ -38,6 +45,7 @@
 }
 [data-effects=off]{
  --card:var(--color-surface);--edge:var(--color-border);--inset:var(--color-bg);--rest:none;
+ --pane:var(--color-surface);--pane-rim:inset 0 0 0 1px var(--color-border);
  & .scene :is(svg,img),& .scene:after{display:none}
- & .scene{background:var(--color-bg)}
+ & .scene,& body>.glow{background:var(--color-bg)!important}
 }

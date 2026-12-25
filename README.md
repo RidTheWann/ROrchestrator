@@ -9,6 +9,7 @@
 - **Combos** put several models under one name: in order, in turns, by request, or with a lead model that splits the work
   (**Orchestrator**). [Ready-made combos](#combos-from-benchmarks) follow the published benchmarks.
 - **Agent Chat** is a coding agent for any of these models, with the skills, plugins and MCP servers you already use.
+  Follow and steer it from your phone with [**Remote control**](#remote-control).
 - **Token Saver** sends less text to the models. It builds on [the work of others](#thanks).
 - **One program**: server, dashboard, scheduler and command line are a single Rust executable, also as a desktop program with a
   tray icon. Your accounts, keys and history stay on your computer. All requests, sign-ins and renewals run natively in Rust by
@@ -24,15 +25,18 @@ See [what is covered and what is not](crates/README.md) before switching an exis
 
 | Menu | What is there |
 |---|---|
-| **Chat** | Agent Chat, the first page |
+| **Chat** | Agent Chat, the first page of the desktop program |
 | **Connect** | your AI accounts, the address and keys for your apps, and the setup of the apps on this computer |
 | **Models** | combos, and services for pictures, sound and search. Running a test there sends your input to the service and can cost money. |
 | **Usage** | what was sent, the limits of each account, and Token Saver |
 | **Tools** | skills, proxies and the log of the server |
 | **Settings** | the way to the first answer, language, security, network and looks |
 
-It starts plain, in black and white. Under **Appearance** (the palette icon) you can choose colours, a drawing or your own
-picture as wallpaper, a pet, and how much effect your computer should draw. The choice is saved with the settings, so the
+In the browser it opens with **Usage**, where you see how everything is doing. The desktop program opens **Chat**. The pages
+are the same. In **Chat** the menu stands below the list of chats, and both can be hidden, so that only the conversation is left.
+
+It starts in black and white, with a soft light behind the menu and the chats. Under **Appearance** (the palette icon) you
+can turn that off, or choose colours, a drawing or your own picture as wallpaper, a pet, and how much effect your computer should draw. The choice is saved with the settings, so the
 desktop program looks the same. A picture is made smaller in the browser, stays on your computer, and is only shown to
 somebody who has signed in. All forms also work without JavaScript.
 
@@ -98,11 +102,20 @@ its diff or output. The model needs to support tools. Without a folder it only a
 | Ask first | Reads. Every change and command waits for your yes. |
 | Accept edits | Reads and changes files. Commands wait. |
 | Full access | Everything except steps that are hard to undo, such as deleting folders or `git push`. |
+| Ultra access | Everything. It never asks for permission. |
 
-In every mode it asks before it reads files that look like secrets, such as `.env`, and before it changes
-files that control other programs, such as `.git` or `.mcp.json`. File tools stay in the working folder.
+In every mode but Ultra access it asks before it reads files that look like secrets, such as `.env`, and before it
+changes files that control other programs, such as `.git` or `.mcp.json`. File tools stay in the working folder.
 Commands run with your rights and can reach further, so use Full access only with content you trust.
-**Undo** puts back the files of a request. It does not undo what commands did.
+
+> **Ultra access** deletes, overwrites, uploads and reads secrets without a word. The text of a file, a web page or a tool
+> can lead the agent to do that. Use it only where nothing can be lost, such as a copy of the project or a virtual machine.
+> New chats in a folder for which you chose it start with it, and chats in other folders do not.
+
+**Undo** puts back the files of a request. Under each message that you sent there are two more buttons: one to **edit** it
+and send it again, and one to **go back** to before it. What came after leaves the chat, and the files that the agent
+changed since can be put back with it. If a file was changed by something else in the meantime, nothing happens and it says
+which one. None of these undoes what commands did.
 
 - **Enhance** (Ctrl+Shift+E) rewrites your draft before you send it. It uses the names of your files, your
   commands and your AGENTS.md or CLAUDE.md, lists what it assumed and asks what only you can answer. It then
@@ -118,13 +131,59 @@ Commands run with your rights and can reach further, so use Full access only wit
   PowerShell, goes back to the model with the right one before you are asked, and errors that come from the
   computer are explained. It permits nothing: every command still follows the mode. It is a part of Agent Chat
   with nothing to install; the switch is under **Settings → Agent Chat**.
+- Chats are grouped by project, and those that need you are on top. The question of another chat also shows above
+  the composer, where you can answer it for this one step. **Steps** shows all that the agent did on one line; a click
+  goes there. Ctrl+/ lists the keyboard shortcuts.
 - Type `/` for commands and skills and `@` for files. Attach text files and pictures, or drop them on the page.
   A message sent during work is read at the next step. Esc stops.
 
-Files, commands, skills and MCP servers are only for a user on the computer of the server. On another
-computer Agent Chat is a plain chat. The conversation, including files the agent reads, goes to the provider
-of the selected model. Chats are saved in `DATA_DIR/agent` until you delete them with the button
-on each one in the list.
+Files, commands, skills and MCP servers are only for a user on the computer of the server, and for a device that this
+user has connected with **Remote control**. On any other computer Agent Chat is a plain chat. The conversation, including files the agent reads, goes to the provider
+of the selected model. Chats are saved in `DATA_DIR/agent` until you delete them from the menu (⋯)
+of each one in the list.
+
+### Answers that are checked
+
+The agent works by two rules that are built in: it does only what you asked for, and it says only what it knows. The program
+does not leave this to the model alone. When a turn in a folder ends, it compares the answer with what has really happened:
+
+- files and lines that the answer names but that are not there,
+- a change that it reports although nothing was changed, and a check that it calls passed although none has succeeded since the
+  last change,
+- packages, second versions of a file and documents that were added without being asked for.
+
+The model gets what does not hold back once and has to correct itself. What still does not hold then is listed below the answer.
+This costs nothing when all is well and one more request when it is not. It finds what can be looked up on the computer, and in
+doubt it says nothing. So a wrong statement can still get through, and whether an idea is right is for you to judge.
+
+### Remote control
+
+Continue a chat on your phone while the work goes on at the computer. Choose **Remote control** at the top right of Agent
+Chat, turn it on, and scan the code with the camera of the phone. There you see the same chats live, answer what the agent
+asks, and give it new work. The computer has to stay on and awake, and the phone gets no push messages.
+
+> **This opens a way to your computer from outside.** It is off until you turn it on, and asks for **Require login**, a
+> password of your own and **Require API key** first. A phone gets in with a code, which works once and for five minutes, so show
+> it to nobody. A connected device sees all your chats, and lets the agent work in the folders of these chats with every mode,
+> also **Full access** and **Ultra access**. Whoever holds it can then run any command on your computer. It opens no other page
+> and sees no settings, accounts or keys. Under **Remote control** you disconnect a device or turn everything off, which counts at
+> once: do that when a phone is lost. While the way in is open, the sign-in page and your API can be reached from the internet
+> too, behind your password and your API keys.
+
+The way in is Tailscale if you have turned it on under **Address and keys**. Its address stays the same, and only your own
+computer can read what goes through. Otherwise it is a quick tunnel of Cloudflare, which needs no account. Cloudflare could read what goes
+through that one, and its address changes each time the tunnel starts, so then you scan a new code. The lasting address of the tunnel
+(`abc-tunnel.us`) is registered as for every tunnel, but phones are not sent there, because it leads through one more server.
+
+### Browser
+
+The desktop program has a small browser in a window of its own, for music, social media or looking something up while an
+agent works. The button is at the top right of Agent Chat. The window floats above the others until you release the pin, and
+has two tabs at most. Nothing of it runs before you open it, and closing it ends its web pages. A tab that is silent and out of
+view goes to sleep after three minutes and loads again when you choose it. How much memory it takes depends on the pages. In a narrow
+window sites are asked for their page for phones, which is lighter; the button with the phone changes that for a site. On Windows
+the page for a new tab has a switch that blocks trackers and many ads. Sign-ins are kept apart from the dashboard and from your own browser. Some sites refuse small browsers like this one, for example the sign-in of Google, and on
+Linux music with copy protection (Spotify) does not play; the button with the arrow, to the right of the address, opens the page in your own browser.
 
 ## Run the server
 

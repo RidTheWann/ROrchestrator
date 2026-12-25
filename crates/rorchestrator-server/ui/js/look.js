@@ -28,6 +28,8 @@
     toggle.setAttribute("aria-label", toggle.title);
     $(".material-symbols-outlined", toggle).replaceWith(RO.icon(`${next}_mode`));
   }
+  // Agent Chat goes from its first page to a conversation, or back, without loading a page.
+  document.addEventListener("ro:front", () => { const form = $("[data-look-form]"); if (form && $("body > .photo")) scene(form); });
   RO.on("#theme-toggle", (toggle) => {
     syncToggle();
     dark.addEventListener("change", () => setTimeout(syncToggle));
@@ -47,7 +49,8 @@
     $(".look-check", form).hidden = wall !== "own";
     if (wall === "none") return;
     const box = el("div", { class: "scene", "aria-hidden": "true" });
-    if (wall === "own") {
+    if (wall === "glow") box.classList.add("glow");
+    else if (wall === "own") {
       const front = !!$(".agent-welcome") || $("[name=sharp]", form).checked;
       box.classList.add("photo", ...(front ? [] : ["soft"]));
       box.append(el("img", { alt: "", src: `/api/wallpaper?${front ? "" : "part=soft&"}v=${form.dataset.version || Date.now()}` }));
@@ -108,9 +111,9 @@
         if (name === "mode") change(() => mode(value));
         if (name === "theme") change(() => {
           root.dataset.look = value;
-          // Nobody chose a wallpaper yet: a theme brings its drawing, none takes it away.
+          // Nobody chose a wallpaper yet: a theme brings its drawing, without one it is soft light.
           if (!("follows" in form.dataset)) return;
-          $(`[name=wallpaper][value=${value === "plain" ? "none" : "scene"}]`, form).checked = true;
+          $(`[name=wallpaper][value=${value === "plain" ? "glow" : "scene"}]`, form).checked = true;
           scene(form);
           lens();
         });
@@ -146,7 +149,7 @@
     new ResizeObserver(() => { lead(here); lens(); }).observe(dock);
   });
 
-  // The rim of the menu bends what is behind it. The map for that is drawn once for a size;
+  // Over a wallpaper the rim of the menu bends what is behind it. The map for that is drawn once for a size;
   // after that the graphics card does the rest, on a strip of the window. Only Chromium,
   // which is also the webview of Windows, can do it; elsewhere the glass is plain.
   const NS = "http://www.w3.org/2000/svg";
@@ -155,7 +158,7 @@
     const dock = $(".dock");
     if (!dock || !window.chrome) return;
     const width = dock.offsetWidth, height = dock.offsetHeight;
-    if (root.classList.contains("lite") || !width || !$("body > .scene")) { dock.style.backdropFilter = ""; size = ""; return; }
+    if (root.classList.contains("lite") || !width || innerWidth <= 680 || !$("body > .scene:not(.glow)")) { dock.style.backdropFilter = ""; size = ""; return; }
     if (size === `${width}x${height}`) return;
     size = `${width}x${height}`;
     const canvas = Object.assign(document.createElement("canvas"), { width, height }), pen = canvas.getContext("2d");

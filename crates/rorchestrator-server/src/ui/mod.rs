@@ -3,6 +3,7 @@
 mod actions;
 mod agent;
 mod locale;
+pub(crate) use locale::wanted;
 mod look;
 mod pages;
 mod shell;
@@ -38,6 +39,8 @@ struct Context {
     query: Form,
     /// The user sits at this computer.
     local: bool,
+    /// A phone that was paired asks for Agent Chat, see `crate::agent::remote`.
+    device: Option<crate::agent::remote::Device>,
 }
 /// The body of a form, or `None` when it is larger than `most`. The rest of it is still read
 /// and dropped: a browser that cannot finish sending reports a broken connection, not our answer.
@@ -133,6 +136,9 @@ fn data_page(title: &str, body: &str, dark: bool) -> Response {
     document(title, body, if dark { "dark" } else { "light" }, "en")
 }
 
+/// With the version, so that a new program does not wait for old drawings to leave the browser.
+const SPRITE: &str = concat!("/ui/icons.svg?v=", env!("UI_VERSION"));
+
 /// Icons are written as `<span class="material-symbols-outlined">name</span>`, the markup of
 /// the original. Draws them from the sprite in `ui/icons.svg` instead of a font.
 fn icons(html: &str) -> String {
@@ -155,7 +161,7 @@ fn icons(html: &str) -> String {
         let attributes = &rest[start + "<span".len()..close];
         let hidden = if attributes.contains("aria-hidden") { "" } else { r#" aria-hidden="true""# };
         out += &rest[..start];
-        out += &format!(r##"<svg{attributes}{hidden}><use href="/ui/icons.svg#{}"/></svg>"##, name.trim());
+        out += &format!(r##"<svg{attributes}{hidden}><use href="{SPRITE}#{}"/></svg>"##, name.trim());
         rest = &rest[close + 1 + name.len() + "</span>".len()..];
     }
     out + rest
@@ -166,7 +172,7 @@ fn icons_come_from_the_sprite() {
     let icon = |name: &str| format!(r#"<b><span class="material-symbols-outlined">{name}</span></b>"#);
     assert_eq!(
         icons(&icon("add")),
-        r##"<b><svg class="material-symbols-outlined" aria-hidden="true"><use href="/ui/icons.svg#add"/></svg></b>"##
+        format!(r##"<b><svg class="material-symbols-outlined" aria-hidden="true"><use href="{SPRITE}#add"/></svg></b>"##)
     );
     for same in [icon("a b"), icon("<i>x</i>"), "<span>material-symbols-outlined</span>".into()] {
         assert_eq!(icons(&same), same);
@@ -303,7 +309,7 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
     }
     if !matches!(
         path.as_str(),
-        "/login" | "/callback" | "/landing" | "/dashboard"
+        "/login" | "/callback" | "/landing" | "/dashboard" | "/remote"
     ) && !path.starts_with("/dashboard/")
     {
         return StatusCode::NOT_FOUND.into_response();
@@ -329,8 +335,12 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
         path,
         dark,
         local,
+        device: req.extensions().get().cloned(),
     };
     let post = req.method() == Method::POST;
+    if post && c.path == "/remote" {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
     if post {
         let origin = c.headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
         let form = c.headers.get(header::CONTENT_TYPE).is_some_and(|v| {
@@ -388,6 +398,7 @@ pub(super) async fn serve(api: Router, req: Request) -> Response {
             .await
             .unwrap_or_else(|e| c.notice(&e, false)),
         "/landing" => pages::landing(&c),
+        "/remote" => agent::entrance(&c),
         _ => pages::render(&c)
             .await
             .unwrap_or_else(|e| c.notice(&e, false)),

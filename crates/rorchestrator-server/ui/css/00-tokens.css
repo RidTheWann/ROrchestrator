@@ -1,6 +1,6 @@
 /* Colours. A theme is two hues, a strength for surfaces and one for accents; light, dark and
    every shade follow from them. Without a theme the dashboard is black on white like the
-   logo, and flat: colour is left to what needs attention.
+   logo: colour is left to what needs attention, and to the soft light behind the frames.
    Text on these surfaces keeps a contrast of at least 4.5 in every theme. */
 :root{
  --h:205;--h2:178;--c:1;--a:1;--on-action:#fff;--round:14px;--button:10px;
@@ -36,6 +36,14 @@
  --sky:linear-gradient(oklch(.9 calc(.045*var(--c)) var(--h)),oklch(.96 calc(.022*var(--c)) var(--h2)) 62%);
  --orb:oklch(1 .02 90/.75);
  --far:oklch(.87 calc(.05*var(--c)) var(--h2));--mid:oklch(.8 calc(.065*var(--c)) var(--h2));--near:oklch(.7 calc(.08*var(--c)) var(--h));
+ /* Light glass: a clear fill, a bright rim and one still highlight. It is not a blur, so it costs
+    no more than a flat surface. What is read or typed stands on `--sheet`, which is solid. */
+ --light-a:oklch(.86 .07 var(--h));--light-b:oklch(.9 .06 var(--h2));--light-c:oklch(.91 .05 calc(var(--h) - 40));--light-base:var(--color-bg);
+ --pane:radial-gradient(16rem 7rem at 22% -1.5rem,oklch(1 0 0/.75),oklch(1 0 0/0)),linear-gradient(165deg,oklch(1 0 0/.74),oklch(1 0 0/.5) 46%,oklch(1 0 0/.64));
+ --pane-rim:inset 0 0 0 1px oklch(1 0 0/.62),inset 0 1.5px 0 oklch(1 0 0/.95),0 0 0 .5px oklch(.3 .03 260/.14),0 14px 34px -22px oklch(.3 .05 260/.5);
+ --sheet:oklch(.998 calc(.002*var(--c)) var(--h));
+ /* The four things a chat can say. Each also has a shape of its own. */
+ --work:#1d5fd0;--ask:#8f4a00;--ask-line:#e2a24a;--ask-soft:#fff4e2;
 }
 .dark{
  --color-bg:oklch(.19 calc(.022*var(--c)) var(--h));
@@ -65,6 +73,11 @@
  --sky:linear-gradient(oklch(.185 calc(.028*var(--c)) var(--h)),oklch(.29 calc(.045*var(--c)) var(--h)) 72%);
  --orb:oklch(.42 calc(.05*var(--c)) var(--h)/.75);
  --far:oklch(.315 calc(.05*var(--c)) var(--h2));--mid:oklch(.27 calc(.045*var(--c)) var(--h2));--near:oklch(.225 calc(.036*var(--c)) var(--h));
+ --light-a:oklch(.36 .075 var(--h));--light-b:oklch(.31 .06 var(--h2));--light-c:oklch(.3 .05 calc(var(--h) - 40));
+ --pane:radial-gradient(16rem 7rem at 22% -1.5rem,oklch(1 0 0/.08),oklch(1 0 0/0)),linear-gradient(165deg,oklch(.2 .01 260/.5),oklch(.17 .01 260/.62) 46%,oklch(.2 .01 260/.52));
+ --pane-rim:inset 0 0 0 1px oklch(1 0 0/.09),inset 0 1px 0 oklch(1 0 0/.24),0 16px 36px -22px #000c;
+ --sheet:oklch(.185 calc(.012*var(--c)) var(--h));
+ --work:#8ab4ff;--ask:#ffc27a;--ask-line:#a8702a;--ask-soft:#38290f;
 }
 html[data-look=plain]{
  --c:.06;
@@ -74,6 +87,7 @@ html[data-look=plain]{
  --action:oklch(.2 .003 260);--action-hover:oklch(.36 .003 260);
  --accent:oklch(.32 .004 260);--color-primary:oklch(.24 .004 260);--color-primary-hover:#000;--accent-soft:oklch(.2 0 0/.065);
  --card:#fff;--edge:var(--color-border);--inset:oklch(.975 .001 260);--rest:none;
+ --light-a:oklch(.83 .09 262);--light-b:oklch(.89 .075 52);--light-c:oklch(.9 .065 168);--light-base:oklch(.955 .014 262);--sheet:#fff;
 }
 html[data-look=plain].dark{
  --color-bg:oklch(.165 .002 260);--color-surface:oklch(.215 .003 260);--color-surface-2:oklch(.26 .003 260);--color-surface-3:oklch(.32 .004 260);
@@ -82,6 +96,7 @@ html[data-look=plain].dark{
  --action:oklch(.955 .002 260);--action-hover:oklch(.84 .002 260);--on-action:oklch(.18 .002 260);
  --accent:oklch(.85 .003 260);--color-primary:oklch(.96 .002 260);--color-primary-hover:#fff;--accent-soft:oklch(1 0 0/.085);
  --card:oklch(.195 .003 260);--inset:oklch(.15 .002 260);
+ --light-a:oklch(.38 .1 264);--light-b:oklch(.31 .07 40);--light-c:oklch(.32 .06 178);--light-base:oklch(.175 .02 264);--sheet:oklch(.185 .003 260);
 }
 [data-look=lagoon]{--h:205;--h2:178}
 [data-look=sky]{--h:252;--h2:220}

@@ -7,7 +7,7 @@ use http::{HeaderMap, header};
 use jsval::{Js, Value};
 
 /// No login needed.
-const PUBLIC_API_PATHS: [&str; 10] = [
+const PUBLIC_API_PATHS: [&str; 11] = [
     "/api/health",
     "/api/init",
     "/api/locale",
@@ -18,6 +18,8 @@ const PUBLIC_API_PATHS: [&str; 10] = [
     "/api/auth/saml",
     "/api/version",
     "/api/settings/require-login",
+    // Wants a code from the screen of the computer, see `agent::remote`.
+    "/api/remote/pair",
 ];
 
 /// LLM endpoints: free for local clients, an API key for everyone else.
@@ -37,7 +39,7 @@ const ALWAYS_PROTECTED: [&str; 9] = [
 ];
 
 /// Start processes or read secrets of the host.
-const LOCAL_ONLY_PATHS: [&str; 21] = [
+const LOCAL_ONLY_PATHS: [&str; 23] = [
     "/api/cli-tools/cowork-settings",
     "/api/cli-tools/antigravity-mitm",
     "/api/mcp/",
@@ -59,6 +61,8 @@ const LOCAL_ONLY_PATHS: [&str; 21] = [
     "/api/agent/folders",
     "/api/agent/files",
     "/api/agent/extensions",
+    "/api/agent/browser",
+    "/api/agent/remote",
 ];
 
 /// Return an API key of the host. The JS guard gives it to anyone while login is off.
@@ -82,6 +86,9 @@ pub struct Request<'a> {
     pub session: bool,
     /// A valid `x-9r-cli-token`.
     pub cli_token: bool,
+    /// A device that the user has paired asks for something that such a device may, and for nothing
+    /// else: see `agent::remote::may`. Its key opens no other rule below.
+    pub device: bool,
 }
 
 /// `settings` is `None` when they cannot be read, which means login is required.
@@ -90,6 +97,9 @@ pub fn decide(
     settings: impl Fn() -> Option<Value>,
     valid_api_key: impl Fn(&str) -> bool,
 ) -> Decision {
+    if r.device {
+        return Decision::Allow;
+    }
     let trusted = r.session || r.cli_token;
     let login_off = || settings().is_some_and(|s| s.at("requireLogin") == &Value::Bool(false));
     let starts = |list: &[&str]| list.iter().any(|p| r.route.starts_with(p));

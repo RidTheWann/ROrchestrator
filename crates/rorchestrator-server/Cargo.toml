@@ -46,6 +46,7 @@ futures-util.workspace = true
 unicode-normalization.workspace = true
 flate2 = "1"
 png = "0.18"
+qrcodegen = "1.8"
 dotenvy = "0.15.7"
 
 aes-gcm.workspace = true

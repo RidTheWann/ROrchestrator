@@ -1,0 +1,6 @@
+{
+  "identifier": "browser-bar",
+  "description": "The bar of the small browser gives orders to its window. No other page has a command.",
+  "webviews": ["browser"],
+  "permissions": ["allow-browser"]
+}

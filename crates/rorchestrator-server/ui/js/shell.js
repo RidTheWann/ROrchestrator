@@ -127,16 +127,16 @@
   // The time zone of the person in front of the page, not of the server.
   RO.on("[data-timezone]", (field) => { field.value ||= Intl.DateTimeFormat().resolvedOptions().timeZone || ""; });
 
-  // Resolves to true when confirmed.
-  RO.ask = ({ title, message, confirm = "Confirm", danger = true }) => new Promise((resolve) => {
+  // Resolves to true when confirmed. `careful`: the Enter that brought the question up must not answer it.
+  RO.ask = ({ title, message, confirm = "Confirm", danger = true, careful = false }) => new Promise((resolve) => {
     const button = "h-9 px-4 text-sm font-semibold rounded-lg cursor-pointer";
     const done = (answer) => { dialog.close(); dialog.remove(); resolve(answer); };
     const dialog = el("dialog", { class: "picker lg-surface", "aria-label": title },
       el("header", {}, el("h3", {}, title), el("button", { type: "button", class: "icon", "aria-label": "Close", onclick: () => done(false) }, RO.icon("close"))),
       el("p", { class: "text-text-muted whitespace-pre-line" }, message),
       el("div", { class: "flex items-center justify-end gap-3 mt-6" },
-        el("button", { type: "button", class: `${button} text-text-muted`, onclick: () => done(false) }, "Cancel"),
-        el("button", { type: "button", autofocus: true, class: `${button} ${danger ? "bg-red-600 text-white" : "bg-action"}`, onclick: () => done(true) }, confirm)));
+        el("button", { type: "button", autofocus: careful, class: `${button} text-text-muted`, onclick: () => done(false) }, "Cancel"),
+        el("button", { type: "button", autofocus: !careful, class: `${button} ${danger ? "bg-red-600 text-white" : "bg-action"}`, onclick: () => done(true) }, confirm)));
     dialog.addEventListener("cancel", (e) => { e.preventDefault(); done(false); });
     document.body.append(dialog);
     dialog.showModal();

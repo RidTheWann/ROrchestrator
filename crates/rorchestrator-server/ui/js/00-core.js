@@ -4,6 +4,8 @@
 const RO = (() => {
   "use strict";
   const hooks = [];
+  // The drawings of the same version as this script.
+  const sprite = `/ui/icons.svg${new URL(document.currentScript.src).search}`;
   const NATIVE = new Set(["oauth", "kiro-idc", "kiro-social", "logout", "shutdown", "export", "agent-send", "delete-agent"]);
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -18,6 +20,8 @@ const RO = (() => {
     const key = typeof text === "string" ? text.trim() : "";
     return key && Object.hasOwn(words, key) ? text.replace(key, () => words[key]) : text;
   };
+  /** Words with a number in them: "1 file" or "# files". */
+  const count = (one, many, n) => t(n === 1 ? one : many).replace("#", () => String(n));
   const LITERAL = new Set(["code", "pre", "textarea", "script", "style"]);
 
   function el(tag, attrs = {}, ...children) {
@@ -41,7 +45,7 @@ const RO = (() => {
     svg.setAttribute("class", `material-symbols-outlined ${more}`);
     svg.setAttribute("aria-hidden", "true");
     const use = document.createElementNS(svg.namespaceURI, "use");
-    use.setAttribute("href", `/ui/icons.svg#${name}`);
+    use.setAttribute("href", `${sprite}#${name}`);
     svg.append(use);
     return svg;
   }
@@ -63,6 +67,10 @@ const RO = (() => {
     // Not before the dictionary is there: what a script adds would stay in English.
     if (document.readyState !== "loading") translated.then(() => apply(document.body));
   }
+
+  /** Whether something may move: not for people who ask their system for less, and not with Effects: Off. */
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  const moves = () => !still.matches && document.documentElement.dataset.effects !== "off";
 
   const tell = (name, detail) => document.dispatchEvent(new CustomEvent(`ro:${name}`, { detail }));
   function toast(message, ok = true) {
@@ -87,16 +95,17 @@ const RO = (() => {
 
   // JSON calls to the dashboard's own API, with its session cookie.
   async function api(path, { method = "GET", body, signal } = {}) {
+    const cut = (e) => { throw e.name === "AbortError" || !$(".agent-app") ? e : new Error("No connection to the computer. Try again in a moment."); };
     const res = await fetch(path, {
       method, signal, credentials: "same-origin",
       headers: body === undefined ? {} : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    if (res.status === 401 && await signedOut()) { location.href = "/login"; throw new Error("Signed out"); }
-    const text = await res.text();
+    }).catch(cut);
+    if (res.status === 401 && await signedOut()) { location.href = $(".agent-app[data-far]") ? "/remote" : "/login"; throw new Error("Signed out"); }
+    const text = await res.text().catch(cut);
     let data;
     try { data = JSON.parse(text); } catch { data = { error: text.slice(0, 500) }; }
-    if (!res.ok) throw new Error(data?.error?.message || data?.error || data?.message || `HTTP ${res.status}`);
+    if (!res.ok) throw new Error(data?.error?.message || data?.error || data?.message || `HTTP ${res.status}`, { cause: res.status });
     return data;
   }
 
@@ -155,7 +164,8 @@ const RO = (() => {
       form.ariaBusy = "false";
     }
   });
-  addEventListener("popstate", () => location.reload());
+  // Agent Chat changes from one chat to the other by itself.
+  addEventListener("popstate", () => { if (!$(".agent-app")) location.reload(); });
 
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-copy]");
@@ -298,5 +308,5 @@ const RO = (() => {
   });
 
   document.addEventListener("DOMContentLoaded", () => translated.then(() => apply(document.body)));
-  return { $, $$, el, t, icon, on, start: apply, api, toast, tell, refresh, pickModel, time };
+  return { $, $$, el, t, count, icon, on, start: apply, moves, api, toast, tell, refresh, pickModel, time };
 })();

@@ -1,7 +1,7 @@
 // Text of the agent as elements. Nothing is ever taken as HTML.
 const AgentText = (() => {
   "use strict";
-  const { el, icon } = RO;
+  const { $, el, icon } = RO;
   const skip = { "data-i18n-skip": true };
 
   function link(href, ...children) {
@@ -128,5 +128,37 @@ const AgentText = (() => {
     return out;
   }
 
-  return { render: (text) => blocks(text.replace(/\r\n?/g, "\n").split("\n")), block, inline };
+  // Also right after the mark of a list.
+  const FENCE = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}|~{3,})/;
+  /** Where the last block begins that more text can still change. Only a line at the edge, after an empty one and outside of code, is sure to begin a new block. */
+  function edge(text, from) {
+    let fence = "", empty = false, sure = from;
+    for (let at = from, end; (end = text.indexOf("\n", at)) >= 0; at = end + 1) {
+      const line = text.slice(at, end);
+      if (fence) { if (line.trim().startsWith(fence) && /^[`~]+$/.test(line.trim())) fence = ""; continue; }
+      if (empty && /^(?![\s>]|[-*+]\s|\d{1,9}[.)]\s)\S/.test(line)) sure = at;
+      fence = line.match(FENCE)?.[1] || "";
+      empty = !line.trim();
+    }
+    return sure;
+  }
+
+  /** Puts `text` into `node`. When it only got longer, what is finished stays as it is: a selection, the scrolling of code, and the work. */
+  function fill(node, text) {
+    text = text.replace(/\r\n?/g, "\n");
+    let { was = "", at = 0, kept = 0 } = node.roText || {};
+    if (!text.startsWith(was)) at = kept = 0;
+    const pre = $("pre", node.lastElementChild || node), top = pre?.scrollTop, end = pre && pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30, code = pre?.scrollHeight > pre?.clientHeight;
+    while (node.childNodes.length > kept) node.lastChild.remove();
+    const next = edge(text, at);
+    if (next > at) node.append(...blocks(text.slice(at, next).split("\n")));
+    kept = node.childNodes.length;
+    node.append(...blocks(text.slice(next).split("\n")));
+    node.roText = { was: text, at: next, kept };
+    const now = code && $("pre", node.lastElementChild || node);
+    if (now) now.scrollTop = end ? now.scrollHeight : top;
+  }
+
+  const render = (text) => blocks(text.replace(/\r\n?/g, "\n").split("\n"));
+  return { render, fill, block, inline };
 })();

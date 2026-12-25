@@ -4,13 +4,16 @@
 //!
 //! What it may do depends on who asks. Files, commands, skills and MCP servers are for
 //! a user on this computer; everyone else gets a plain chat. Changes and commands wait
-//! for a yes unless the user chose otherwise, see [`tools::permit`].
+//! for a yes unless the user chose otherwise, see [`tools::permit`]. A phone that the user has
+//! paired goes on with the chats of this computer, see [`remote`].
 
 mod chats;
 mod enhance;
 mod extensions;
 mod files;
 mod mcp;
+mod proof;
+pub mod remote;
 mod rgecosystem;
 mod run;
 mod tools;
@@ -18,7 +21,7 @@ mod tools;
 use crate::client_ip::{Client, first, is_loopback_name};
 use crate::{auth, json as reply, json_error};
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, Query, Request};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request};
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -30,8 +33,10 @@ use jsval::{Js, JsMut, Value, json};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 /// Tells browsers on other computers apart.
 pub const COOKIE: &str = "ror_agent_session";
@@ -43,17 +48,26 @@ pub fn routes() -> Router {
         .route("/api/agent/threads", get(threads))
         .route("/api/agent/threads/{id}", post(change).delete(delete))
         .route("/api/agent/threads/{id}/events", get(events))
-        .route("/api/agent/threads/{id}/send", post(send))
+        .route("/api/agent/threads/{id}/send", post(send).layer(DefaultBodyLimit::max(6 * MAX_IMAGE + 8 * MAX_TEXT)))
         .route("/api/agent/threads/{id}/answer", post(answer))
         .route("/api/agent/threads/{id}/stop", post(stop_turn))
         .route("/api/agent/threads/{id}/retry", post(retry))
         .route("/api/agent/threads/{id}/undo", post(undo))
+        .route("/api/agent/threads/{id}/rewind", post(rewind))
         .route("/api/agent/threads/{id}/compact", post(compact))
         .route("/api/agent/enhance", post(enhance_draft))
         .route("/api/agent/folders", get(folders).post(new_folder))
         .route("/api/agent/files", get(find))
         .route("/api/agent/extensions", get(installed).post(switch))
+        .route("/api/agent/browser", post(browser))
+        .route("/api/agent/threads/{id}/next", get(next))
+        .route("/api/agent/remote", get(remote::show).post(remote::turn))
+        .route("/api/agent/remote/code", post(remote::code))
+        .route("/api/agent/remote/devices/{id}", axum::routing::delete(remote::remove))
         .route_layer(from_fn(own_page))
+        // Whoever asks here has no chats yet, or none any more.
+        .route("/api/remote/pair", post(remote::pair))
+        .route("/api/remote/leave", post(remote::leave))
 }
 
 /// The setting for [`rgecosystem`].
@@ -69,14 +83,32 @@ pub fn stop() {
 #[derive(Clone)]
 pub struct Who {
     pub owner: String,
+    /// The work is done with the files and programs of this computer.
     pub local: bool,
+    /// A phone that the user has paired asks, and not somebody at this computer.
+    pub device: Option<remote::Device>,
+}
+
+impl Who {
+    /// The user sits at this computer.
+    pub fn here(&self) -> bool {
+        self.local && self.device.is_none()
+    }
+
+    /// The folder to work in. A paired device gets only those in which there are chats already.
+    fn folder(&self, path: &str) -> Result<PathBuf, String> {
+        if self.device.is_some() && !list(self).iter().any(|c| c.at("folder").eq_str(path)) {
+            return Err("Choose this folder on the computer first".into());
+        }
+        working_folder(path)
+    }
 }
 
 pub fn who(headers: &HeaderMap, local: bool) -> Option<Who> {
     let claims = auth::session(headers).unwrap_or_default();
     let name = ["samlEmail", "samlName", "oidcEmail", "oidcName"].iter().find_map(|k| claims.at(k).non_empty()).unwrap_or_default();
     let place = if local { "here".to_string() } else { auth::cookie(headers, COOKIE).filter(|c| chats::valid_id(c))? };
-    Some(Who { owner: format!("{place}:{name}"), local })
+    Some(Who { owner: format!("{place}:{name}"), local, device: None })
 }
 
 /// The user sits at this computer, and the page is not another site under a name that points here.
@@ -84,19 +116,28 @@ pub fn is_here(client: &Client, headers: &HeaderMap) -> bool {
     client.is_local(headers) && first(headers, header::HOST).is_some_and(|h| is_loopback_name(&h))
 }
 
-/// Only pages of this dashboard may use these routes. Another program on this computer
-/// has the same host name, so its port must match too.
-async fn own_page(Extension(client): Extension<Client>, mut req: Request, next: Next) -> Response {
-    let headers = req.headers();
+/// Whether a page of this dashboard asks. Another program on this computer has the same host name,
+/// so its port must match too.
+fn is_own(headers: &HeaderMap, client: &Client, method: &Method) -> bool {
     let host = first(headers, header::HOST).unwrap_or_default();
     let own = match first(headers, header::ORIGIN) {
         Some(origin) => origin.split_once("://").is_some_and(|(_, h)| h.eq_ignore_ascii_case(&host)),
-        None => *req.method() == Method::GET && first(headers, "sec-fetch-site").is_none_or(|s| matches!(s.as_str(), "same-origin" | "none")),
+        None => *method == Method::GET && first(headers, "sec-fetch-site").is_none_or(|s| matches!(s.as_str(), "same-origin" | "none")),
     };
-    if !own || (client.is_direct_loopback() && !is_loopback_name(&host)) {
+    own && (!client.is_direct_loopback() || is_loopback_name(&host))
+}
+
+/// Only pages of this dashboard may use these routes.
+async fn own_page(Extension(client): Extension<Client>, mut req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    if !is_own(headers, &client, req.method()) {
         return json_error(StatusCode::FORBIDDEN, "Open Agent Chat in the dashboard");
     }
-    let Some(who) = who(headers, is_here(&client, headers)) else {
+    let who = match req.extensions().get::<remote::Device>() {
+        Some(device) => Some(device.who()),
+        None => who(headers, is_here(&client, headers)),
+    };
+    let Some(who) = who else {
         return json_error(StatusCode::FORBIDDEN, "Reopen Agent Chat to start a new session");
     };
     req.extensions_mut().insert(who);
@@ -152,13 +193,13 @@ async fn change(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: B
             if let Some(title) = body.at("title").non_empty() {
                 l.thread.title = title.trim().chars().take(120).collect();
             }
-            if tools::MODES.contains(&body.at("mode").text()) {
-                l.thread.mode = body.at("mode").text().into();
+            if let Some(mode) = tools::MODES.iter().find(|m| body.at("mode").eq_str(m)) {
+                l.set_mode(mode);
             }
         });
         chat.tell();
         if !chat.with(|l| l.busy) {
-            chat.save();
+            chat.keep();
         }
         Ok(ok(&json!({"success": true})))
     };
@@ -197,6 +238,98 @@ async fn events(Extension(who): Extension<Who>, Path(id): Path<String>) -> Respo
     (headers, Body::from_stream(stream)).into_response()
 }
 
+/// Where a page is that asks again and again, see [`next`].
+struct Line {
+    chat: String,
+    seq: u64,
+    at: i64,
+    events: tokio::sync::broadcast::Receiver<Arc<str>>,
+}
+
+static LINES: LazyLock<Mutex<HashMap<(String, String), Line>>> = LazyLock::new(Mutex::default);
+/// No number is used twice, also not after a restart: a page that has missed an answer must not
+/// look like one that has heard it.
+static SEQ: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(jsval::env::now_ms() as u64));
+/// A page that did not ask for so long starts from the whole chat. It is long enough to get a chat
+/// with many pictures over a slow line first.
+const LINE_MS: i64 = 600_000;
+
+/// `{seq, events}`: what has happened in a chat since the last question. It is for phones: on their
+/// way here there may be a server that holds back an answer until it is complete, so they cannot
+/// read an endless one as [`events`] is. `?client=` tells the pages apart and `after` is the last
+/// `seq`. When there is nothing new, the answer waits for a while, but not with `now`, by which a
+/// page finds out that it is connected again. Without a client it is the whole chat, once.
+async fn next(Extension(who): Extension<Who>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
+    const WAIT: Duration = Duration::from_secs(20);
+    const MOST: usize = 1 << 20;
+    let answer = |seq: u64, events: &[Arc<str>]| {
+        let text = format!(r#"{{"seq":{seq},"events":[{}]}}"#, events.join(","));
+        ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], text).into_response()
+    };
+    let chat = match chat(&who, &id) {
+        Ok(c) => c,
+        Err(e) => return answered(Err(e)),
+    };
+    let Some(client) = q.get("client").filter(|c| chats::valid_id(c)) else { return answer(0, &[chat.watch().0]) };
+    let key = (who.device.as_ref().map_or(&who.owner, |d| &d.id).clone(), client.clone());
+    let after = q.get("after").and_then(|a| a.parse::<u64>().ok()).unwrap_or(0);
+    // Taken out while this waits: if the page goes away meanwhile, it begins anew.
+    let line = mcp::lock(&LINES).remove(&key).filter(|l| l.chat == id && l.seq == after);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let (mut events, mut found) = match line {
+        Some(l) => (l.events, Vec::new()),
+        None => {
+            let (all, events) = chat.watch();
+            (events, vec![all])
+        }
+    };
+    let whole = |found: &mut Vec<Arc<str>>, events: &mut _| {
+        let (all, fresh) = chat.watch();
+        (*found, *events) = (vec![all], fresh);
+    };
+    let end = tokio::time::Instant::now() + if q.contains_key("now") { Duration::ZERO } else { WAIT };
+    let mut put_out = remote::put_out();
+    while found.is_empty() {
+        if who.device.as_ref().is_some_and(|d| !remote::is_welcome(&d.id)) {
+            return json_error(StatusCode::UNAUTHORIZED, "This device is not connected any more");
+        }
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(event) => {
+                    found.push(event);
+                    // Words come one by one. They go together as long as nobody notices.
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+                // Too slow, or the chat was deleted and there is a new one in its place.
+                Err(_) => whole(&mut found, &mut events),
+            },
+            _ = put_out.changed() => {}
+            _ = tokio::time::sleep_until(end) => break,
+        }
+    }
+    let mut size = 0;
+    while size < MOST {
+        match events.try_recv() {
+            Ok(event) => {
+                size += event.len();
+                found.push(event);
+            }
+            Err(TryRecvError::Lagged(_)) => whole(&mut found, &mut events),
+            Err(_) => break,
+        }
+    }
+    let at = jsval::env::now_ms();
+    mcp::lock(&LINES).insert(key.clone(), Line { chat: id, seq, at, events });
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(LINE_MS as u64)).await;
+        let mut lines = mcp::lock(&LINES);
+        if lines.get(&key).is_some_and(|l| l.at == at) {
+            lines.remove(&key);
+        }
+    });
+    answer(seq, &found)
+}
+
 /// A message, as the page sends it.
 pub struct Message {
     pub id: String,
@@ -209,6 +342,16 @@ pub struct Message {
     pub key_id: String,
     pub mode: String,
     pub folder: Option<String>,
+    /// It takes the place of the message at this index, with all that came after that. `true`: the
+    /// files that the agent changed since are put back too.
+    pub instead: Option<(usize, bool)>,
+    /// Tells this message apart, so that it counts once however often it is sent. May be empty.
+    pub once: String,
+}
+
+/// The title of a chat that has none: the first line of its first message.
+fn first_line(text: &str) -> String {
+    text.lines().find(|l| !l.trim().is_empty()).unwrap_or("Attachments").trim().chars().take(80).collect()
 }
 
 async fn send(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Bytes) -> Response {
@@ -223,7 +366,9 @@ async fn send(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Byt
         model: text("model"),
         key_id: text("keyId"),
         mode: text("mode"),
+        once: text("once"),
         folder: body.at("folder").as_str().map(str::to_string),
+        instead: body.at("instead").as_u64().map(|turn| (turn as usize, body.at("putBack").truthy())),
     };
     answered(accept(&who, message).await.map(|_| ok(&json!({"success": true}))).map_err(bad))
 }
@@ -246,29 +391,39 @@ pub async fn accept(who: &Who, m: Message) -> Result<Working, String> {
     }
     run::key(&m.key_id)?;
     let folder = match m.folder.as_deref().map(str::trim).filter(|f| !f.is_empty() && who.local) {
-        Some(f) => Some(working_folder(f)?),
+        Some(f) => Some(who.folder(f)?),
         None => None,
     };
     let chat = match chats::open(&who.owner, &m.id) {
         Some(c) => c,
         None => chats::create(&who.owner, &m.id).ok_or("Invalid chat")?,
     };
+    // A phone that did not hear the answer sends the same once more.
+    if !m.once.is_empty() && chat.with(|l| l.once == m.once) {
+        return Ok(Working(chat));
+    }
     let mut text = if who.local { command(&chat, &shown, folder.clone()).await? } else { shown.clone() };
+    // Last, so that nothing is lost if one of the things above is wrong.
+    let (mut images, mut attached) = (m.images, m.files);
+    if let Some((turn, files)) = m.instead {
+        let old = run::rewind(&chat, turn, files && who.local, true)?;
+        // What was attached stays attached.
+        (images, attached) = (old.images, old.files);
+    }
     let mut names = Vec::new();
-    for (name, content) in &m.files {
+    for (name, content) in &attached {
         let name: String = name.chars().filter(|c| !matches!(c, '"' | '<' | '>') && !c.is_control()).take(200).collect();
         text += &format!("\n\n<file name=\"{name}\">\n{content}\n</file>");
         names.push(name);
     }
     chat.with(|l| {
         if l.thread.title.is_empty() {
-            let line = shown.lines().find(|l| !l.trim().is_empty()).unwrap_or("Attachments");
-            l.thread.title = line.trim().chars().take(80).collect();
+            l.thread.title = first_line(&shown);
         }
         l.thread.model = m.model.trim().into();
         l.thread.key_id = m.key_id.clone();
         if tools::MODES.contains(&m.mode.as_str()) {
-            l.thread.mode = m.mode.clone();
+            l.set_mode(&m.mode);
         }
         // The folder of a running turn stays.
         if !l.busy && l.thread.folder != folder {
@@ -276,7 +431,8 @@ pub async fn accept(who: &Who, m: Message) -> Result<Working, String> {
             l.seen.clear();
             l.always.clear();
         }
-        l.queue.push(Input { text, shown, draft: m.draft.trim().into(), images: m.images, files: names });
+        l.once = m.once;
+        l.queue.push(Input { text, shown, draft: m.draft.trim().into(), images, files: names });
     });
     run::start(&chat, who.local);
     Ok(Working(chat))
@@ -347,7 +503,10 @@ async fn answer(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: B
             });
             return Ok(ok(&json!({"success": true})));
         }
-        let waiting = chat.with(|l| l.waiting.remove(call)).ok_or(bad("This question has been answered already"))?;
+        // Some models give each step the same id, so a page may also say which step it shows.
+        let shown = body.at("item").as_u64().map(|i| i as usize);
+        let same = |l: &mut chats::Live| shown.is_none_or(|i| l.thread.items.get(i).is_some_and(|i| i.at("id").eq_str(call) && i.at("state").eq_str("waiting")));
+        let waiting = chat.with(|l| same(l).then(|| l.waiting.remove(call)).flatten()).ok_or(bad("This question has been answered already"))?;
         let _ = waiting.send(Answer { decision: body.at("decision").text().into(), text: body.at("text").text().chars().take(20_000).collect() });
         Ok(ok(&json!({"success": true})))
     };
@@ -384,8 +543,8 @@ async fn retry(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: By
 async fn undo(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Bytes) -> Response {
     let run = || -> Reply {
         let chat = chat(&who, &id)?;
-        if !who.local || chat.with(|l| l.busy) {
-            return Err(bad("Wait until the agent has finished"));
+        if !who.local {
+            return Err(bad("There is nothing to undo"));
         }
         let turn = body(&bytes).at("turn").as_u64().ok_or(bad("Which request?"))? as usize;
         let files = run::undo(&chat, turn).map_err(bad)?;
@@ -394,16 +553,23 @@ async fn undo(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Byt
     answered(run())
 }
 
+/// Goes back to before a message: `{turn, files}`. Returns the message, so that it can be changed.
+async fn rewind(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Bytes) -> Response {
+    let run = || -> Reply {
+        let (chat, body) = (chat(&who, &id)?, body(&bytes));
+        let turn = body.at("turn").as_u64().ok_or(bad("Which message?"))? as usize;
+        let old = run::rewind(&chat, turn, body.at("files").truthy() && who.local, false).map_err(bad)?;
+        let files: Vec<Value> = old.files.iter().map(|(name, text)| json!({"name": name, "text": text})).collect();
+        Ok(ok(&json!({"text": old.text, "images": old.images, "files": files, "missing": old.missing, "restored": old.restored})))
+    };
+    answered(run())
+}
+
 async fn compact(Extension(who): Extension<Who>, Path(id): Path<String>) -> Response {
     let run = async || -> Reply {
         let chat = chat(&who, &id)?;
-        let (busy, model, key_id, size) = chat.with(|l| (l.busy, l.thread.model.clone(), l.thread.key_id.clone(), l.thread.messages.len()));
-        if busy || size < 3 {
-            return Err(bad(if busy { "Wait until the agent has finished" } else { "There is nothing to summarize yet" }));
-        }
-        let key = run::key(&key_id).map_err(bad)?;
-        run::compact(&chat, &model, key.as_deref(), 0, true).await.map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
-        chat.save();
+        let work = run::summarize(&chat, who.local).map_err(bad)?;
+        work.await.unwrap_or_else(|e| Err(e.to_string())).map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
         Ok(ok(&json!({"success": true})))
     };
     answered(run().await)
@@ -421,7 +587,7 @@ async fn enhance_draft(Extension(who): Extension<Who>, bytes: Bytes) -> Response
         let model = body.at("model").non_empty().ok_or(bad("Choose a model"))?;
         let key = run::key(body.at("keyId").text()).map_err(bad)?;
         let project = match body.at("folder").non_empty().filter(|_| who.local) {
-            Some(folder) => enhance::project(&working_folder(folder).map_err(bad)?, draft).await,
+            Some(folder) => enhance::project(&who.folder(folder).map_err(bad)?, draft).await,
             None => enhance::Project::default(),
         };
         let items = chats::open(&who.owner, body.at("thread").text()).map(|c| c.with(|l| l.thread.items.clone())).unwrap_or_default();
@@ -476,9 +642,22 @@ fn is_hidden(_: &std::fs::DirEntry) -> bool {
     false
 }
 
+/// Opens the small browser of the desktop program, brings it up, or puts it away. `{dark, lang, words}`
+/// is how its bar looks. It says nothing about an address: only the user types one, into that window.
+async fn browser(Extension(who): Extension<Who>, bytes: Bytes) -> Response {
+    if !who.here() || bytes.len() > 20_000 {
+        return json_error(StatusCode::FORBIDDEN, "Only on the computer of the server");
+    }
+    let (Some(open), Ok(look)) = (crate::ON_BROWSER.get(), std::str::from_utf8(&bytes)) else {
+        return json_error(StatusCode::NOT_FOUND, "The browser is a part of the desktop program");
+    };
+    open(look);
+    ok(&json!({"success": true}))
+}
+
 /// The folders in `path`, to pick a working folder. Without a path: where to begin.
 async fn folders(Extension(who): Extension<Who>, Query(q): Query<HashMap<String, String>>) -> Response {
-    if !who.local {
+    if !who.here() {
         return json_error(StatusCode::FORBIDDEN, "Only on the computer of the server");
     }
     let home = std::env::home_dir().unwrap_or_default();
@@ -517,7 +696,7 @@ async fn new_folder(Extension(who): Extension<Who>, bytes: Bytes) -> Response {
         let body = body(&bytes);
         let (parent, name) = (PathBuf::from(body.at("path").text()), body.at("name").text().trim().to_string());
         let plain = !name.is_empty() && name.len() <= 100 && !name.starts_with('.') && !name.ends_with(['.', ' ']) && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) && !name.chars().any(char::is_control);
-        if !who.local || !parent.is_absolute() || !parent.is_dir() || !plain {
+        if !who.here() || !parent.is_absolute() || !parent.is_dir() || !plain {
             return Err(bad("Enter a name without special characters"));
         }
         let path = parent.join(name);
@@ -530,7 +709,7 @@ async fn new_folder(Extension(who): Extension<Who>, bytes: Bytes) -> Response {
 /// Files of the working folder whose path has the letters of `q`, for `@`.
 async fn find(Extension(who): Extension<Who>, Query(q): Query<HashMap<String, String>>) -> Response {
     let text = |k: &str| q.get(k).map(String::as_str).unwrap_or_default();
-    let folder = match working_folder(text("folder")).ok().filter(|_| who.local) {
+    let folder = match who.folder(text("folder")).ok().filter(|_| who.local) {
         Some(f) => f,
         None => return ok(&json!({"files": []})),
     };
@@ -552,7 +731,7 @@ async fn find(Extension(who): Extension<Who>, Query(q): Query<HashMap<String, St
 }
 
 async fn installed(Extension(who): Extension<Who>, Query(q): Query<HashMap<String, String>>) -> Response {
-    if !who.local {
+    if !who.here() {
         return json_error(StatusCode::FORBIDDEN, "Only on the computer of the server");
     }
     let folder = q.get("folder").and_then(|f| working_folder(f).ok());
@@ -569,7 +748,7 @@ async fn switch(Extension(who): Extension<Who>, bytes: Bytes) -> Response {
     let run = async || -> Reply {
         let body = body(&bytes);
         let (kind, id, on) = (body.at("kind").text(), body.at("id").text(), body.at("on").truthy());
-        if !who.local || id.is_empty() || !matches!(kind, "skills" | "plugins" | "servers") {
+        if !who.here() || id.is_empty() || !matches!(kind, "skills" | "plugins" | "servers") {
             return Err(bad("Unknown entry"));
         }
         let folder = body.at("folder").non_empty().and_then(|f| working_folder(f).ok());

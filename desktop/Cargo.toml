@@ -18,6 +18,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 rorchestrator-server = { path = "../crates/rorchestrator-server" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2.7"
 tauri-plugin-dialog = "2"
@@ -25,12 +27,23 @@ tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["sync", "net", "time"] }
 tracing-subscriber = "0.3"
+# The version that tauri uses, for the web sites of the small browser.
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+# The version that wry uses.
+webkit2gtk = "3"
 
 [target.'cfg(windows)'.dependencies]
 # The versions that tauri uses, to give memory back that is only kept for speed.
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.62"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The version that wry uses.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 
 [profile.release]
 lto = "thin"

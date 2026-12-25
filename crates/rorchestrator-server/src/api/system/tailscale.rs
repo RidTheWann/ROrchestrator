@@ -2,7 +2,7 @@
 //! daemon on a socket of our own, logs in and opens the funnel.
 
 use super::process::{self, Chunk, PLATFORM, chunks, command, detach, extended_path, output, succeeds, which};
-use super::tunnel::{self, HEALTH_TIMEOUT, Health, Service, lock, short_id, wait_for_health};
+use super::tunnel::{self, HEALTH_TIMEOUT, Health, Seen, Service, lock, short_id, wait_for_health};
 use super::{reply, sse};
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
@@ -155,12 +155,32 @@ pub fn status(settings: &Value) -> Value {
     })
 }
 
+/// Whether the address in [`status`] answers.
+pub fn reachable(status: &Value) -> Value {
+    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Default::default);
+    if !status.at("settingsEnabled").truthy() {
+        return Value::Bool(false);
+    }
+    tunnel::reachable(&SEEN, status.at("tunnelUrl").text(), HEALTH)
+}
+
 /// `https://<name of this machine in the tailnet>`
 async fn funnel_url() -> Option<String> {
     let status = status_of(&binary()?, &socket(), Duration::from_secs(5)).await?;
     let name = status.at("Self").at("DNSName").text();
     let name = name.strip_suffix('.').unwrap_or(name);
     (!name.is_empty()).then(|| format!("https://{name}"))
+}
+
+/// Where the funnel is open, as Tailscale itself says. Asked again after ten seconds.
+pub async fn open_at() -> Option<String> {
+    static KNOWN: LazyLock<tokio::sync::Mutex<(i64, Option<String>)>> = LazyLock::new(Default::default);
+    let mut known = KNOWN.lock().await;
+    if now_ms() - known.0 > 10_000 {
+        let url = if funnel_open().await == Some(true) { funnel_url().await } else { None };
+        *known = (now_ms(), url);
+    }
+    known.1.clone()
 }
 
 // ---- the sudo password ----

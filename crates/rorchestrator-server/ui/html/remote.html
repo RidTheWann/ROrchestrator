@@ -1,0 +1,13 @@
+@@SCENE@@
+<main class="gate" data-remote@@PAIRED@@>
+ <img src="/ui/logo.svg" width="64" height="64" alt="">
+ <h1 data-i18n-skip>ROrchestrator</h1>
+ <p data-none>This device is not connected.</p>
+ <p data-code hidden>Continue the chats of your computer on this device.</p>
+ <div class="gate-card" data-none><p>Open Agent Chat on the computer, choose “Remote control” at the top right, and scan the code there with this device.</p></div>
+ <form class="gate-card" data-code hidden>
+  <label><span>Name of this device</span><input name="name" maxlength="40" required autocomplete="off"></label>
+  <p role="alert" hidden></p>
+  <button type="submit" class="sso">Connect</button>
+ </form>
+</main>

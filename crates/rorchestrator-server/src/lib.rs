@@ -37,6 +37,10 @@ use tower::ServiceExt;
 /// the window of the program.
 pub static ON_CALLBACK: OnceLock<Box<dyn Fn(&str) + Send + Sync>> = OnceLock::new();
 
+/// Set by the desktop program: opens its small browser, or puts it away. It gets the look and the
+/// words of the dashboard as JSON.
+pub static ON_BROWSER: OnceLock<Box<dyn Fn(&str) + Send + Sync>> = OnceLock::new();
+
 /// The server. Every request goes through [`entry`], and only from there to a route.
 pub fn app() -> Router {
     Router::new().fallback(entry).with_state(routes())
@@ -105,6 +109,7 @@ async fn entry(
     let client = Client::new(peer.ip(), req.headers());
     let cli_token = client_ip::first(req.headers(), "x-9r-cli-token").is_some_and(|t| machine_id::is_cli_token(&t));
     client_ip::sanitize(req.headers_mut(), cli_token);
+    let device = agent::remote::device(req.headers()).filter(|_| agent::remote::may(req.method(), &route));
 
     let decision = guard::decide(
         &guard::Request {
@@ -114,6 +119,7 @@ async fn entry(
             client: &client,
             session: auth::session(req.headers()).is_some(),
             cli_token,
+            device: device.is_some(),
         },
         settings,
         valid_api_key,
@@ -123,12 +129,19 @@ async fn entry(
         Decision::Deny(status, message) => {
             return json_error(StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN), message);
         }
+        // A device that is not connected any more is told so, and not asked for the password.
+        Decision::Redirect("/login") if route == "/dashboard/agent" && auth::cookie(req.headers(), agent::remote::COOKIE).is_some() => {
+            return redirect(StatusCode::TEMPORARY_REDIRECT, "/remote");
+        }
         Decision::Redirect(to) => return redirect(StatusCode::TEMPORARY_REDIRECT, to),
     }
 
     *req.uri_mut() = route_uri;
     req.extensions_mut().insert(OriginalUri(client_uri));
     req.extensions_mut().insert(client);
+    if let Some(device) = device {
+        req.extensions_mut().insert(device);
+    }
     routes.oneshot(req).await.into_response()
 }
 

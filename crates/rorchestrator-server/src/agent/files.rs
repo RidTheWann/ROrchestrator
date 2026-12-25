@@ -5,7 +5,7 @@ use jsval::{Value, json, re};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-const MAX_FILES: usize = 20_000;
+pub const MAX_FILES: usize = 20_000;
 /// Made by tools, not by people. Used where git cannot tell.
 const SKIPPED: [&str; 18] = [
     ".git", "node_modules", "target", "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", ".venv", "venv", "__pycache__", ".cache",

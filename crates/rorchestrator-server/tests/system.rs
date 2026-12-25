@@ -48,8 +48,11 @@ async fn start(name: &str) -> Server {
     let browsermcp = dir.join("bin/browsermcp");
     std::fs::write(&browsermcp, format!("#!/bin/sh\nsleep 1000 &\necho $$ $! > {}/pids\nwait\n", dir.display())).unwrap();
     std::fs::set_permissions(&browsermcp, PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(dir.join("tmp")).unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut c = Command::new(env!("CARGO_BIN_EXE_rorchestrator"));
+    // Nothing here may reach the service that gives out tunnel addresses.
+    c.env("TMPDIR", dir.join("tmp")).env("TUNNEL_WORKER_URL", "http://127.0.0.1:9");
     for name in ["JWT_SECRET", "INITIAL_PASSWORD", "NINEROUTER_LEGACY_URL", "HEADROOM_URL"] {
         c.env_remove(name);
     }
@@ -194,4 +197,53 @@ async fn shutdown_ends_the_server_and_what_it_started() {
     assert!(survived, "ended a process of someone else");
     assert!(!pids.split_whitespace().any(is_alive), "left {pids}");
     assert!(!Path::new(&s.dir).join("tunnel/cloudflared.pid").exists());
+}
+
+/// `cloudflared` that runs `script`: bash, which takes the first argument, "tunnel", for a file in
+/// the folder where it starts.
+#[cfg(target_os = "linux")]
+fn fake_cloudflared(s: &Server, script: &str) {
+    let binary = s.dir.join("bin/cloudflared");
+    std::fs::copy("/bin/bash", &binary).unwrap();
+    std::fs::set_permissions(&binary, PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(s.dir.join("tmp/tunnel"), script).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_tunnel_that_failed_is_closed_and_says_why() {
+    let s = start("tunnel").await;
+    let cookie = s.login().await;
+    let session = [("cookie", cookie.as_str())];
+    let safe = client(false).patch(format!("{}/api/settings", s.url)).header("cookie", &cookie);
+    let safe = safe.body(r#"{"requireApiKey":true,"currentPassword":"123456","newPassword":"correct horse"}"#);
+    assert!(safe.send().await.unwrap().status().is_success());
+
+    // It ends by itself. The first start counted as ended by us, and nobody learned why.
+    fake_cloudflared(&s, "echo 'port 7844 is blocked' >&2; exit 1");
+    let (status, body) = s.ask(false, &Method::POST, "/api/tunnel/enable", &session).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body.at("error").text().contains("port 7844 is blocked"), "{body}");
+
+    // It runs and is open, but the rest of the start fails: here the state cannot be saved.
+    fake_cloudflared(&s, "echo $$ > pid; echo https://one-two.trycloudflare.com >&2; while :; do sleep 0.1; done");
+    std::fs::create_dir_all(s.dir.join("tunnel/state.json")).unwrap();
+    let (status, body) = s.ask(false, &Method::POST, "/api/tunnel/enable", &session).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let pid = std::fs::read_to_string(s.dir.join("tmp/pid")).expect("cloudflared was started");
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        while is_alive(pid.trim()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let ended = ended.await.is_ok();
+    if !ended {
+        let _ = Command::new("kill").arg(pid.trim()).status();
+    }
+    assert!(ended, "the tunnel is still open");
+    let (_, status) = s.ask(false, &Method::GET, "/api/tunnel/status", &session).await;
+    let tunnel = status.at("tunnel");
+    for key in ["enabled", "settingsEnabled", "reachable"] {
+        assert_eq!(tunnel.at(key), &Value::Bool(false), "{key}: {status}");
+    }
 }

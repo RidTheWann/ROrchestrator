@@ -5,6 +5,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser;
+
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +40,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_autostart::Builder::new().app_name("ROrchestrator").arg("--tray").build())
         .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![browser::browser])
         .setup(|app| {
             tray(app.handle())?;
             let handle = app.handle().clone();
@@ -47,6 +50,10 @@ fn main() {
                     go(&handle, url);
                 }
             }));
+            let handle = app.handle().clone();
+            let _ = rorchestrator_server::ON_BROWSER.set(Box::new(move |look| {
+                browser::toggle(&handle, serde_json::from_str(look).unwrap_or_default());
+            }));
             app.manage(Closed::default());
             let (stop, stopped) = oneshot::channel();
             let server = spawn(run_server(app.handle().clone(), stopped));
@@ -54,6 +61,9 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == browser::LABEL {
+                return browser::on_event(window, event);
+            }
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
@@ -76,6 +86,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show(app),
         RunEvent::Exit => {
+            browser::end(app);
             let running = app.state::<Server>().0.lock().ok().and_then(|mut s| s.take());
             if let Some((stop, server)) = running {
                 let _ = stop.send(());
@@ -202,6 +213,9 @@ fn open_window(app: &AppHandle, url: Url) {
     let sso = AtomicBool::new(false);
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("ROrchestrator")
+        // The page shows the frame of a program instead of that of a web site (ui/first.js).
+        // This is for the looks only: any page can say so, and the server never asks.
+        .initialization_script("if (location.origin === 'http://localhost:20128') window.roWindow = true;")
         .visible(false)
         .on_page_load(move |window, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {

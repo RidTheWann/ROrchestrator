@@ -92,6 +92,35 @@ pub(crate) fn before_opening(settings: &Value) -> Vec<(&'static str, &'static st
     left
 }
 
+/// The addresses at which this computer can be reached from outside with no other server in between
+/// than that of the tunnel, the best first, and whether each stays the same. They come from the
+/// programs that serve them and not from the settings, which others can write too.
+pub(crate) async fn ways_in(settings: &Value) -> Vec<(String, bool)> {
+    #[cfg(debug_assertions)]
+    if let Some(url) = crate::auth::env("RORCHESTRATOR_REMOTE_FAKE") {
+        return vec![(url, false)];
+    }
+    let mut ways = Vec::new();
+    if settings.at("tailscaleEnabled") == &Value::Bool(true) && let Some(url) = tailscale::open_at().await {
+        ways.push((url, true));
+    }
+    let status = cloudflared::status(settings);
+    if status.at("running").truthy() {
+        ways.push((status.at("tunnelUrl").text().into(), false));
+    }
+    ways.retain(|w| tunnel::is_tunnel_address(&w.0));
+    ways
+}
+
+/// Whether this server answers at one of [`ways_in`].
+pub(crate) async fn answers(url: &str) -> bool {
+    #[cfg(debug_assertions)]
+    if crate::auth::env("RORCHESTRATOR_REMOTE_FAKE").is_some() {
+        return true;
+    }
+    tunnel::is_alive(url, cloudflared::HEALTH).await
+}
+
 /// For the routes that open this computer to the internet.
 async fn only_when_safe(req: Request, next: Next) -> Response {
     let Some(settings) = crate::settings() else {

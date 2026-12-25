@@ -71,7 +71,7 @@ fn home_of(path: &str) -> &str {
 }
 
 /// Puts values in place of `@@NAME@@`. The same text inside a value stays as it is.
-fn fill(template: &str, values: &[(&str, &str)]) -> String {
+pub(super) fn fill(template: &str, values: &[(&str, &str)]) -> String {
     let part = |(n, text)| match values.iter().find(|(name, _)| n % 2 == 1 && *name == text) {
         Some((_, value)) => *value,
         None => text,
@@ -84,14 +84,26 @@ fn under(path: &str, href: &str) -> bool {
     path.strip_prefix(href).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// The menu, the same on every page: at the side of the window, on a phone at its bottom.
-/// The pet walks along the bottom edge.
+/// The logo. In Agent Chat `ui/js/agent-list.js` puts a sign at its corner that says how the chats are doing.
+pub(super) fn mark() -> String {
+    format!(r#"<span class="mark" title="ROrchestrator v{}"><img src="/ui/logo.svg" width="38" height="38" alt=""></span>"#, env!("CARGO_PKG_VERSION"))
+}
+
+/// The other places, for the end of the list of chats: Agent Chat has one sidebar for both, so that
+/// nothing but the conversation is left when it is hidden.
+pub(super) fn places(path: &str) -> String {
+    let link = |p: &Place| format!(r#"<a href="{}" title="{1}">{2}<span>{1}</span></a>"#, p.href, p.label, kit::symbol(p.icon, ""));
+    let links: String = PLACES.iter().filter(|p| p.href != path).map(link).collect();
+    format!(r#"<nav class="agent-places" aria-label="Main navigation">{links}</nav>"#)
+}
+
+/// The menu of every page but Agent Chat: at the side of the window, on a phone at its bottom.
+/// Chat is at the top and the rest at the end, where Agent Chat has it too. The pet walks along
+/// the bottom edge.
 pub(super) fn dock(path: &str, look: &look::Look) -> String {
     let path = home_of(path);
-    let mut html = format!(
-        r#"<nav class="dock" aria-label="Main navigation"><i class="dock-blob" aria-hidden="true"></i><img src="/ui/logo.svg" width="38" height="38" alt="" title="ROrchestrator v{}">"#,
-        env!("CARGO_PKG_VERSION")
-    );
+    let logo = format!(r#"<img src="/ui/logo.svg" width="38" height="38" alt="" title="ROrchestrator v{}">"#, env!("CARGO_PKG_VERSION"));
+    let mut html = format!(r#"<nav class="dock" aria-label="Main navigation"><i class="dock-blob" aria-hidden="true"></i>{logo}"#);
     for place in &PLACES {
         let here = path == place.href || place.pages.iter().any(|(href, _)| under(path, href));
         let current = if here { r#" aria-current="page""# } else { "" };

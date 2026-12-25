@@ -1,3 +1,40 @@
+# Unreleased
+
+## Features
+- **A new look**: light glass. The menu and the list of chats let a soft light through, and what you read stays on a solid sheet. Nothing is blurred for it, so it costs the computer next to nothing. Under **Appearance**, "None" brings back the flat look, and a look that you have chosen stays.
+- **Chats by project**: the list is grouped by folder, and a group can be folded. Chats that need you are always on top. Search finds titles and folders. A chat opens without loading the page again, and what you have begun to write stays with its chat.
+- **Rename** a chat from its menu, which also has **Delete**.
+- **One sidebar** in Agent Chat: the chats, and below them the menu above **Settings**. Hide it, and only the conversation is left.
+- **Edit a message** that you have sent, and send it again, or **go back** to before it. What came after leaves the chat, and the files that the agent changed since can be put back too, if nothing else has changed them.
+- **Ultra access** is a new mode in which the agent never asks for permission, not even before it deletes folders, runs `git push` or reads secrets. It starts by itself only in new chats of the folder for which you have chosen it. **Security**: use it only where nothing can be lost. **Full access** still asks before such steps.
+- **Remote control**: continue the chats of your computer on your phone. Choose **Remote control** at the top right of Agent Chat and scan the code. You follow the agent live, answer its questions and give it new work, and everything runs on the computer. It is off until you turn it on, and each device can be disconnected at any time. **Security**: it opens a way to this computer from outside. A phone gets in with a code that works once and for five minutes. It gets the chats and the folders that they work in with every mode, also **Full** and **Ultra access**, so disconnect a lost phone at once. It gets no other part of the dashboard. While it is on, the sign-in page and the API can be reached from the internet too, behind the password and the API keys.
+- **Answers that are checked**: the agent has built-in rules to do only what was asked for and to say only what it knows, and the program checks them. It compares each answer with what has really happened: files and lines that do not exist, changes and passed checks that never were, and packages, copies and documents that nobody asked for. The model has to correct such an answer once, and what still does not hold is listed below it.
+- **Browser** in the desktop program: a small window that floats above the others, for music, social media and looking things up while an agent works. The button is at the top right of Agent Chat. It has two tabs at most, starts only when you open it, and gives its memory back when you close it. A tab that is silent and out of view goes to sleep after three minutes.
+- **The small browser takes much less memory**: in a narrow window it asks sites for their page for phones, which is lighter and fits. Music and messages (YouTube, Spotify, WhatsApp and others) keep their page for computers, so that the music plays on when you go to the other tab. The button with the phone changes that for a site and is remembered. On Windows, scripts tidy up after themselves more often, and a page keeps less while you work in another window. TikTok keeps its page for computers too, because the other one needs a finger to go on to the next video. Measured on Windows with a playlist on Spotify and TikTok, on average of four runs: 700 MB before, 565 MB now, and 405 MB after half a minute in another window. With the page for phones, which the button gives, it is 440 MB and 335 MB.
+- **Block trackers and many ads** is a switch on the page for a new tab on Windows. Spotify and three news sites in a row took about 800 MB before and 310 MB with it. It is off at first, because buttons such as "Continue with Facebook" do nothing on some sites while it is on.
+- **A small sign at the logo** says how the chats are doing: a ring turns while an agent works, has a dot when one needs you, and is a green dot when something is new. The list has the same signs.
+- **Questions come to you**: when another chat waits for an answer, its question shows above the composer. You can answer it there, for this one step. A long one opens in its own chat, so that you see all of it first.
+- **Steps**: all that the agent did in a chat on one line, like the notes of a score. A click on a note goes to that step.
+- **While you were away**: after five minutes or more, a card says which chats have finished, stopped, or wait.
+- **Finished steps** are one sentence, such as "Read 4 files, changed 1 file". A click shows them. The files that changed are listed below the answer, and each leads to its change.
+- **Keyboard shortcuts**, such as Ctrl+K to search and Alt+↑ and ↓ to go from chat to chat. Ctrl+/ lists them.
+- **Browser and desktop program** have frames of their own around the same pages: the browser opens **Usage**, and the desktop program opens **Chat**.
+- With a wallpaper, the menu is solid on phones and in the desktop program on Windows, unless **Full glass** is chosen. That saves work for the graphics card.
+
+## Fixes
+- On Linux the program gives freed memory back. The desktop program went up to 271 MB a minute after its start and stayed there; now it goes back to about 45 MB.
+- The gap between two songs does not put a tab of the small browser to sleep any more.
+- **Undo** never deletes or overwrites what you have written into a file yourself between two changes of the agent. A temporary file that the agent has made and removed does not stand in its way any more, and it also covers what the agent changes after **Try again**.
+- **A message** that the agent is reading already does not stand below the chat as waiting any more.
+- **A summary** (`/compact`) keeps the messages that are sent while it is written.
+- **Without scripts**, or while they are still loading, the menu opens on a phone.
+- **The mode** can be changed while the agent waits: what the new mode allows goes on by itself. Before, a question stayed open after changing to **Full access**, and the choice jumped back while its question was open.
+- **Security**: characters that show nothing or turn text around are visible in a command that waits for your yes, and an answer counts only for the step that you saw.
+- **Address and keys** shows the address of the tunnel and of Tailscale again. It stayed at "Tunnel checking..." or "Waiting for tunnel ready...", because the page asked the address itself and the security rules of the dashboard refuse that. The server looks now, and the rules stay as strict as they were.
+- The **tunnel** opens when the service behind its lasting address (`abc-tunnel.us`) cannot be reached. It then has an address at `trycloudflare.com`, which changes with every start.
+- **Security**: a tunnel that could not be set up is closed. Before, `cloudflared` could stay open to the internet while the page said that enabling had failed.
+- When the tunnel fails, the page says why, for example that a name was not found or what `cloudflared` said last, instead of "fetch failed" or "cloudflared killed".
+
 # ROrchestrator 1.0.2 (2026-12-25)
 
 ## Features
