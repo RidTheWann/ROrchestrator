@@ -1,6 +1,6 @@
 name: Browser memory (temporary)
 
-# Measures the memory of web views on Windows for the small browser. Goes away again when it is done.
+# Tries the small browser on Windows and measures its memory. Goes away again when it is done.
 on:
   push:
     branches: [claude/laughing-darwin-q6oel7]
@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+env:
+  OLD: "--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess --disable-extensions --disable-sync --no-pings"
+  SAVER: "--js-flags=--memory-saver-mode,--max-semi-space-size=4"
+
 jobs:
   lab:
     runs-on: windows-latest
@@ -16,8 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        corpus: [feed, news]
-        round: [1, 2]
+        corpus: [feed, news, mix]
     steps:
       - name: Program
         shell: bash
@@ -69,19 +72,189 @@ jobs:
         shell: bash
         working-directory: lab
         run: |
-          base="--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess --disable-extensions --disable-sync --no-pings"
-          if [ ${{ matrix.corpus }} = feed ]; then a=https://open.spotify.com/playlist/37i9dQZF1DWWQRwui0ExPn; b=https://www.tiktok.com/explore; else a=-; b="https://news.detik.com/|https://finance.detik.com/|https://hot.detik.com/"; fi
+          spotify=https://open.spotify.com/playlist/37i9dQZF1DWWQRwui0ExPn
+          case ${{ matrix.corpus }} in
+            feed) a=$spotify; b=https://www.tiktok.com/explore;;
+            news) a=$spotify; b="https://www.kompas.com/|https://www.liputan6.com/|https://news.detik.com/";;
+            mix) a=https://music.youtube.com/; b="https://x.com/natgeo|https://www.threads.com/@natgeo";;
+          esac
           one() { timeout 150 ./out/lab.exe "$1" "$2" "$3" "$a" "$b" || echo "$1 failed"; }
-          one base "$base" version,low,bf
-          one size "$base --js-flags=--optimize-for-size" x
-          one saver "$base --js-flags=--memory-saver-mode,--max-semi-space-size=4" x
-          one cache "${base/SpareRenderer/MemoryCacheStrongReference,SpareRenderer} --disable-back-forward-cache" bf
-          one phone "$base" phoneB,low
-          one phonesize "$base --js-flags=--optimize-for-size" phoneB,low
-          one strict "$base" strict
-          one base2 "$base" low
+          for r in 1 2 3; do
+            one before "$OLD" x
+            one after "$OLD $SAVER" phoneB,strict,low
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shots-${{ matrix.corpus }}-${{ matrix.round }}
+          name: shots-${{ matrix.corpus }}
           path: lab/shots
+
+  sign:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [strict, balanced]
+    steps:
+      - shell: bash
+        run: |
+          mkdir sign && cd sign
+          cat > sign.cs <<'END'
+          using System; using System.IO; using System.Drawing; using System.Linq; using System.Threading.Tasks; using System.Windows.Forms; using System.Collections.Generic; using Microsoft.Web.WebView2.Core;
+          static class Sign {
+            static readonly string[] SITES = { "https://www.tiktok.com/login", "https://accounts.spotify.com/en/login", "https://www.pinterest.com/login/", "https://www.canva.com/login", "https://www.tokopedia.com/login", "https://soundcloud.com/signin", "https://www.reddit.com/login/", "https://x.com/i/flow/login", "https://www.quora.com/", "https://medium.com/m/signin", "https://www.airbnb.com/login", "https://id.shp.ee/", "https://shopee.co.id/buyer/login", "https://www.deezer.com/login", "https://www.goodreads.com/user/sign_in", "https://www.twitch.tv/login", "https://www.kompas.com/", "https://imgur.com/signin" };
+            [STAThread] static void Main(string[] a) { var f = new Form { Width = 456, Height = 760 }; f.Load += async (_, _) => { try { await Go(f, a[0] == "strict", a[1]); } catch (Exception e) { Console.WriteLine("ERR " + e.Message); } Application.Exit(); }; Application.Run(f); }
+            static async Task Go(Form f, bool strict, string args) {
+              var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Path.GetTempPath(), "sign-" + Guid.NewGuid()), new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = args }); Directory.CreateDirectory("shots");
+              foreach (var site in SITES) {
+                var c = await env.CreateCoreWebView2ControllerAsync(f.Handle); c.Bounds = new Rectangle(0, 0, 440, 720); var v = c.CoreWebView2; v.Profile.PreferredTrackingPreventionLevel = strict ? CoreWebView2TrackingPreventionLevel.Strict : CoreWebView2TrackingPreventionLevel.Balanced;
+                var opened = new List<string>(); v.NewWindowRequested += (_, e) => { opened.Add("window " + Host(e.Uri)); e.Handled = true; }; var host = new Uri(site).Host; var armed = false; v.NavigationStarting += (_, e) => { if (armed) opened.Add("goes " + Host(e.Uri)); };
+                v.Navigate(site); await Task.Delay(9000); var name = host.Replace("www.", ""); await Shot(v, $"{name}-{(strict ? "strict" : "balanced")}");
+                var line = new List<string>(); foreach (var who in new[] { "facebook", "google" }) {
+                  opened.Clear(); armed = true; var js = "(()=>{const all=[...document.querySelectorAll('button,a,[role=button],[role=link],[data-e2e=channel-item]')].filter(b=>new RegExp('" + who + "','i').test((b.innerText||'')+(b.getAttribute('aria-label')||'')+(b.id||''))&&(b.innerText||b.getAttribute('aria-label')||b.id||'').length<60);const b=all.at(-1);if(!b)return document.querySelector('iframe[src*=\"accounts.google.com/gsi\"]')&&'" + who + "'=='google'?'frame':'none';b.click();return 'clicked'})()";
+                  var r = await v.CallDevToolsProtocolMethodAsync("Runtime.evaluate", "{\"userGesture\":true,\"returnByValue\":true,\"expression\":" + System.Text.Json.JsonSerializer.Serialize(js) + "}"); var said = System.Text.Json.JsonDocument.Parse(r).RootElement.GetProperty("result").GetProperty("value").ToString(); await Task.Delay(4500); armed = false;
+                  line.Add($"{who}: {said} -> {string.Join(", ", opened.Distinct().Take(3))}"); if (opened.Any(o => o.StartsWith("goes"))) { v.Navigate(site); await Task.Delay(7000); } }
+                Console.WriteLine($"SIGN {(strict ? "strict  " : "balanced")} {name} | {string.Join(" | ", line)}"); Console.Out.Flush(); c.Close();
+              }
+            }
+            static string Host(string u) => Uri.TryCreate(u, UriKind.Absolute, out var x) ? x.Host + (x.AbsolutePath.Length > 30 ? x.AbsolutePath[..30] : x.AbsolutePath) : u;
+            static async Task Shot(CoreWebView2 v, string n) { try { using var o = File.Create($"shots/{n}.png"); await v.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, o); } catch { } }
+          }
+          END
+          cat > sign.csproj <<'END'
+          <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms><Nullable>enable</Nullable><RollForward>Major</RollForward></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" /></ItemGroup></Project>
+          END
+          dotnet build -c Release -o out 2>&1 | tail -3
+          timeout 1200 ./out/sign.exe ${{ matrix.level }} "$OLD $SAVER"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sign-${{ matrix.level }}
+          path: sign/shots
+
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: before, ref: 295cd49 }
+          - { name: after, ref: "" }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.ref }}
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: BoringSSL build tools (Windows)
+        shell: pwsh
+        run: |
+          choco install nasm strawberryperl -y --no-progress
+          echo "C:\Strawberry\perl\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          if (Test-Path "$env:LOCALAPPDATA\bin\NASM") {
+            echo "$env:LOCALAPPDATA\bin\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri*
+            ~/.cargo/registry
+            desktop/target/release/*
+            !desktop/target/release/bundle
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-2.13.1-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: desktop-${{ runner.os }}-${{ runner.arch }}-2.13.1-
+      - run: cargo build --release --locked
+        working-directory: desktop
+      - name: Try it
+        shell: bash
+        run: |
+          mkdir drive && cd drive
+          cat > drive.cs <<'END'
+          using System; using System.Diagnostics; using System.Drawing; using System.Drawing.Imaging; using System.IO; using System.Linq; using System.Management; using System.Net.Http; using System.Runtime.InteropServices; using System.Text; using System.Threading; using System.Windows.Forms; using System.Collections.Generic;
+          static class Drive {
+            [DllImport("user32")] static extern bool SetCursorPos(int x, int y); [DllImport("user32")] static extern void mouse_event(uint f, int x, int y, int d, UIntPtr e);
+            [DllImport("user32")] static extern bool ClientToScreen(IntPtr h, ref Point p); [DllImport("user32")] static extern bool EnumWindows(Func f, IntPtr l); delegate bool Func(IntPtr h, IntPtr l);
+            [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n); [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32")] static extern bool IsIconic(IntPtr h);
+            [DllImport("user32")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32")] static extern bool SetProcessDPIAware(); [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+            [DllImport("psapi")] static extern bool GetProcessMemoryInfo(IntPtr h, out EX2 c, int size);
+            [StructLayout(LayoutKind.Sequential)] struct EX2 { public uint cb, faults; public UIntPtr PeakWS, WS, a, b, c, d, Pagefile, PeakPagefile, PrivateUsage, PrivateWS; public ulong SharedCommit; }
+            const string BROWSER = "Browser | ROrchestrator", MAIN = "ROrchestrator"; static int n = 0;
+            static IntPtr Win(string title) { IntPtr found = IntPtr.Zero; EnumWindows((h, _) => { var s = new StringBuilder(200); GetWindowTextW(h, s, 200); if (IsWindowVisible(h) && s.ToString() == title) { found = h; return false; } return true; }, IntPtr.Zero); return found; }
+            static string All() { var l = new List<string>(); EnumWindows((h, _) => { var s = new StringBuilder(200); GetWindowTextW(h, s, 200); if (IsWindowVisible(h) && s.Length > 0) l.Add(s + (IsIconic(h) ? " (min)" : "")); return true; }, IntPtr.Zero); return string.Join(" / ", l); }
+            static void Move(string w, int x, int y) { var p = new Point(x, y); ClientToScreen(Win(w), ref p); SetCursorPos(p.X, p.Y); Thread.Sleep(120); }
+            static void Click(string w, int x, int y, int wait = 800, int times = 1) { Move(w, x, y); for (var i = 0; i < times; i++) { mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(90); } Thread.Sleep(wait); }
+            static void Wheel(string w, int x, int y, int times) { Move(w, x, y); for (var i = 0; i < times; i++) { mouse_event(0x800, 0, 0, -360, UIntPtr.Zero); Thread.Sleep(900); } }
+            static void Keys(string s, int wait = 500) { SendKeys.SendWait(s); Thread.Sleep(wait); }
+            static void Go(string url, int wait) { Click(BROWSER, 230, 61, 400); Keys("^a", 200); Keys(url + "{ENTER}", wait); }
+            static void Shot(string name) { var b = Screen.PrimaryScreen!.Bounds; using var i = new Bitmap(b.Width, b.Height); using (var g = Graphics.FromImage(i)) g.CopyFromScreen(b.Location, Point.Empty, b.Size); Directory.CreateDirectory("shots"); i.Save($"shots/{++n:00}-{name}.png", ImageFormat.Png); }
+            static void Mem(string step) {
+              long[] sum = new long[3], priv = new long[3]; var parts = new List<string>[] { new(), new(), new() };
+              using var q = new ManagementObjectSearcher("select ProcessId,Name,CommandLine from Win32_Process where Name='msedgewebview2.exe' or Name='rorchestrator-desktop.exe'");
+              foreach (var p in q.Get()) { var c = p["CommandLine"] as string ?? ""; var k = (string)p["Name"] != "msedgewebview2.exe" ? 0 : c.Contains(@"\browser\") || c.Contains(@"\browser""") ? 2 : 1;
+                try { using var r = Process.GetProcessById(Convert.ToInt32(p["ProcessId"])); if (!GetProcessMemoryInfo(r.Handle, out var m, Marshal.SizeOf<EX2>())) continue; sum[k] += (long)m.PrivateWS; priv[k] += (long)m.PrivateUsage; var t = System.Text.RegularExpressions.Regex.Match(c, @"--type=([\w-]+)").Groups[1].Value; parts[k].Add((t == "" ? "main" : t) + ":" + ((long)m.PrivateWS >> 20)); } catch { } }
+              Console.WriteLine($"MEM {step} | browser {sum[2] >> 20} (commit {priv[2] >> 20}) [{string.Join(" ", parts[2])}] | program {sum[0] >> 20} + dashboard {sum[1] >> 20}"); Console.Out.Flush();
+            }
+            static string Site() { using var h = new HttpClient(); return h.GetStringAsync("http://localhost:8123/said").Result.Trim(); }
+            static void Say(string s) { Console.WriteLine($"{DateTime.Now:HH:mm:ss} {s}"); Console.Out.Flush(); }
+            [STAThread] static int Main(string[] a) {
+              SetProcessDPIAware(); try { return Run(a); } catch (Exception e) { Say("ERR " + e); Shot("error"); return 1; }
+            }
+            static int Run(string[] a) {
+              for (var i = 0; i < 60 && Win(MAIN) == IntPtr.Zero; i++) Thread.Sleep(1000);
+              Thread.Sleep(5000); Say("windows: " + All()); Shot("start"); Click(MAIN, 630, 477); Keys("correct-horse{ENTER}", 7000); Shot("signed-in"); Mem("only the program");
+              Click(MAIN, 1208, 39, 9000); Say("windows: " + All()); Shot("open"); Mem("one tab");
+              Click(BROWSER, 200, 300, 3000); Say("music: " + Site()); Shot("music");
+              Click(BROWSER, 330, 22, 12000); Shot("feed"); Wheel(BROWSER, 200, 400, 10); Shot("feed-scrolled"); Mem("music + feed"); Say("music: " + Site());
+              Click(MAIN, 700, 740, 14000); Say("front is main: " + (GetForegroundWindow() == Win(MAIN))); Mem("beside, 14 s"); Thread.Sleep(26000); Mem("beside, 40 s"); Say("music: " + Site()); Shot("beside");
+              Click(BROWSER, 200, 200, 3000); Mem("back in front"); Wheel(BROWSER, 200, 400, 3); Shot("back");
+              Go("httpbin.org/user-agent", 6000); Shot("agent-phone"); Click(BROWSER, 347, 61, 6000); Shot("agent-computer"); Click(BROWSER, 347, 61, 5000);
+              Go("localhost:8123/links", 3000); Shot("links"); Click(BROWSER, 60, 120, 4000); Say("sign-in window: " + All()); Shot("sign-in"); Say("site: " + Site());
+              Go("https://www.tiktok.com/explore", 9000);
+              Click(MAIN, 1208, 39, 2500); Say("put away: " + All()); Shot("away"); Thread.Sleep(15000); Say("music while away: " + Site()); Mem("away, 15 s");
+              Thread.Sleep(205000); Say("music while away: " + Site()); Mem("away, 220 s"); Click(MAIN, 1208, 39, 9000); Say("again: " + All()); Shot("again"); Mem("again");
+              Click(MAIN, 1208, 39, 2500, 2); Say("double click: " + All()); Click(MAIN, 1208, 39, 2500); Say("one more: " + All());
+              PostMessageW(Win(BROWSER), 0x10, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(6000); Say("closed: " + All()); Mem("closed"); Shot("closed");
+              return 0;
+            }
+          }
+          END
+          cat > drive.csproj <<'END'
+          <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms><Nullable>enable</Nullable><RollForward>Major</RollForward></PropertyGroup><ItemGroup><PackageReference Include="System.Management" Version="8.0.*" /></ItemGroup></Project>
+          END
+          cat > ../site.py <<'END'
+          import http.server, time, urllib.parse
+          said = {"played": 0, "hidden": "?", "last": 0, "notes": []}
+          MUSIC = b"""<!doctype html><title>Lagu</title><body style='font:22px sans-serif;background:#222;color:#fff'><p>klik untuk musik</p><script>
+          let on; onclick=()=>{if(on)return;on=1;const c=new AudioContext(),o=c.createOscillator(),g=c.createGain();g.gain.value=.1;o.connect(g);const d=c.createMediaStreamDestination();g.connect(c.destination);g.connect(d);o.start();const a=new Audio();a.srcObject=d.stream;a.play();document.title='Main';
+          setInterval(()=>fetch('/ping?t='+c.currentTime.toFixed(0)+'&h='+document.visibilityState),1000)}</script>"""
+          LINKS = b"""<!doctype html><title>Links</title><body style='font:22px sans-serif'><button onclick="w=open('/login','x','width=420,height=480')">masuk</button><script>onmessage=(e)=>fetch('/note?msg='+e.data);open('/spam')&&fetch('/note?spam=1')</script>"""
+          LOGIN = b"""<!doctype html><title>Login</title>masuk<script>fetch('/note?opener='+!!opener);opener&&opener.postMessage('sudah-masuk','*');setTimeout(close,1500)</script>"""
+          class H(http.server.BaseHTTPRequestHandler):
+              def log_message(self, *a): pass
+              def do_GET(self):
+                  u = urllib.parse.urlparse(self.path); q = dict(urllib.parse.parse_qsl(u.query)); body = b""
+                  if u.path == "/ping": said.update(played=q["t"], hidden=q["h"], last=time.time())
+                  elif u.path == "/note": said["notes"].append(u.query)
+                  elif u.path == "/said": body = f"song at {said['played']} s, page {said['hidden']}, last sign {time.time()-said['last']:.0f} s ago, notes {said['notes']}".encode()
+                  else: body = {"/music": MUSIC, "/links": LINKS, "/login": LOGIN}.get(u.path, b"<title>x</title>x")
+                  self.send_response(200); self.send_header("content-type", "text/html; charset=utf-8"); self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
+          http.server.ThreadingHTTPServer(("", 8123), H).serve_forever()
+          END
+          dotnet build -c Release -o out 2>&1 | tail -3
+          powershell -c "Set-DisplayResolution -Width 1920 -Height 1080 -Force" || true
+          python ../site.py & sleep 1
+          dir="$LOCALAPPDATA/io.github.ridthewann.rorchestrator/browser"; mkdir -p "$dir"
+          echo '{"tabs":[["http://localhost:8123/music","A"],["https://www.tiktok.com/explore","B"]],"front":0,"floats":true,"position":[1300,200],"size":[440.0,720.0]}' > "$dir/window.json"
+          export DATA_DIR="$RUNNER_TEMP\\data" INITIAL_PASSWORD=correct-horse; mkdir -p "$DATA_DIR"
+          ../desktop/target/release/rorchestrator-desktop.exe > app.log 2>&1 &
+          timeout 900 ./out/drive.exe; tail -5 app.log; cat "$dir/window.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-${{ matrix.name }}
+          path: drive/shots
