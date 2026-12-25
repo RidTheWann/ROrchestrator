@@ -5,6 +5,9 @@ The Rust application hosts the gateway and built-in dashboard on loopback port
 Close the window to leave the server in the tray. After three minutes its web view is given up to free memory; the next
 window opens on the same page. On Windows the window is drawn by the processor, which takes far less memory; choose the effect
 **Full glass** under **Appearance** to use the graphics card from the next time the window opens. Choose **Agent Chat** from the tray menu to open the conversation view. Choose **Quit** to stop the server.
+The button **Browser** in Agent Chat opens a small browser in a window of its own (`src/browser.rs`, with its bar in `bar/`). It is
+made when it is opened and ends when it is closed. Its data is in the folder `browser` beside the data of the web view, apart from
+the dashboard, and web pages in it get no commands of the program (`capabilities/browser.json`).
 Use `rorchestrator-desktop --tray` to start hidden. The desktop build runs the embedded Rust server directly.
 Choose **Start at login** in the tray menu to launch it hidden when signing in
 to the OS. This is opt-in. Uncheck the same item before moving or uninstalling
