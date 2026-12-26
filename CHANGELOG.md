@@ -1,3 +1,9 @@
+# Unreleased
+
+## Fixes
+- **Combos**: a name with spaces is taken, and the spaces become `-` ("Efisien Pintar" is saved as `Efisien-Pintar`). Before, it was refused.
+- The dialogs to create, change and delete a combo have their look again when there are combos already. They showed what every strategy does instead of only the chosen one, and their fields and buttons had no shape.
+
 # ROrchestrator 1.1.0 (2026-12-25)
 
 ## Features

@@ -135,6 +135,9 @@ pub(super) async fn submit(c: &Context, fields: Form) -> Result<Response> {
         return Ok(redirect(&format!("/login?next={}", c.path)));
     }
     let name = f("name").trim();
+    // A combo is called like a model, and such a name has no spaces.
+    let joined = name.split_whitespace().collect::<Vec<_>>().join("-");
+    let name = if matches!(action, "combo" | "edit-combo") { joined.as_str() } else { name };
     let list = |key: &str| {
         f(key)
             .split([',', '\n'])

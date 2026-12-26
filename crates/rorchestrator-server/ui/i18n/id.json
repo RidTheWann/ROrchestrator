@@ -702,6 +702,7 @@
   "N/A": "Tidak Tersedia",
   "NPM": "NPM",
   "Name": "Nama",
+  "Name can only contain letters, numbers, -, _ and .": "Nama hanya boleh berisi huruf, angka, -, _ dan .",
   "Name is required": "Nama wajib diisi",
   "Native CLI tool support for Cursor, Claude, Copilot, and more.": "Dukungan alat CLI native untuk Cursor, Claude, Copilot, dan lainnya.",
   "Navigate to home": "Navigasi ke beranda",

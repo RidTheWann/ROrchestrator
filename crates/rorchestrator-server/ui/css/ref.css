@@ -1,17 +1,18 @@
 /* Inside .ref the markup of the original components keeps its own classes: undo what
-   forms.css sets for plain forms, so that the layered utilities of source.css apply. */
+   forms.css sets for plain forms, so that the layered utilities of source.css apply.
+   A dialog with a plain form (`form.fields`) has no such classes and keeps its look. */
 .stack>.ref{min-width:0}
-.stack .ref :is(p,h1,h2,h3,summary,section){color:revert-layer;font-size:revert-layer;font-weight:revert-layer;margin:revert-layer;display:revert-layer;gap:revert-layer;align-items:revert-layer;padding:revert-layer;cursor:revert-layer;border-radius:revert-layer}
-.stack .ref :is(input,select,textarea){border-radius:revert-layer;padding:revert-layer;font-size:revert-layer;min-width:0;max-width:100%;outline-color:var(--accent)}
-.stack .ref :is(textarea,pre){font-size:revert-layer;font-family:revert-layer;line-height:revert-layer}
-.stack .ref :is(button,a.action,a.lg-btn):not(.icon){display:revert-layer;align-items:revert-layer;justify-content:revert-layer;gap:revert-layer;font-size:revert-layer;font-weight:revert-layer;border-radius:revert-layer;padding:revert-layer;background-color:revert-layer;color:revert-layer;text-align:revert-layer}
+.stack .ref :is(p,h1,h2,h3,summary,section):not(:where(.modal-panel form.fields *)){color:revert-layer;font-size:revert-layer;font-weight:revert-layer;margin:revert-layer;display:revert-layer;gap:revert-layer;align-items:revert-layer;padding:revert-layer;cursor:revert-layer;border-radius:revert-layer}
+.stack .ref :is(input,select,textarea):not(:where(.modal-panel form.fields *)){border-radius:revert-layer;padding:revert-layer;font-size:revert-layer;min-width:0;max-width:100%;outline-color:var(--accent)}
+.stack .ref :is(textarea,pre):not(:where(.modal-panel form.fields *)){font-size:revert-layer;font-family:revert-layer;line-height:revert-layer}
+.stack .ref :is(button,a.action,a.lg-btn):not(.icon):not(:where(.modal-panel form.fields *)){display:revert-layer;align-items:revert-layer;justify-content:revert-layer;gap:revert-layer;font-size:revert-layer;font-weight:revert-layer;border-radius:revert-layer;padding:revert-layer;background-color:revert-layer;color:revert-layer;text-align:revert-layer}
 .stack .ref .lg-btn{border-radius:99px}
 .stack .ref button.lg-inset{background-color:var(--lg-inset-bg)}
 .stack .ref button:not(.icon):hover{filter:none}
 .stack .ref button[role=switch][aria-checked]{padding:0;width:revert-layer;height:revert-layer;background-color:revert-layer;display:inline-flex}
 .stack .ref button[role=switch]:after{content:none}
 .stack .ref button[role=switch].lg-inset{background-color:#8b8b8b88}
-.stack .ref :is(summary,form) .material-symbols-outlined{font-size:revert-layer}
+.stack .ref :is(summary,form) .material-symbols-outlined:not(:where(.modal-panel form.fields *)){font-size:revert-layer}
 .stack .ref details+details{margin-top:0}
 .stack .ref summary{list-style:none;cursor:pointer}
 .stack .ref summary::-webkit-details-marker{display:none}

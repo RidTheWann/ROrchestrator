@@ -690,6 +690,28 @@ async fn ready_made_combos_take_what_is_connected() {
 }
 
 #[tokio::test]
+async fn a_combo_can_be_named_with_spaces() {
+    let v = Visit::new(&[]).await;
+    let page = "/dashboard/combos";
+    let form = |action: &'static str, id: &str, name: &str| {
+        let fields = [("action", action), ("id", id), ("name", name), ("models", "ag/a\nag/b"), ("strategy", "orchestrator"), ("lead", "cc/c")];
+        fields.map(|(k, v)| (k.to_owned(), v.to_owned()))
+    };
+    let send = async |fields: [(String, String); 6]| v.post(page, &fields.each_ref().map(|(k, v)| (k.as_str(), v.as_str()))).await;
+    let lead = async |name: &str| v.api("GET", "/api/settings", Value::Null).await.at("comboStrategies").at(name).at("leadModel").text().to_owned();
+
+    assert_eq!(send(form("combo", "", " Efisien  Pintar ")).await.0, 303);
+    let combo = v.api("GET", "/api/combos", Value::Null).await.at("combos").nth(0).clone();
+    assert_eq!((combo.at("name").text(), lead("Efisien-Pintar").await.as_str()), ("Efisien-Pintar", "cc/c"), "the strategy goes to the same name");
+    assert_eq!(send(form("edit-combo", combo.at("id").text(), "Lebih Pintar")).await.0, 303);
+    let combo = v.api("GET", "/api/combos", Value::Null).await.at("combos").nth(0).clone();
+    assert_eq!((combo.at("name").text(), lead("Lebih-Pintar").await.as_str()), ("Lebih-Pintar", "cc/c"));
+
+    let (status, html) = send(form("combo", "", "a/b")).await;
+    assert!(status == 400 && html.contains("Name can only contain"), "{status}");
+}
+
+#[tokio::test]
 async fn looks_are_light_glass_until_chosen_and_the_wallpaper_is_private() {
     let s = start(None, &[("INITIAL_PASSWORD", "test-only"), ("PATH", "")]).await;
     let http = client(None);
