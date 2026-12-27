@@ -2318,5 +2318,15 @@
   "Answered by": "Dijawab oleh",
   "At # the oldest results are removed, and if that is not enough, the earlier conversation is summarized. The latest steps stay.": "Pada #, hasil alat yang paling lama dihapus dulu. Kalau belum cukup, percakapan sebelumnya diringkas. Langkah terbaru tetap utuh.",
   "This message is too long for the model. Send less at once, or choose a model that can hold more.": "Pesan ini terlalu panjang untuk modelnya. Kirim lebih sedikit sekaligus, atau pilih model yang kapasitasnya lebih besar.",
-  "Still free": "Masih kosong"
+  "Still free": "Masih kosong",
+  "The team is working on": "Tim sedang mengerjakan",
+  "The team worked on": "Tim mengerjakan",
+  "The team is working": "Tim sedang bekerja",
+  "gave 1 part to the team": "memberi 1 bagian ke tim",
+  "gave # parts to the team": "memberi # bagian ke tim",
+  "Waiting": "Menunggu",
+  "Task": "Tugas",
+  "Report": "Laporan",
+  "What went wrong": "Yang bermasalah",
+  "A lead model splits the work, the others do the parts, the lead writes the answer. In Agent Chat it does so at any step, and the others can read the project.": "Model pemimpin membagi pekerjaan, model lain mengerjakan bagiannya, lalu pemimpin menulis jawabannya. Di Agent Chat ini bisa terjadi di langkah mana pun, dan model lain bisa membaca proyeknya."
 }

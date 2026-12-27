@@ -1,3 +1,16 @@
+# Unreleased
+
+## Features
+- **More room in a chat**: Agent Chat uses about 90% of what the model can hold, by the count of the model itself. Before, it stopped at 75% of a guess, and took every combo for a small model with 128,000 tokens. When a chat is full, the oldest results of tools go first, and only as many as needed. A summary now leaves the latest steps as they are, not only your last message.
+- **What fills the context**: click the percentage at the top right of a chat. It shows the instructions, the rules of the project, tools, conversation and results, which model has answered, and has a button to summarize.
+- **A team in Agent Chat**: with a combo of the strategy **Orchestrator**, the lead hands out parts of the work at any step, not only once before the first answer. It knows what each member can hold and do and its places in the benchmarks. Members read and search the project, can build on each other's results, and a part can be done again. The chat shows who does what, for how long, and each report. **Security**: the text that members read goes to the providers of their models. They cannot change files or run commands, and never get files that look like secrets, not even in Ultra access. At most 8 parts at a time and 24 for each message.
+- **Orchestrator for other apps**: the lead knows its members in the same way, a part can wait for the result of another, and results may be three times as long.
+
+## Fixes
+- A chat goes on when a provider refuses it as too long: it makes room, tries again, and remembers the limit of that model until the program ends.
+- A conversation that is too long for a member of a combo goes to the larger ones first, instead of being refused by the small ones in turn.
+- Summaries and enhanced prompts do not start the work of a whole team any more.
+
 # ROrchestrator 1.1.0 (2026-12-25)
 
 ## Features

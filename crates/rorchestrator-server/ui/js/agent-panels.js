@@ -39,6 +39,7 @@ const AgentPanels = (() => {
       case "shell_guide": return ["terminal", now ? "Looking up commands" : "Looked up commands", a.topic];
       case "use_skill": return ["sparkles", now ? "Loading skill" : "Used skill", a.name];
       case "ask_user": return ["help", "Question", ""];
+      case "delegate": return ["group", now ? "The team is working on" : "The team worked on", (item.team || []).map((p) => p.title).join(" · ")];
       default: return ["extension", item.server || "Tool", item.tool || item.name];
     }
   }
@@ -50,6 +51,8 @@ const AgentPanels = (() => {
   /** What a step waits for: the tool, the command, the file or the question. The server says the same in `asked`. */
   const asked = (item) => plainly(item.tool || item.args?.command || item.args?.path || item.args?.question || item.name).slice(0, 200);
 
+  const ended = (part) => part.state === "done" || part.state === "failed";
+
   /** What happens now, in a few words. */
   function doing(items) {
     const item = items.findLast((i) => i.state === "waiting") || items.findLast((i) => i.state === "running") || items.at(-1);
@@ -58,6 +61,7 @@ const AgentPanels = (() => {
     if (item?.type === "tool" && item.state === "running") {
       const [, verb, target] = headline(item), command = item.name === "run_command";
       if (command) return t("Running #").replace("#", () => target);
+      if (item.team) return `${t("The team is working")} ${item.team.filter((p) => ended(p)).length}/${item.team.length}`;
       return `${item.server ? verb : t(verb)} ${item.server ? target : String(target).split(/[\\/]/).pop()}`.trim();
     }
     return t(item?.type === "text" ? "Writing" : "Thinking");
@@ -65,7 +69,7 @@ const AgentPanels = (() => {
 
   /** What was done, counted: "read 4 files, changed 1 file, 1 failed". */
   function words(items) {
-    const read = new Set(), changed = new Set(), n = { searched: 0, ran: 0, began: 0, used: 0, failed: 0, denied: 0 };
+    const read = new Set(), changed = new Set(), n = { searched: 0, ran: 0, began: 0, team: 0, used: 0, failed: 0, denied: 0 };
     for (const i of items) {
       if (i.type !== "tool" || i.state === "running" || i.state === "waiting") continue;
       if (i.state === "denied") { n.denied++; continue; }
@@ -74,11 +78,12 @@ const AgentPanels = (() => {
       else if (i.name === "search" || i.name === "find_files") n.searched++;
       else if (i.name === "edit_file" || i.name === "write_file") { if (i.state === "done") changed.add(i.args?.path); }
       else if (i.name === "run_command") n[i.args?.background ? "began" : "ran"]++;
+      else if (i.team) n.team += i.team.length;
       else if (!["command_output", "ask_user"].includes(i.name)) n.used++;
     }
     return [["read 1 file", "read # files", read.size], ["searched once", "searched # times", n.searched], ["changed 1 file", "changed # files", changed.size],
       ["ran 1 command", "ran # commands", n.ran], ["started 1 command in the background", "started # commands in the background", n.began],
-      ["used 1 tool", "used # tools", n.used], ["1 failed", "# failed", n.failed], ["1 was not run", "# were not run", n.denied],
+      ["gave 1 part to the team", "gave # parts to the team", n.team], ["used 1 tool", "used # tools", n.used], ["1 failed", "# failed", n.failed], ["1 was not run", "# were not run", n.denied],
     ].filter((p) => p[2]).map((p) => count(...p)).join(", ");
   }
 
@@ -99,6 +104,8 @@ const AgentPanels = (() => {
       if (waiting && item.args.why) body.append(el("p", { class: "ag-note ag-says" }, "The agent says:", el("q", skip, plainly(item.args.why))));
       if (item.unfit) body.append(el("p", { class: "ag-note" }, "This command cannot work in the shell of this computer. The agent was told how to write it, and nothing was run."));
       body.append(el("pre", { class: "ag-term", tabindex: "0" }, el("span", { class: "cmd", ...skip }, plainly(item.args.command)), item.output ? `\n${item.output}` : ""));
+    } else if (item.team) {
+      body.append(team(item));
     } else if (item.name === "ask_user") {
       body.append(el("p", { class: "ag-question", ...skip }, item.args.question || ""));
       if (item.output) body.append(el("p", { class: "ag-answer", ...skip }, item.output));
@@ -128,13 +135,34 @@ const AgentPanels = (() => {
     if (item.background) body.append(el("div", { class: "ag-say" }, el("span", { class: "busy" }), el("small", {}, "Runs in the background"), button("Stop", { onclick: () => act("end", "", { background: item.background }) }, "stop")));
 
     const state = running ? icon("progress_activity", "spin") : waiting ? el("em", {}, item.name === "ask_user" ? "Needs your answer" : "Needs your OK") : item.unfit ? el("small", {}, "Not run") : MARK[item.state] ? icon(MARK[item.state], `is-${item.state}`) : null;
-    const time = item.ms > 2000 ? el("small", skip, item.ms > 60000 ? `${Math.floor(item.ms / 60000)}m ${Math.round(item.ms / 1000) % 60}s` : `${Math.round(item.ms / 1000)}s`) : null;
+    const time = took(item.ms);
     const node = el("details", { class: "ag-tool", "data-state": item.state, "data-name": item.name },
       el("summary", {}, icon(symbol), el("span", { class: "what", ...(!waiting && (item.server || (item.name === "run_command" && item.args.why)) ? skip : {}) }, verb), target ? el("code", { title: target }, target) : null, item.diff ? stats(item.diff) : null, el("span", { class: "end" }, time, state)),
       body);
-    node.open = open ?? (waiting || Boolean(item.diff) || item.name === "ask_user" || Boolean(item.images?.length) || (running && item.name === "run_command"));
+    node.open = open ?? (waiting || Boolean(item.diff) || item.name === "ask_user" || Boolean(item.images?.length) || (running && (item.name === "run_command" || Boolean(item.team))));
     if (!body.childNodes.length) node.classList.add("bare");
     return node;
+  }
+
+  /** Parts whose details the user has opened. A step is drawn again whenever something happens. */
+  const opened = new Set();
+
+  /** Who does what: a line for each part, with what was asked and reported inside. */
+  function team(item) {
+    return el("ul", { class: "ag-team" }, item.team.map((part, n) => {
+      // Nobody works any more when the step itself has ended.
+      const state = ended(part) || item.state === "running" ? part.state : "stopped", key = `${item.id}:${n}`;
+      const now = state === "running" && part.doing ? headline({ ...part.doing, state }) : null;
+      const node = el("details", { "data-state": state },
+        el("summary", {}, state === "running" ? icon("progress_activity", "spin") : icon({ waiting: "schedule", stopped: "stop" }[state] || MARK[state], `is-${state}`),
+          el("b", skip, part.title), el("small", { class: "who", ...skip }, part.by || part.worker),
+          el("span", { class: "end" }, now ? el("small", {}, el("span", {}, now[1]), " ", el("code", skip, String(now[2] ?? "").split(/[\\/]/).pop())) : el("small", {}, { waiting: "Waiting", stopped: "Stopped", failed: "Failed" }[state] || ""), took(part.ms))),
+        el("h5", {}, "Task"), el("p", skip, part.task),
+        part.report ? [el("h5", {}, state === "failed" ? "What went wrong" : "Report"), el("pre", { class: "ag-term", tabindex: "0", ...skip }, part.report)] : null);
+      node.open = opened.has(key);
+      node.addEventListener("toggle", () => { opened[node.open ? "add" : "delete"](key); });
+      return el("li", {}, node);
+    }));
   }
 
   function plan(item) {
@@ -264,6 +292,8 @@ const AgentPanels = (() => {
     list.append(el("div", { class: "skeleton" }), el("div", { class: "skeleton" }));
     load().catch((e) => { list.replaceChildren(el("p", { class: "bad" }, e.message)); });
   }
+
+  const took = (ms) => (ms > 2000 ? el("small", skip, ms > 60000 ? `${Math.floor(ms / 60000)}m ${Math.round(ms / 1000) % 60}s` : `${Math.round(ms / 1000)}s`) : null);
 
   /** Tokens in few characters. */
   const short = (x) => (x >= 1e6 ? `${(x / 1e6).toFixed(1).replace(".0", "")}M` : x >= 1000 ? `${Math.round(x / 1000)}k` : String(Math.round(x)));

@@ -9,7 +9,7 @@ const STRATEGIES: [(&str, &str, &str); 5] = [
     ("round-robin", "Round robin", "Takes turns, one model per request."),
     ("smart", "Smart", "Picks a model that suits the request."),
     ("fusion", "Fusion", "Asks every model. A judge merges the answers into one."),
-    ("orchestrator", "Orchestrator", "A lead model splits the work, the others do the parts, the lead writes the answer."),
+    ("orchestrator", "Orchestrator", "A lead model splits the work, the others do the parts, the lead writes the answer. In Agent Chat it does so at any step, and the others can read the project."),
 ];
 
 fn strategy_of(settings: &Value, name: &str) -> &'static (&'static str, &'static str, &'static str) {
