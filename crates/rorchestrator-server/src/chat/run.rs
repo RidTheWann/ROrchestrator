@@ -7,7 +7,7 @@ use super::handler::{Ctx, single};
 use super::reply::{Payload, Reply, unavailable};
 use super::resolve::provider_id;
 use super::smart::{self, Choice};
-use super::{combo, leftover, log, orchestrate};
+use super::{combo, leftover, log, orchestrate, window};
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream};
 use jsval::{Js, Obj, Value, js_string, json};
@@ -28,6 +28,8 @@ pub struct Branch {
     pub path: BTreeSet<String>,
     /// Members by combo name, read once per request.
     pub lookup: Option<Arc<Obj>>,
+    /// About how many tokens the request has.
+    pub need: Option<f64>,
 }
 
 /// One member to try.
@@ -66,6 +68,8 @@ pub fn combo<'a>(ctx: &'a Arc<Ctx>, body: Value, name: &'a str, members: &Value,
             return super::reply::error(400, "No reachable combo members", Vec::new());
         }
         members = leftover::within_reach(members);
+        // Reckoned once for all combos inside of this one.
+        let need = *branch.need.get_or_insert_with(|| window::tokens(&body));
         let own = ctx.settings.at("comboStrategies").at(name);
         let strategy = jsval::or(own.at("fallbackStrategy"), ctx.settings.at("comboStrategy")).text();
         let required = combo::required_capabilities(&body);
@@ -79,12 +83,13 @@ pub fn combo<'a>(ctx: &'a Arc<Ctx>, body: Value, name: &'a str, members: &Value,
         branch.parallel |= matches!(strategy, "orchestrator" | "fusion");
         // A nested combo keeps its strategy. `path` ends the nesting.
         if strategy == "fusion" {
+            let members = window::fitting_first(members, need);
             return fusion_combo(ctx, body, name, members, own, &required, branch, later).await;
         }
         let orchestrated = strategy == "orchestrator";
         if orchestrated {
             let lead = Some(jsval::trim(own.at("leadModel").text())).filter(|l| !l.is_empty() && !branch.path.contains(*l));
-            let mut ordered = orchestrate::lead_first(members.clone(), lead);
+            let mut ordered = window::fitting_first(orchestrate::lead_first(members.clone(), lead), need);
             if let Some(access) = &ctx.access {
                 access.filter_added(&mut ordered, &members);
             }
@@ -116,6 +121,7 @@ pub fn combo<'a>(ctx: &'a Arc<Ctx>, body: Value, name: &'a str, members: &Value,
             "round-robin" => combo::rotate(&models, name, sticky_limit),
             _ => models,
         };
+        let models = window::fitting_first(models, need);
         sequence(ctx, body, models, &members, &required, branch, sticky.map(|m| (name.to_string(), m)), later).await
     }
     .boxed()

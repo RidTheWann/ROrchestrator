@@ -307,6 +307,15 @@ fn tail_start(rest: &[Value]) -> usize {
     start
 }
 
+/// Characters of a request in any format: the conversation, what is said before it, and the tools.
+pub fn length(body: &Value) -> usize {
+    let turns = ["messages", "input", "contents"].into_iter().map(|k| body.at(k)).find(|v| !v.is_null());
+    let turns = turns.map_or(0, |v| if v.is_string() { value_length(v) } else { v.items().iter().map(item_length).sum() });
+    let gemini = body.at("request");
+    turns + ["instructions", "system", "tools"].iter().map(|k| value_length(body.at(k))).sum::<usize>()
+        + if gemini.is_object() { gemini.at("contents").items().iter().map(item_length).sum() } else { 0 }
+}
+
 /// `stripHistoryForContext(body, contextWindow)`: drops the middle of the
 /// history to fit the window. System messages and the current turn stay, and a
 /// tool call is never separated from its result.
