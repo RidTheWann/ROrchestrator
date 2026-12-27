@@ -17,6 +17,7 @@ pub mod remote;
 mod rgecosystem;
 mod room;
 mod run;
+mod team;
 mod tools;
 
 use crate::client_ip::{Client, first, is_loopback_name};

@@ -6,12 +6,10 @@ mod common;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
-use common::{Gateway, database, serve};
-use http::{Method, StatusCode};
+use common::Chat;
+use http::StatusCode;
 use jsval::{Js, Value, json};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 type Seen = Arc<Mutex<Vec<Value>>>;
 
@@ -53,37 +51,29 @@ async fn model(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
 }
 
 struct Page {
-    http: reqwest::Client,
-    gateway: Gateway,
-    folder: PathBuf,
+    chat: Chat,
     seen: Seen,
-    /// The database of a process is one, so the tests take turns.
-    _turn: tokio::sync::MutexGuard<'static, ()>,
 }
 
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+impl std::ops::Deref for Page {
+    type Target = Chat;
+    fn deref(&self) -> &Chat {
+        &self.chat
+    }
+}
 
 impl Page {
     async fn start(name: &str) -> Self {
-        let turn = TURN.lock().await;
-        let dir = database(name);
         let seen = Seen::default();
-        let base = format!("{}/v1", serve(Router::new().route("/v1/chat/completions", post(model)).with_state(seen.clone())).await);
-        let node = "openai-compatible-chat-test";
-        rorchestrator_db::nodes::create_provider_node(&json!({"id": node, "type": "openai-compatible", "name": "Test", "prefix": "test", "apiType": "chat", "baseUrl": base})).unwrap();
-        common::account(json!({"provider": node, "authType": "apikey", "name": "t", "apiKey": "k", "isActive": true, "providerSpecificData": {"prefix": "test", "apiType": "chat", "baseUrl": base}}));
         // The names have windows of 16k and of 1M tokens.
-        for (name, models) in [("mixed", ["test/gpt-3.5-turbo", "test/claude-opus-5-5"]), ("led", ["test/gpt-3.5-turbo", "test/claude-opus-5-5"]), ("loop", ["loop-too", "test/gpt-3.5-turbo"]), ("loop-too", ["loop", "test/claude-opus-5-5"])] {
-            rorchestrator_db::combos::create_combo(&json!({"name": name, "models": models})).unwrap();
-        }
-        rorchestrator_db::settings::update_settings(&json!({"comboStrategies": {"led": {"fallbackStrategy": "orchestrator"}}})).unwrap();
-        let folder = dir.join("work");
-        std::fs::create_dir_all(&folder).unwrap();
+        let two = ["test/gpt-3.5-turbo", "test/claude-opus-5-5"];
+        let combos = [("mixed", two), ("led", two), ("loop", ["loop-too", two[0]]), ("loop-too", ["loop", two[1]])];
+        let combos: Vec<(&str, &[&str], &str)> = combos.iter().map(|(n, m)| (*n, &m[..], if *n == "led" { "orchestrator" } else { "" })).collect();
+        let chat = Chat::start(name, Router::new().route("/v1/chat/completions", post(model)).with_state(seen.clone()), &combos).await;
         for n in 0..4 {
-            std::fs::write(folder.join(format!("part-{n}.txt")), format!("part {n} {}\n", "word ".repeat(300)).repeat(4)).unwrap();
+            std::fs::write(chat.folder.join(format!("part-{n}.txt")), format!("part {n} {}\n", "word ".repeat(300)).repeat(4)).unwrap();
         }
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        Page { http, gateway: Gateway::start(dir).await, folder, seen, _turn: turn }
+        Page { chat, seen }
     }
 
     /// The models that were asked, in their order.
@@ -93,40 +83,6 @@ impl Page {
         let (status, text) = self.gateway.ask("/v1/chat/completions", Some(&body)).await;
         assert_eq!(status, 200, "{text}");
         self.seen.lock().unwrap().iter().map(|b| b.at("model").text().to_string()).collect()
-    }
-
-    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
-        let req = self.http.request(Method::POST, self.gateway.url(path)).header("origin", self.gateway.url("")).header("content-type", "application/json").body(body.to_string());
-        let res = req.send().await.unwrap();
-        (res.status().as_u16(), jsval::parse(&res.text().await.unwrap()).unwrap_or_default())
-    }
-
-    async fn state(&self, thread: &str) -> Value {
-        let mut res = self.http.get(self.gateway.url(&format!("/api/agent/threads/{thread}/events"))).send().await.unwrap();
-        let mut text = String::new();
-        while !text.contains("\n\n") {
-            text += &String::from_utf8_lossy(&res.chunk().await.unwrap().unwrap());
-        }
-        jsval::parse(text.split("\n\n").next().unwrap().strip_prefix("data: ").unwrap()).unwrap()
-    }
-
-    /// Says something in a chat and waits for the end of the turn; the chat.
-    async fn say(&self, thread: &str, model: &str, text: &str) -> Value {
-        let body = json!({"text": text, "model": model, "mode": "ask", "folder": self.folder});
-        let (status, said) = self.post(&format!("/api/agent/threads/{thread}/send"), body).await;
-        assert_eq!(status, 200, "{said}");
-        self.rest(thread).await
-    }
-
-    async fn rest(&self, thread: &str) -> Value {
-        for _ in 0..600 {
-            let all = self.state(thread).await;
-            if !all.at("busy").truthy() {
-                return all.at("chat").clone();
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("{}", self.state(thread).await);
     }
 }
 
@@ -154,7 +110,7 @@ fn notes(chat: &Value) -> Vec<&str> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_makes_room_when_a_model_holds_less_than_it_says() {
     let p = Page::start("context-strict").await;
-    let chat = p.say("00000000-0000-4000-8000-000000000001", "test/strict-one", "read 24").await;
+    let chat = p.say("00000000-0000-4000-8000-000000000001", "test/strict-one", "ask", "read 24").await;
     assert_eq!(chat.at("items").last().at("text").text(), "strict-one answers", "{chat}");
     let seen = p.seen.lock().unwrap().clone();
     let refused = seen.iter().position(|b| long(b) > 60_000).expect("a refusal");
@@ -176,7 +132,7 @@ async fn a_chat_makes_room_when_a_model_holds_less_than_it_says() {
     let chat = p.rest("00000000-0000-4000-8000-000000000001").await;
     assert!(notes(&chat).iter().any(|n| n.contains("summarized")), "{chat}");
     assert!(chat.at("tokens").at("parts").at("results").as_f64() == Some(0.0), "{}", chat.at("tokens"));
-    p.say("00000000-0000-4000-8000-000000000001", "test/strict-one", "hello").await;
+    p.say("00000000-0000-4000-8000-000000000001", "test/strict-one", "ask", "hello").await;
     let seen = p.seen.lock().unwrap().clone();
     assert!(seen.last().unwrap().at("messages").nth(1).at("content").text().contains("HANDOVER"));
 }
@@ -184,7 +140,7 @@ async fn a_chat_makes_room_when_a_model_holds_less_than_it_says() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_uses_the_window_of_its_largest_member() {
     let p = Page::start("context-large").await;
-    let chat = p.say("00000000-0000-4000-8000-000000000002", "mixed", "read 30").await;
+    let chat = p.say("00000000-0000-4000-8000-000000000002", "mixed", "ask", "read 30").await;
     let tokens = chat.at("tokens");
     assert_eq!((tokens.at("window").as_f64(), tokens.at("room").as_f64()), (Some(1_000_000.0), Some(900_000.0)), "{tokens}");
     assert_eq!(tokens.at("by").text(), "test/claude-opus-5-5");

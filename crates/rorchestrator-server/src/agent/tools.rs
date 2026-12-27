@@ -175,6 +175,8 @@ pub fn permit(folder: Option<&Path>, mode: &str, name: &str, args: &Value, alway
                 _ => ask(Some(format!("run {command}")), ""),
             }
         }
+        // The members only read, and `team::look` refuses them what the user would be asked for here.
+        super::team::DELEGATE => Permit::Run,
         // Text of this program.
         super::rgecosystem::GUIDE => Permit::Run,
         name if name.starts_with("mcp__") && mode != "auto" => ask(Some(name.to_string()), ""),

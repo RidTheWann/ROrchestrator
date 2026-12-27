@@ -265,6 +265,23 @@ const AgentPanels = (() => {
     load().catch((e) => { list.replaceChildren(el("p", { class: "bad" }, e.message)); });
   }
 
+  /** Tokens in few characters. */
+  const short = (x) => (x >= 1e6 ? `${(x / 1e6).toFixed(1).replace(".0", "")}M` : x >= 1000 ? `${Math.round(x / 1000)}k` : String(Math.round(x)));
+
+  /** What fills the context of a chat. `summarize`: null while the agent works. */
+  function context(n, summarize) {
+    const kinds = [["chat", "Conversation"], ["results", "Results of tools"], ["instructions", "Instructions"], ["project", "Rules of the project"], ["tools", "Tools"]].filter(([k]) => n.parts?.[k]);
+    const make = button("Summarize", { class: "ag-btn main", disabled: !summarize, onclick: () => { close(); summarize(); } }, "compress");
+    const row = (kind, label, tokens) => [el("dt", kind ? { "data-kind": kind } : {}, label), el("dd", skip, short(tokens))];
+    const [, close] = dialog("What fills the context", "small",
+      el("p", { class: "ag-room" }, el("b", skip, short(n.context)), " ", el("span", skip, `/ ${short(n.window)} · ${Math.round(Math.min(1, n.context / n.window) * 100)}%`)),
+      el("div", { class: "ag-fill", "aria-hidden": "true" }, kinds.map(([k]) => el("i", { "data-kind": k, style: `width:${n.parts[k] / n.window * 100}%` }))),
+      el("dl", { class: "ag-keys ag-kinds" }, kinds.flatMap(([k, label]) => row(k, label, n.parts[k])), row("", "Still free", Math.max(0, n.window - n.context))),
+      n.by && n.by !== n.model ? el("p", { class: "ag-note" }, el("span", {}, "Answered by"), " ", el("span", skip, n.by)) : null,
+      el("p", { class: "ag-note" }, n.room ? el("span", skip, t("At # the oldest results are removed, and if that is not enough, the earlier conversation is summarized. The latest steps stay.").replace("#", short(n.room))) : null),
+      el("footer", {}, el("span", { class: "ag-note" }, summarize ? "" : "Wait until the agent has finished"), make));
+  }
+
   /** The keys, for people who like to stay on them. */
   function shortcuts() {
     const mac = /Mac|iPhone|iPad/.test(navigator.platform), ctrl = mac ? "⌘" : "Ctrl", shift = mac ? "⇧" : "Shift", alt = mac ? "⌥" : "Alt";
@@ -273,5 +290,5 @@ const AgentPanels = (() => {
     dialog("Keyboard shortcuts", "small", el("dl", { class: "ag-keys" }, all.flatMap(([label, ...keys]) => [el("dt", {}, label), el("dd", skip, keys.map((k) => el("kbd", skip, k)))])));
   }
 
-  return { headline, asked, doing, words, tool, plan, stats, button, pickFolder, extensions, dialog, shortcuts };
+  return { headline, asked, doing, words, tool, plan, stats, button, pickFolder, extensions, dialog, context, short, shortcuts };
 })();

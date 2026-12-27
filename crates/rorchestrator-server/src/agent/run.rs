@@ -5,6 +5,7 @@ use super::extensions::{self, Catalog};
 use super::mcp::{self, Connection};
 use super::rgecosystem::{self, Help};
 use super::room::{self, Before, Room};
+use super::team::{DELEGATE, Team};
 use super::tools::{self, Done, Permit};
 use super::{enhance, files, first_line, proof};
 use crate::api::system::process::{command, output, which};
@@ -428,7 +429,9 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
 
     let known = || folder.as_deref().map(proof::packages).unwrap_or_default();
     let (mut packages, mut corrected) = (known(), false);
-    let (inside, mut refused, mut refusals) = (Inside::default(), None::<f64>, 0);
+    let (mut refused, mut refusals) = (None::<f64>, 0);
+    let team = Team::of(&model, key.as_deref()).filter(|_| local);
+    let inside = Inside { seat: if team.is_some() { Seat::Lead } else { Seat::Team }, ..Inside::default() };
     for _ in 0..MAX_STEPS {
         // What was reported once is not reported again under the answer to another message.
         if take_queue(chat) && corrected {
@@ -440,6 +443,7 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
         if help.is_some() && mode != "plan" {
             list.push(rgecosystem::tool());
         }
+        list.extend(team.as_ref().map(|t| t.tool(folder.is_some())));
         let tools = if local { stringify(&Value::Array(list.clone())).len() } else { 0 };
         let before = Before { instructions: intro.len() - project, project, tools };
         compact(chat, &model, key.as_deref(), before.all(), refused, false).await?;
@@ -455,7 +459,7 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
         if local {
             body.set("tools", list);
         }
-        let reply = match answer(chat, &body, key.as_deref(), &inside).await {
+        let mut reply = match answer(chat, &body, key.as_deref(), &inside).await {
             // The table of models can be wrong, and so can the count. Less is sent then.
             Err(e) if refusals < 3 && window::is_overflow(&e) => {
                 let length = room.tokens(room::bytes(&sent) + before.all());
@@ -467,9 +471,11 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
                 continue;
             }
             // Some models have no tools. An answer without them is better than none.
-            Err(e) if body.has("tools") && re!(r"\b(tools?|function[ _-]?call\w*)\b", "i").test(&e) && !chat.with(|l| l.thread.messages.iter().any(|m| m.at("role").eq_str("tool"))) => {
+            Err(e) if body.has("tools") && has_no_tools(&e) && !chat.with(|l| l.thread.messages.iter().any(|m| m.at("role").eq_str("tool"))) => {
                 chat.push(json!({"type": "note", "text": "This model cannot use tools, so it only answers. Choose another model to work on files."}));
                 body.del("tools");
+                // Without the tool of the lead the gateway makes the plan for the team.
+                let inside = Inside { asked: inside.asked.clone(), ..Inside::default() };
                 answer(chat, &body, key.as_deref(), &inside).await?
             }
             other => other?,
@@ -483,18 +489,8 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
         });
         chat.tell();
 
-        let mut message = json!({"role": "assistant", "content": if reply.text.is_empty() { Value::Null } else { reply.text.clone().into() }});
-        let calls: Vec<(String, String, String)> = reply.calls.into_iter().filter(|c| !c.1.is_empty()).map(|(id, name, args)| {
-            (if id.is_empty() { format!("call_{}", jsval::env::uuid().replace('-', "")) } else { id }, name, args)
-        }).collect();
-        if !calls.is_empty() {
-            message.set("tool_calls", calls.iter().map(|(id, name, args)| json!({"id": id, "type": "function", "function": {
-                "name": name, "arguments": if args.trim().is_empty() { "{}" } else { args }}})).collect::<Vec<_>>());
-            if !reply.thought.is_empty() {
-                // Some models want their own thoughts back while they use tools.
-                message.set("reasoning_content", reply.thought);
-            }
-        }
+        let calls = calls(&mut reply);
+        let message = answered(&reply, &calls);
         if calls.is_empty() && reply.text.trim().is_empty() {
             return Err("The model returned nothing. Try again or choose another model.".into());
         }
@@ -531,9 +527,9 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
         for (id, name, args) in &calls {
             // The user may have chosen another mode since the last step.
             let mode = chat.with(|l| l.thread.mode.clone());
-            let done = call(chat, folder.as_deref(), &mode, &catalog, help.as_ref(), &remote, id, name, args).await;
+            let done = call(chat, folder.as_deref(), &mode, &catalog, help.as_ref(), &remote, team.as_ref(), id, name, args).await;
             pictures.extend(done.images.iter().map(|i| json!({"type": "image_url", "image_url": {"url": i}})));
-            chat.with(|l| l.thread.messages.push(json!({"role": "tool", "tool_call_id": id, "content": tools::shorten(&done.text, 60_000)})));
+            chat.with(|l| l.thread.messages.push(json!({"role": "tool", "tool_call_id": id, "content": tools::shorten(&done.text, if name == DELEGATE { 200_000 } else { 60_000 })})));
         }
         if !pictures.is_empty() {
             let mut parts = vec![json!({"type": "text", "text": PICTURES})];
@@ -543,6 +539,32 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
         chat.save();
     }
     Err(format!("Paused after {MAX_STEPS} steps. Send “continue” to go on."))
+}
+
+/// The tools that a model wants to use. Each call has an id then.
+pub fn calls(reply: &mut Reply) -> Vec<(String, String, String)> {
+    std::mem::take(&mut reply.calls).into_iter().filter(|c| !c.1.is_empty()).map(|(id, name, args)| {
+        let id = if id.is_empty() { format!("call_{}", jsval::env::uuid().replace('-', "")) } else { id };
+        (id, name, if args.trim().is_empty() { "{}".into() } else { args })
+    }).collect()
+}
+
+/// An answer as it stands in the conversation.
+pub fn answered(reply: &Reply, calls: &[(String, String, String)]) -> Value {
+    let mut message = json!({"role": "assistant", "content": if reply.text.is_empty() { Value::Null } else { reply.text.clone().into() }});
+    if !calls.is_empty() {
+        message.set("tool_calls", calls.iter().map(|(id, name, args)| json!({"id": id, "type": "function", "function": {"name": name, "arguments": args}})).collect::<Vec<_>>());
+        if !reply.thought.is_empty() {
+            // Some models want their own thoughts back while they use tools.
+            message.set("reasoning_content", reply.thought.clone());
+        }
+    }
+    message
+}
+
+/// Whether a request failed because the model cannot use tools.
+pub fn has_no_tools(error: &str) -> bool {
+    re!(r"\b(tools?|function[ _-]?call\w*)\b", "i").test(error)
 }
 
 /// Asks the model and shows the answer as it comes. Tries again when nothing had come yet.
@@ -593,6 +615,10 @@ async fn answer(chat: &Chat, body: &Value, key: Option<&str>, inside: &Inside) -
 
 /// The arguments as the user sees them. Contents of files are in the diff.
 fn shown(name: &str, args: &Value) -> Value {
+    // Each part has its line below.
+    if name == DELEGATE {
+        return json!({});
+    }
     let mut out = args.clone();
     for key in ["content", "old_text", "new_text"] {
         if matches!(name, "write_file" | "edit_file") {
@@ -603,7 +629,7 @@ fn shown(name: &str, args: &Value) -> Value {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog, help: Option<&Help>, remote: &tools::Remote, id: &str, name: &str, args: &str) -> Done {
+async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog, help: Option<&Help>, remote: &tools::Remote, team: Option<&Team>, id: &str, name: &str, args: &str) -> Done {
     let mut started = now_ms();
     let parsed = if args.trim().is_empty() { Some(json!({})) } else { jsval::parse(args).filter(Value::is_object) };
     let Some(args) = parsed else {
@@ -731,6 +757,7 @@ async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog,
         (rgecosystem::GUIDE, Some(_)) if help.is_some() => {
             rgecosystem::guide(args.at("topic").text()).map_or_else(|| Done::error("There is no guide for that"), Done::ok)
         }
+        (DELEGATE, _) if let Some(team) = team => team.run(chat, i, folder, &args).await,
         ("use_skill", _) => match catalog.skills.iter().find(|s| s.on && s.name == args.at("name").text()) {
             Some(skill) => use_skill(chat, skill),
             None => Done::error("There is no such skill"),
@@ -775,7 +802,7 @@ async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog,
     chat.update(i, |item| {
         item.set("state", if done.failed { "failed" } else { "done" });
         item.set("ms", now_ms() - started);
-        let text = if name == "use_skill" || (name == rgecosystem::GUIDE && !done.failed) { "" } else { &done.text };
+        let text = if name == "use_skill" || (name == DELEGATE && item.has("team")) || (name == rgecosystem::GUIDE && !done.failed) { "" } else { &done.text };
         item.set("output", tools::shorten(text, MAX_ITEM));
         if let Some(diff) = &done.diff {
             item.set("diff", diff.clone());

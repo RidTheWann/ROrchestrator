@@ -2309,5 +2309,14 @@
   "Not in the project:": "Tidak ada di proyek:",
   "It says that something was changed, but nothing was.": "Katanya ada yang diubah, padahal tidak ada yang berubah.",
   "It says that a check passed, but none has succeeded since the last change.": "Katanya pemeriksaan lolos, padahal belum ada yang berhasil dijalankan sejak perubahan terakhir.",
-  "Added, but not asked for:": "Ditambahkan padahal tidak diminta:"
+  "Added, but not asked for:": "Ditambahkan padahal tidak diminta:",
+  "What fills the context": "Isi context",
+  "Results of tools": "Hasil dari alat",
+  "Instructions": "Instruksi",
+  "Rules of the project": "Aturan proyek",
+  "Summarize": "Ringkas",
+  "Answered by": "Dijawab oleh",
+  "At # the oldest results are removed, and if that is not enough, the earlier conversation is summarized. The latest steps stay.": "Pada #, hasil alat yang paling lama dihapus dulu. Kalau belum cukup, percakapan sebelumnya diringkas. Langkah terbaru tetap utuh.",
+  "This message is too long for the model. Send less at once, or choose a model that can hold more.": "Pesan ini terlalu panjang untuk modelnya. Kirim lebih sedikit sekaligus, atau pilih model yang kapasitasnya lebih besar.",
+  "Still free": "Masih kosong"
 }

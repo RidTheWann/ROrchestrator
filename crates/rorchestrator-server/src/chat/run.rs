@@ -114,7 +114,14 @@ pub fn combo<'a>(ctx: &'a Arc<Ctx>, body: Value, name: &'a str, members: &Value,
             let seat = ctx.inside.as_ref().map(|i| &i.seat).filter(|_| branch.path.len() == 1);
             let own_lead = Some(jsval::trim(own.at("leadModel").text())).filter(|l| !l.is_empty());
             let lead = match seat {
-                Some(Seat::Worker(w)) if members.contains(w) => Some(w.as_str()),
+                Some(Seat::Worker(w)) if members.contains(w) => {
+                    // Whoever takes over from this member is not the lead, who waits for the result.
+                    let lead = own_lead.map(str::to_string).or_else(|| members.first().cloned());
+                    members.retain(|m| m == w || Some(m) != lead.as_ref());
+                    let at = members.iter().position(|m| m == w).unwrap_or(0);
+                    members.rotate_left(at);
+                    Some(w.as_str())
+                }
                 _ => own_lead,
             };
             alone = matches!(seat, Some(Seat::Lead | Seat::Worker(_)));
