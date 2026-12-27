@@ -13,7 +13,7 @@ pub(super) mod profile;
 pub(super) mod provider;
 pub(super) mod providers;
 pub(super) mod quota;
-mod ready;
+pub(crate) mod ready;
 mod start;
 pub(super) mod reports;
 pub(super) mod skills;

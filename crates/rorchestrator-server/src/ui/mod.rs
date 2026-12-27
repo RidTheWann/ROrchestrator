@@ -5,7 +5,7 @@ mod agent;
 mod locale;
 pub(crate) use locale::wanted;
 mod look;
-mod pages;
+pub(crate) mod pages;
 mod shell;
 
 use crate::{auth, client_ip::Client};

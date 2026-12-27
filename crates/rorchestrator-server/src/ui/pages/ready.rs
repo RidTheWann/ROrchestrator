@@ -37,6 +37,13 @@ fn reachable<'a>(model: &Value, available: &'a [String]) -> Vec<&'a str> {
     found.into_iter().map(|f| f.2).collect()
 }
 
+/// Where a model stands for each kind of work, with 1 as the best of those that are listed.
+pub(crate) fn places(name: &str) -> Vec<(&'static str, usize)> {
+    let id = name.split_once('/').map_or(name, |(_, id)| id);
+    let place = |kind: &str| self::kind(kind).at("models").items().iter().position(|m| m.at("ids").items().iter().any(|v| v.eq_str(id)));
+    KINDS.iter().filter_map(|k| Some((k.1, place(k.0)? + 1))).collect()
+}
+
 fn chain(id: &str, available: &[String]) -> Vec<String> {
     kind(id).at("models").items().iter().flat_map(|m| reachable(m, available)).map(str::to_owned).collect()
 }

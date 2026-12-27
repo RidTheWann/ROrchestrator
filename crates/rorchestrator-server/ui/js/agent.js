@@ -518,12 +518,15 @@ RO.on(".agent-app", (app) => {
   addEventListener("popstate", () => go(new URLSearchParams(location.search).get("thread"), undefined, true));
 
   // ---- header ----
-  const tools = $(".agent-tools", app), used = el("span", { class: "ag-meter", hidden: true });
+  const tools = $(".agent-tools", app), used = el("button", { type: "button", class: "ag-meter", hidden: true, "aria-haspopup": "dialog", onclick: () => AgentPanels.context(filled, busy ? null : compact) });
+  let filled;
   function meter(n) {
     if (!n?.context) return;
-    const part = Math.min(1, n.context / n.window), short = (x) => (x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1000 ? `${Math.round(x / 1000)}k` : String(x));
+    filled = n;
+    const part = Math.min(1, n.context / n.window), short = AgentPanels.short;
     used.hidden = false;
     used.title = `${t("Context")}: ${short(n.context)} / ${short(n.window)}`;
+    used.setAttribute("aria-label", used.title);
     used.style.setProperty("--part", `${part * 100}%`);
     used.replaceChildren(el("i"), el("span", skip, `${Math.round(part * 100)}%`));
   }

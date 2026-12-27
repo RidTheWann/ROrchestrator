@@ -112,6 +112,19 @@ Commands run with your rights and can reach further, so use Full access only wit
 > can lead the agent to do that. Use it only where nothing can be lost, such as a copy of the project or a virtual machine.
 > New chats in a folder for which you chose it start with it, and chats in other folders do not.
 
+**Context**: the percentage at the top right says how full the memory of the model is. Click it to see what fills it, and to
+**summarize** the conversation. A chat uses about 90% of what the model can hold, counted by the model itself. Then the oldest
+results of tools go first, and if that is not enough, the earlier conversation is summarized and the latest steps stay as they
+are. In a combo the largest member counts: a conversation that is too long for the others goes there, also from other apps.
+
+**A team**: choose a combo with the strategy **Orchestrator**, and its lead can hand out parts of the work to the other members
+at any step. They work at the same time or build on each other, and the chat shows who does what. The lead checks their
+reports, and can have a part done again. Simple questions it answers alone.
+
+> The members read and search the working folder, so **its text also goes to the providers of their models**. They never change
+> files or run commands, and never get files that look like secrets, not even in Ultra access. Every part costs quota: up to 8
+> at a time and 24 for each of your messages.
+
 **Undo** puts back the files of a request. Under each message that you sent there are two more buttons: one to **edit** it
 and send it again, and one to **go back** to before it. What came after leaves the chat, and the files that the agent
 changed since can be put back with it. If a file was changed by something else in the meantime, nothing happens and it says

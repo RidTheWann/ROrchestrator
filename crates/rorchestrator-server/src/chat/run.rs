@@ -7,16 +7,37 @@ use super::handler::{Ctx, single};
 use super::reply::{Payload, Reply, unavailable};
 use super::resolve::provider_id;
 use super::smart::{self, Choice};
-use super::{combo, leftover, log, orchestrate};
+use super::{combo, leftover, log, orchestrate, window};
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream};
 use jsval::{Js, Obj, Value, js_string, json};
 use rorchestrator_providers::runtime::EMPTY_PEEK_DEADLINE_MS;
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
+
+/// What Agent Chat says along with a request of its own. It never leaves the program, so no HTTP
+/// client can send it.
+#[derive(Clone, Default)]
+pub struct Inside {
+    pub seat: Seat,
+    /// The model that was asked last.
+    pub asked: Arc<Mutex<String>>,
+}
+
+/// Who answers for an orchestrator combo.
+#[derive(Clone, Default, PartialEq)]
+pub enum Seat {
+    /// The lead, after a plan and the work of the others.
+    #[default]
+    Team,
+    /// The lead at once: it hands out work by itself.
+    Lead,
+    /// This member, and the others if it fails.
+    Worker(String),
+}
 
 /// Where a request is inside nested combos.
 #[derive(Clone, Default)]
@@ -28,6 +49,8 @@ pub struct Branch {
     pub path: BTreeSet<String>,
     /// Members by combo name, read once per request.
     pub lookup: Option<Arc<Obj>>,
+    /// About how many tokens the request has.
+    pub need: Option<f64>,
 }
 
 /// One member to try.
@@ -66,6 +89,8 @@ pub fn combo<'a>(ctx: &'a Arc<Ctx>, body: Value, name: &'a str, members: &Value,
             return super::reply::error(400, "No reachable combo members", Vec::new());
         }
         members = leftover::within_reach(members);
+        // Reckoned once for all combos inside of this one.
+        let need = *branch.need.get_or_insert_with(|| window::tokens(&body));
         let own = ctx.settings.at("comboStrategies").at(name);
         let strategy = jsval::or(own.at("fallbackStrategy"), ctx.settings.at("comboStrategy")).text();
         let required = combo::required_capabilities(&body);
@@ -79,12 +104,29 @@ pub fn combo<'a>(ctx: &'a Arc<Ctx>, body: Value, name: &'a str, members: &Value,
         branch.parallel |= matches!(strategy, "orchestrator" | "fusion");
         // A nested combo keeps its strategy. `path` ends the nesting.
         if strategy == "fusion" {
+            let members = window::fitting_first(members, need);
             return fusion_combo(ctx, body, name, members, own, &required, branch, later).await;
         }
         let orchestrated = strategy == "orchestrator";
+        let mut alone = false;
         if orchestrated {
-            let lead = Some(jsval::trim(own.at("leadModel").text())).filter(|l| !l.is_empty() && !branch.path.contains(*l));
-            let mut ordered = orchestrate::lead_first(members.clone(), lead);
+            // Only the combo that was asked for has seats to choose from.
+            let seat = ctx.inside.as_ref().map(|i| &i.seat).filter(|_| branch.path.len() == 1);
+            let own_lead = Some(jsval::trim(own.at("leadModel").text())).filter(|l| !l.is_empty());
+            let lead = match seat {
+                Some(Seat::Worker(w)) if members.contains(w) => {
+                    // Whoever takes over from this member is not the lead, who waits for the result.
+                    let lead = own_lead.map(str::to_string).or_else(|| members.first().cloned());
+                    members.retain(|m| m == w || Some(m) != lead.as_ref());
+                    let at = members.iter().position(|m| m == w).unwrap_or(0);
+                    members.rotate_left(at);
+                    Some(w.as_str())
+                }
+                _ => own_lead,
+            };
+            alone = matches!(seat, Some(Seat::Lead | Seat::Worker(_)));
+            let lead = lead.filter(|l| !branch.path.contains(*l));
+            let mut ordered = window::fitting_first(orchestrate::lead_first(members.clone(), lead), need);
             if let Some(access) = &ctx.access {
                 access.filter_added(&mut ordered, &members);
             }
@@ -101,7 +143,7 @@ pub fn combo<'a>(ctx: &'a Arc<Ctx>, body: Value, name: &'a str, members: &Value,
         let sticky_limit = ctx.settings.at("comboStickyRoundRobinLimit");
         log::info("CHAT", &format!("Combo \"{name}\" with {} models (strategy: {strategy})", models.len()));
         let mut body = body;
-        if orchestrated && !nested {
+        if orchestrated && !nested && !alone {
             // Only members that can read the request plan and work on it.
             let mut able = models.clone();
             if !required.is_empty() {
@@ -116,6 +158,7 @@ pub fn combo<'a>(ctx: &'a Arc<Ctx>, body: Value, name: &'a str, members: &Value,
             "round-robin" => combo::rotate(&models, name, sticky_limit),
             _ => models,
         };
+        let models = window::fitting_first(models, need);
         sequence(ctx, body, models, &members, &required, branch, sticky.map(|m| (name.to_string(), m)), later).await
     }
     .boxed()
@@ -264,6 +307,9 @@ async fn sequence(
         log::info("COMBO", &format!("Trying model {}/{}: {model}", i + 1, attempts.len()));
         let mut handed_back = Vec::new();
         let collect = a.nested.then_some(&mut handed_back);
+        if let Some(inside) = &ctx.inside {
+            *inside.asked.lock().unwrap_or_else(|e| e.into_inner()) = model.clone();
+        }
         let reply = attempt(ctx, &body, a, collect).await;
         let n = handed_back.len();
         attempts.splice(insert_at..insert_at, handed_back);
@@ -318,6 +364,9 @@ async fn sequence(
         last_status = last_status.or(Some(status));
         if verdict.request_scoped {
             log::warn("COMBO", &format!("Model {model} rejected the request ({status}), trying next"));
+            if let Some(need) = branch.need.filter(|n| *n > 4_000.0 && window::is_overflow(&last_error)) {
+                window::learn(&model, need);
+            }
             rejected.get_or_insert(reply);
             continue;
         }

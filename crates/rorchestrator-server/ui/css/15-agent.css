@@ -129,8 +129,9 @@ body:has(>.photo) .agent-turns>.agent-welcome{padding:1.6rem;border-radius:24px}
 .agent-tools .ag-btn:is(:hover,[aria-pressed=true]){background:var(--soft);color:var(--color-text-main)}
 /* With little room their signs are enough. */
 @container head (max-width:720px){.agent-tools .ag-btn{font-size:0;gap:0;padding:0 .5rem}}
-.ag-meter{display:inline-flex;align-items:center;gap:.4rem;margin-right:.3rem;font-size:.75rem;color:var(--color-text-muted);font-variant-numeric:tabular-nums}
+.ag-meter{display:inline-flex;align-items:center;gap:.4rem;height:2rem;margin-right:.1rem;padding:0 .5rem;border-radius:8px;cursor:pointer;font-size:.75rem;color:var(--color-text-muted);font-variant-numeric:tabular-nums}
 .ag-meter i{width:15px;height:15px;border-radius:50%;background:conic-gradient(var(--accent) var(--part),var(--color-surface-3) 0);mask:radial-gradient(circle,#0000 4px,#000 4.5px)}
+.ag-meter:hover{background:var(--soft);color:var(--color-text-main)}
 /* With scripts, a chat is deleted from its menu. */
 .live .agent-delete{display:none}
 .agent-delete{position:relative}
@@ -431,6 +432,32 @@ body:has(>.photo) .agent-turns>.agent-welcome{padding:1.6rem;border-radius:24px}
 .ag-keys{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.5rem 1rem;align-items:center;font-size:.86rem}
 .ag-keys dd{display:flex;gap:.25rem;justify-content:flex-end}
 .ag-keys kbd{min-width:1.6rem;padding:.12rem .4rem;border:1px solid var(--color-border);border-bottom-width:2px;border-radius:6px;background:var(--color-surface-2);font:500 .76rem/1.4 var(--font-sans);text-align:center}
+.ag-team{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;max-width:100%}
+.ag-team li+li{border-top:1px solid var(--line)}
+.ag-team summary{display:flex;align-items:center;gap:.55rem;padding:.5rem .2rem;cursor:pointer;list-style:none;font-size:.84rem}
+.ag-team summary::-webkit-details-marker{display:none}
+.ag-team b{font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-team small{color:var(--color-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ag-team .who{flex:0 9 auto;min-width:0}
+.ag-team .end{display:flex;gap:.5rem;margin-left:auto;min-width:0;max-width:45%}
+.ag-team details[open]{padding-bottom:.8rem}
+.ag-team h5{margin:.3rem 0 .2rem;font-size:.74rem;font-weight:600;color:var(--color-text-muted)}
+.ag-team p{font-size:.84rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.ag-team pre{white-space:pre-wrap;max-height:18rem}
+.ag-room{font-size:.86rem;color:var(--color-text-muted);font-variant-numeric:tabular-nums}
+.ag-room b{font-size:1.5rem;font-weight:600;color:var(--color-text-main)}
+.ag-fill{display:flex;gap:2px;height:10px;margin:.7rem 0 1rem;border-radius:99px;background:var(--color-surface-3);overflow:hidden}
+.ag-fill i,.ag-kinds dt:before{background:color-mix(in srgb,var(--color-text-main) var(--tone,0%),var(--color-surface-3))}
+.ag-fill i{min-width:3px}
+.ag-kinds dt:before{content:"";display:inline-block;width:.65rem;height:.65rem;margin-right:.6rem;border-radius:3px}
+.ag-kinds dd{font-variant-numeric:tabular-nums}
+.ag-kinds+.ag-note,.ag-kinds~.ag-note{margin:.8rem 0 0}
+[data-kind=chat]{--tone:95%}
+[data-kind=results]{--tone:70%}
+[data-kind=instructions]{--tone:50%}
+[data-kind=project]{--tone:34%}
+[data-kind=tools]{--tone:20%}
+.ag-dialog footer .ag-note{margin:0}
 .picker.ag-dialog{--line:var(--color-border);--soft:var(--color-surface-2);width:min(46rem,calc(100vw - 2rem));max-height:min(44rem,88dvh);font-size:.875rem}
 .dark .picker.ag-dialog{--good:#6fd3a4;--bad:#f29482}
 .picker.ag-dialog[open]{display:flex;flex-direction:column}

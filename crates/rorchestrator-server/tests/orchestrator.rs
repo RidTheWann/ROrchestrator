@@ -23,6 +23,8 @@ async fn upstream(State(seen): State<Seen>, Json(body): Json<Value>) -> Response
     let text = if last_text(&body).contains("Reply with JSON only") {
         match model {
             "plan-two" => plan(json!([{"worker": 2, "task": "write the code"}, {"worker": 1, "task": "write the tests"}])),
+            // The second builds on the first; the first names itself and one that comes later.
+            "plan-steps" => plan(json!([{"worker": 1, "task": "find the cause", "after": [1, 2]}, {"worker": 2, "task": "repair it", "after": [1]}])),
             "plan-broken" => "I would rather answer directly {".into(),
             "plan-many" => plan((0..20).map(|i| json!({"worker": 99, "task": format!("part {i}")})).collect()),
             _ => plan(json!([])),
@@ -83,6 +85,7 @@ impl Gateway {
             ("many", vec!["m/plan-many", "m/w1", "m/w2"], ""),
             ("one-bad", vec!["m/plan-two", "m/bad", "m/w2"], ""),
             ("all-bad", vec!["m/plan-two", "m/bad"], ""),
+            ("steps", vec!["m/plan-steps", "m/w1", "m/claude-opus-5-5"], ""),
             ("alone", vec!["m/plan-two"], ""),
             ("dead-lead", vec!["m/bad", "m/w1"], ""),
             ("nested-team", vec!["m/plan-two", "team"], ""),
@@ -155,6 +158,14 @@ async fn orchestrator() {
         assert_eq!(last_text(&seen[calls - 1]), "build it");
     }
 
+    // The lead knows its workers, and one who needs a result waits for it.
+    let (_, _, seen) = g.chat("steps", json!({})).await;
+    assert_eq!(models(&seen), ["plan-steps", "w1", "claude-opus-5-5", "plan-steps"]);
+    let plan = last_text(&seen[0]);
+    assert!(plan.contains("1. m/w1: holds 200k tokens") && plan.contains("2. m/claude-opus-5-5: holds 1000k tokens, reads pictures"), "{plan}");
+    assert!(last_text(&seen[2]).contains("[Result 1]\nw1 says: find the cause") && !last_text(&seen[1]).contains("[Result"));
+    assert!(last_text(&seen[3]).contains("[Result 2]\nclaude-opus-5-5 says: repair it"));
+
     // The number of subtasks is capped and unknown workers are replaced.
     let (_, _, seen) = g.chat("many", json!({})).await;
     assert_eq!((seen.len(), models(&seen).iter().filter(|m| **m == "w2").count()), (10, 4));
@@ -165,7 +176,7 @@ async fn orchestrator() {
         if combo == "long-team" {
             let prompt = last_text(calls.last().unwrap());
             assert_eq!(prompt.matches("[truncated]").count(), 2);
-            assert!(prompt.len() < 18000 && prompt.contains("語"));
+            assert!((48_000..50_000).contains(&prompt.len()) && prompt.contains("語"));
         }
     }
 
