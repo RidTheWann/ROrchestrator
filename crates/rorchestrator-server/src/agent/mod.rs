@@ -15,6 +15,7 @@ mod mcp;
 mod proof;
 pub mod remote;
 mod rgecosystem;
+mod room;
 mod run;
 mod tools;
 

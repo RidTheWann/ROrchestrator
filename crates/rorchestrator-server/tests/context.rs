@@ -57,10 +57,15 @@ struct Page {
     gateway: Gateway,
     folder: PathBuf,
     seen: Seen,
+    /// The database of a process is one, so the tests take turns.
+    _turn: tokio::sync::MutexGuard<'static, ()>,
 }
+
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 impl Page {
     async fn start(name: &str) -> Self {
+        let turn = TURN.lock().await;
         let dir = database(name);
         let seen = Seen::default();
         let base = format!("{}/v1", serve(Router::new().route("/v1/chat/completions", post(model)).with_state(seen.clone())).await);
@@ -78,7 +83,7 @@ impl Page {
             std::fs::write(folder.join(format!("part-{n}.txt")), format!("part {n} {}\n", "word ".repeat(300)).repeat(4)).unwrap();
         }
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        Page { http, gateway: Gateway::start(dir).await, folder, seen }
+        Page { http, gateway: Gateway::start(dir).await, folder, seen, _turn: turn }
     }
 
     /// The models that were asked, in their order.
@@ -135,4 +140,57 @@ async fn a_long_conversation_goes_to_the_member_that_can_hold_it() {
     assert_eq!(p.asked("led", &words).await[0], "claude-opus-5-5");
     // Combos that hold each other come to an end.
     assert_eq!(p.asked("loop", &words).await, ["claude-opus-5-5"]);
+}
+
+/// The results of tools in a request, word for word or removed.
+fn results(body: &Value) -> Vec<&str> {
+    body.at("messages").items().iter().filter(|m| m.at("role").eq_str("tool")).map(|m| m.at("content").text()).collect()
+}
+
+fn notes(chat: &Value) -> Vec<&str> {
+    chat.at("items").items().iter().filter(|i| i.at("type").eq_str("note")).map(|i| i.at("text").text()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_makes_room_when_a_model_holds_less_than_it_says() {
+    let p = Page::start("context-strict").await;
+    let chat = p.say("00000000-0000-4000-8000-000000000001", "test/strict-one", "read 24").await;
+    assert_eq!(chat.at("items").last().at("text").text(), "strict-one answers", "{chat}");
+    let seen = p.seen.lock().unwrap().clone();
+    let refused = seen.iter().position(|b| long(b) > 60_000).expect("a refusal");
+    assert!(long(&seen[refused + 1]) < 60_000 * 7 / 10);
+    // The model is known now. It is not asked for too much again and again.
+    assert!(seen.iter().filter(|b| long(b) > 60_000).count() < 3);
+    // The latest steps have stayed, and what the user wants.
+    let last = seen.last().unwrap();
+    assert!(results(last).iter().rev().take(2).all(|r| r.contains("word word")), "{last}");
+    assert!(last.at("messages").items().iter().any(|m| m.at("content").eq_str("read 24")));
+    let tokens = chat.at("tokens");
+    assert_eq!((tokens.at("by").text(), tokens.at("model").text()), ("test/strict-one", "test/strict-one"));
+    let parts: f64 = ["instructions", "project", "tools", "chat", "results"].iter().map(|k| tokens.at("parts").at(k).as_f64().unwrap()).sum();
+    assert!((parts - tokens.at("context").as_f64().unwrap()).abs() < 5.0 && tokens.at("room").as_f64() < Some(20_000.0), "{tokens}");
+
+    // By hand: a summary, and the chat goes on with it.
+    let (status, _) = p.post("/api/agent/threads/00000000-0000-4000-8000-000000000001/compact", json!({})).await;
+    assert_eq!(status, 200);
+    let chat = p.rest("00000000-0000-4000-8000-000000000001").await;
+    assert!(notes(&chat).iter().any(|n| n.contains("summarized")), "{chat}");
+    assert!(chat.at("tokens").at("parts").at("results").as_f64() == Some(0.0), "{}", chat.at("tokens"));
+    p.say("00000000-0000-4000-8000-000000000001", "test/strict-one", "hello").await;
+    let seen = p.seen.lock().unwrap().clone();
+    assert!(seen.last().unwrap().at("messages").nth(1).at("content").text().contains("HANDOVER"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_uses_the_window_of_its_largest_member() {
+    let p = Page::start("context-large").await;
+    let chat = p.say("00000000-0000-4000-8000-000000000002", "mixed", "read 30").await;
+    let tokens = chat.at("tokens");
+    assert_eq!((tokens.at("window").as_f64(), tokens.at("room").as_f64()), (Some(1_000_000.0), Some(900_000.0)), "{tokens}");
+    assert_eq!(tokens.at("by").text(), "test/claude-opus-5-5");
+    // Nothing was thrown away, and the small one has got what it can hold.
+    let seen = p.seen.lock().unwrap().clone();
+    assert!(results(seen.last().unwrap()).iter().all(|r| r.contains("word word")) && results(seen.last().unwrap()).len() == 30);
+    assert_eq!(seen[0].at("model").text(), "gpt-3.5-turbo");
+    assert!(notes(&chat).is_empty(), "{chat}");
 }

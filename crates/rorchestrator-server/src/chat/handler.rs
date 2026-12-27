@@ -31,6 +31,8 @@ pub struct Ctx {
     pub settings: Value,
     pub access: Option<Access>,
     pub session_id: Option<String>,
+    /// Only for requests of Agent Chat.
+    pub inside: Option<run::Inside>,
 }
 
 /// Handles a chat request that already passed the guard.
@@ -117,7 +119,8 @@ async fn respond(parts: Parts, mut body: Value, endpoint: String) -> Result<Repl
     }
     let session_id = Some(rorchestrator_translator::session::resolve_session_id(&headers, &body, None, None, ""));
     let raw = if request_log::enabled() { body.clone() } else { Value::Null };
-    let ctx = Arc::new(Ctx { endpoint, headers, client_model: model.clone(), raw, api_key, settings, access, session_id });
+    let inside = parts.extensions.get().cloned();
+    let ctx = Arc::new(Ctx { endpoint, headers, client_model: model.clone(), raw, api_key, settings, access, session_id, inside });
 
     if let Some(members) = combo_models(&model)? {
         return Ok(run::combo(&ctx, body, &model, &members, Branch::default(), None).await);

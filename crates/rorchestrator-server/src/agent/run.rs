@@ -4,15 +4,16 @@ use super::chats::{Answer, Chat, Input, Live, Thread, Undo};
 use super::extensions::{self, Catalog};
 use super::mcp::{self, Connection};
 use super::rgecosystem::{self, Help};
+use super::room::{self, Before, Room};
 use super::tools::{self, Done, Permit};
 use super::{enhance, files, first_line, proof};
 use crate::api::system::process::{command, output, which};
-use crate::chat::handler;
+use crate::chat::run::{Inside, Seat};
+use crate::chat::{handler, window};
 use bytes::Bytes;
 use futures_util::{StreamExt, future::join_all};
 use http::{HeaderValue, header};
 use jsval::{Js, JsMut, Value, env::now_ms, json, re, stringify};
-use rorchestrator_providers::capabilities::capabilities_for;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,12 +32,12 @@ const UNDONE: &str = "[The user has undone the file changes you made for this re
 const SUMMARIZED: &str = "The earlier conversation was summarized to make room.";
 
 /// Sends a request to a model through the gateway, with its accounts, combos and savers.
-async fn send(body: &Value, key: Option<&str>) -> Result<axum::response::Response, String> {
+async fn send(body: &Value, key: Option<&str>, inside: &Inside) -> Result<axum::response::Response, String> {
     let mut req = http::Request::post("/v1/chat/completions").header(header::CONTENT_TYPE, "application/json").header(header::USER_AGENT, "ROrchestrator Agent");
     if let Some(key) = key {
         req = req.header(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| "Invalid API key")?);
     }
-    let (parts, ()) = req.body(()).map_err(|e| e.to_string())?.into_parts();
+    let (parts, ()) = req.extension(inside.clone()).body(()).map_err(|e| e.to_string())?.into_parts();
     Ok(handler::handle(parts, Bytes::from(stringify(body)), "/v1/chat/completions".into()).await)
 }
 
@@ -60,28 +61,30 @@ fn problem(status: u16, bytes: &[u8]) -> String {
 /// The text of a short request.
 pub async fn ask(model: &str, messages: Value, key: Option<&str>) -> Result<String, String> {
     let mut turn = Reply::default();
-    stream(&json!({"model": model, "messages": messages, "stream": true}), key, &mut turn, &mut |_| {}).await?;
+    // Nothing here is worth the work of a team.
+    let inside = Inside { seat: Seat::Lead, ..Inside::default() };
+    stream(&json!({"model": model, "messages": messages, "stream": true}), key, &inside, &mut turn, &mut |_| {}).await?;
     if turn.text.trim().is_empty() { Err("The model returned no text. Try another model.".into()) } else { Ok(turn.text) }
 }
 
 /// What a model answered.
 #[derive(Default)]
-struct Reply {
-    text: String,
-    thought: String,
+pub struct Reply {
+    pub text: String,
+    pub thought: String,
     /// `{id, name, arguments}`
-    calls: Vec<(String, String, String)>,
-    usage: Value,
-    finish: String,
+    pub calls: Vec<(String, String, String)>,
+    pub usage: Value,
+    pub finish: String,
 }
 
-enum Part<'a> {
+pub enum Part<'a> {
     Text(&'a str),
     Thought(&'a str),
 }
 
-async fn stream(body: &Value, key: Option<&str>, reply: &mut Reply, show: &mut (dyn FnMut(Part) + Send)) -> Result<(), String> {
-    let res = send(body, key).await?;
+pub async fn stream(body: &Value, key: Option<&str>, inside: &Inside, reply: &mut Reply, show: &mut (dyn FnMut(Part) + Send)) -> Result<(), String> {
+    let res = send(body, key, inside).await?;
     let status = res.status().as_u16();
     let sse = res.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.to_str().is_ok_and(|v| v.contains("event-stream")));
     if status >= 400 || !sse {
@@ -112,7 +115,7 @@ async fn stream(body: &Value, key: Option<&str>, reply: &mut Reply, show: &mut (
     if reply.text.is_empty() && reply.thought.is_empty() && reply.calls.is_empty() && body.at("stream").truthy() {
         let mut whole = body.clone();
         whole.set("stream", false);
-        return Box::pin(stream(&whole, key, reply, show)).await;
+        return Box::pin(stream(&whole, key, inside, reply, show)).await;
     }
     Ok(())
 }
@@ -152,8 +155,19 @@ fn take(reply: &mut Reply, delta: &Value, finish: &Value, usage: &Value, show: &
     Ok(())
 }
 
-/// What the model is told before the conversation.
-async fn system(folder: Option<&Path>, mode: &str, catalog: &Catalog, help: Option<&Help>, local: bool) -> String {
+/// The rules of a project, as its people have written them down for agents.
+pub fn guides(folder: &Path) -> String {
+    let found = enhance::GUIDES.into_iter().filter_map(|name| Some((name, files::read_here(folder, name)?)));
+    let one = |(name, text): (&str, String)| {
+        let text: String = text.chars().take(24_000).collect();
+        format!("\n# From {name}, how the user wants work done in this project\n\n{}\n", text.trim())
+    };
+    found.filter(|(_, text)| !text.trim().is_empty()).take(2).map(one).collect()
+}
+
+/// What the model is told before the conversation, and how much of it is about the project.
+async fn system(folder: Option<&Path>, mode: &str, catalog: &Catalog, help: Option<&Help>, local: bool) -> (String, usize) {
+    let mut project = 0;
     let mut out = SYSTEM.to_string();
     out += "\n# Where you are\n\n";
     out += &format!("- Date: {}\n", jsval::date::now_iso().chars().take(10).collect::<String>());
@@ -170,15 +184,9 @@ async fn system(folder: Option<&Path>, mode: &str, catalog: &Catalog, help: Opti
             if let Some(help) = help {
                 out += &format!("\n# This computer\n\n{}", help.card);
             }
-            let mut used = 0;
-            for name in enhance::GUIDES {
-                let Some(text) = files::read_here(folder, name) else { continue };
-                if used < 2 && !text.trim().is_empty() {
-                    let text: String = text.chars().take(24_000).collect();
-                    out += &format!("\n# From {name}, how the user wants work done in this project\n\n{}\n", text.trim());
-                    used += 1;
-                }
-            }
+            let guides = guides(folder);
+            project = guides.len();
+            out += &guides;
         }
         None if local => out += "- There is no working folder. You cannot read or change files or run commands. If the request needs that, say that a folder can be chosen below the message field.\n",
         None => out += "- The user is on another computer than the server. You have no files and no commands here. Give code and steps to carry out.\n",
@@ -198,21 +206,11 @@ async fn system(folder: Option<&Path>, mode: &str, catalog: &Catalog, help: Opti
         let list = [260, 120, 0].into_iter().map(|most| skills.iter().map(|s| line(s, most)).collect::<String>()).find(|l| l.len() < 16_000);
         out += &list.unwrap_or_else(|| skills.iter().map(|s| line(s, 0)).collect::<String>().chars().take(16_000).collect());
     }
-    out
-}
-
-/// Characters of the text in a conversation, without the data of pictures.
-fn size(messages: &[Value]) -> usize {
-    let one = |m: &Value| {
-        let content = m.at("content");
-        let parts: usize = content.items().iter().map(|p| if p.at("type").eq_str("text") { p.at("text").text().len() } else { 4000 }).sum();
-        content.text().len() + parts + m.at("tool_calls").items().iter().map(|c| c.at("function").at("arguments").text().len() + 60).sum::<usize>() + 20
-    };
-    messages.iter().map(one).sum()
+    (out, project)
 }
 
 /// Every tool call needs a result, also when the user stopped in between.
-fn complete(messages: &mut Vec<Value>) {
+pub fn complete(messages: &mut Vec<Value>) {
     let mut out: Vec<Value> = Vec::with_capacity(messages.len());
     let mut open: Vec<String> = Vec::new();
     let close = |open: &mut Vec<String>, out: &mut Vec<Value>| {
@@ -231,40 +229,31 @@ fn complete(messages: &mut Vec<Value>) {
     *messages = out;
 }
 
-fn window(model: &str) -> f64 {
-    let (provider, name) = model.split_once('/').map_or((None, model), |(p, m)| (Some(p), m));
-    let own = provider.map(|_| capabilities_for(provider, name).at("contextWindow").as_f64().unwrap_or(0.0)).unwrap_or(0.0);
-    if own > 0.0 { own } else { 128_000.0 }
-}
-
-/// Makes room: first old results of tools, then a summary of all but the last request.
-async fn compact(chat: &Chat, model: &str, key: Option<&str>, extra: usize, now: bool) -> Result<(), String> {
-    // About four characters are a token. A quarter stays free for the answer.
-    let most = (window(model) * 0.75 * 3.6) as usize;
-    let mut messages = chat.with(|l| l.thread.messages.clone());
-    if !now && size(&messages) + extra < most {
+/// Makes room: first the oldest results of tools, as many as needed, then a summary that leaves the
+/// latest steps as they are. `before`: characters that stand before the conversation. `refused`: the
+/// provider has just refused a request of so many tokens as too long. With `now` the user wants
+/// all the room there is.
+async fn compact(chat: &Chat, model: &str, key: Option<&str>, before: usize, refused: Option<f64>, now: bool) -> Result<(), String> {
+    let (mut messages, tokens) = chat.with(|l| (l.thread.messages.clone(), l.thread.tokens.clone()));
+    let room = Room::of(model, &tokens, refused);
+    let tokens = |messages: &[Value]| room.tokens(room::bytes(messages) + before);
+    if !now && tokens(&messages) <= room.most {
         return Ok(());
     }
-    let results: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| m.at("role").eq_str("tool")).map(|(i, _)| i).collect();
-    for i in results.iter().take(results.len().saturating_sub(8)) {
-        if messages[*i].at("content").text().len() > 400 {
-            messages[*i].set("content", "[Removed to save space. Use the tool again if you need it.]");
-        }
+    let latest = if now { messages.len() } else { room::recent(&messages, room.recent()) };
+    if !now {
+        room::forget(&mut messages, latest, room.goal().saturating_sub(before));
     }
-    if now || size(&messages) + extra >= most * 8 / 10 {
+    if now || tokens(&messages) > room.most * 0.8 {
+        // A summary would not make this any shorter.
+        if refused.is_some() && tokens(&last_request(&messages)) > room.most {
+            return Err("This message is too long for the model. Send less at once, or choose a model that can hold more.".into());
+        }
         let i = chat.push(json!({"type": "note", "text": "Summarizing the earlier conversation…", "state": "running"}));
         complete(&mut messages);
-        let last = last_request(&messages);
-        let mut question = messages;
+        let mut question = messages.clone();
         question.push(json!({"role": "user", "content": "Write a handover for a colleague who continues this conversation without seeing it. Include: what the user wants, in their own words where they matter; decisions and preferences; what was done, with file paths; the state of the work, including checks and failures; what is next. Facts only, no introduction."}));
-        // It must fit itself.
-        while size(&question) > most && question.len() > 3 {
-            question.remove(0);
-        }
-        complete(&mut question);
-        while question.first().is_some_and(|m| m.at("role").eq_str("tool")) {
-            question.remove(0);
-        }
+        room::fit(&mut question, room.bytes(room.most));
         let summary = match ask(model, Value::Array(question), key).await {
             Ok(s) => s,
             Err(e) => {
@@ -272,18 +261,19 @@ async fn compact(chat: &Chat, model: &str, key: Option<&str>, extra: usize, now:
                 return Err(e);
             }
         };
-        messages = vec![json!({"role": "user", "content": format!("{SUMMARY}\n{summary}")})];
-        if !now {
-            messages.extend(last);
-        }
+        let summary = json!({"role": "user", "content": format!("{SUMMARY}\n{summary}")});
+        messages = if now { vec![summary] } else { room::after(summary, &messages, latest) };
         chat.update(i, |item| *item = json!({"type": "note", "text": SUMMARIZED}));
     }
-    chat.with(|l| l.thread.messages = messages);
+    chat.with(|l| {
+        room::recount(&mut l.thread.tokens, &messages);
+        l.thread.messages = messages;
+    });
     Ok(())
 }
 
 /// What the model still has to work on, word for word.
-fn last_request(messages: &[Value]) -> Vec<Value> {
+pub fn last_request(messages: &[Value]) -> Vec<Value> {
     let mut last: Vec<Value> = messages.iter().rfind(|m| is_from_user(m) && m.at("content").is_string()).cloned().into_iter().collect();
     // An answer that is about to be corrected.
     if let [.., answer, check] = messages
@@ -410,7 +400,7 @@ pub fn summarize(chat: &Chat, local: bool) -> Result<JoinHandle<Result<(), Strin
     })?;
     chat.tell();
     let chat = chat.clone();
-    Ok(tokio::spawn(async move { carry(&chat, stop, local, compact(&chat, &model, key.as_deref(), 0, true)).await }))
+    Ok(tokio::spawn(async move { carry(&chat, stop, local, compact(&chat, &model, key.as_deref(), 0, None, true)).await }))
 }
 
 async fn work(chat: &Chat, local: bool) -> Result<(), String> {
@@ -438,46 +428,58 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
 
     let known = || folder.as_deref().map(proof::packages).unwrap_or_default();
     let (mut packages, mut corrected) = (known(), false);
+    let (inside, mut refused, mut refusals) = (Inside::default(), None::<f64>, 0);
     for _ in 0..MAX_STEPS {
         // What was reported once is not reported again under the answer to another message.
         if take_queue(chat) && corrected {
             (from, packages, corrected) = (request(), known(), false);
         }
         let mode = chat.with(|l| l.thread.mode.clone());
-        let intro = system(folder.as_deref(), &mode, &catalog, help.as_ref(), local).await;
+        let (intro, project) = system(folder.as_deref(), &mode, &catalog, help.as_ref(), local).await;
         let (mut list, remote) = tools::list(folder.is_some(), &mode, &catalog, &servers);
         if help.is_some() && mode != "plan" {
             list.push(rgecosystem::tool());
         }
-        let extra = intro.len() + stringify(&Value::Array(list.clone())).len();
-        compact(chat, &model, key.as_deref(), extra, false).await?;
+        let tools = if local { stringify(&Value::Array(list.clone())).len() } else { 0 };
+        let before = Before { instructions: intro.len() - project, project, tools };
+        compact(chat, &model, key.as_deref(), before.all(), refused, false).await?;
 
-        let messages = chat.with(|l| {
+        let (sent, room) = chat.with(|l| {
             complete(&mut l.thread.messages);
-            let mut all = vec![json!({"role": "system", "content": intro})];
-            all.extend(l.thread.messages.iter().cloned());
-            all
+            (l.thread.messages.clone(), Room::of(&model, &l.thread.tokens, refused))
         });
+        let mut messages = vec![json!({"role": "system", "content": intro})];
+        messages.extend(sent.iter().cloned());
         let mut body = json!({"model": model, "messages": messages, "stream": true});
         // A remote user gets plain chat, which also models without tools can do.
         if local {
             body.set("tools", list);
         }
-        let reply = match answer(chat, &body, key.as_deref()).await {
+        let reply = match answer(chat, &body, key.as_deref(), &inside).await {
+            // The table of models can be wrong, and so can the count. Less is sent then.
+            Err(e) if refusals < 3 && window::is_overflow(&e) => {
+                let length = room.tokens(room::bytes(&sent) + before.all());
+                // In a combo it can have been any of the members.
+                if model.contains('/') {
+                    window::learn(&model, length);
+                }
+                (refused, refusals) = (Some(refused.map_or(length, |r| r.min(length))), refusals + 1);
+                continue;
+            }
             // Some models have no tools. An answer without them is better than none.
             Err(e) if body.has("tools") && re!(r"\b(tools?|function[ _-]?call\w*)\b", "i").test(&e) && !chat.with(|l| l.thread.messages.iter().any(|m| m.at("role").eq_str("tool"))) => {
                 chat.push(json!({"type": "note", "text": "This model cannot use tools, so it only answers. Choose another model to work on files."}));
                 body.del("tools");
-                answer(chat, &body, key.as_deref()).await?
+                answer(chat, &body, key.as_deref(), &inside).await?
             }
             other => other?,
         };
 
-        let used = reply.usage.at("prompt_tokens").as_f64().unwrap_or(0.0) + reply.usage.at("completion_tokens").as_f64().unwrap_or(0.0);
-        let used = if used > 0.0 { used } else { (size(&messages) + extra) as f64 / 3.6 };
         chat.with(|l| {
-            let add = |k: &str, from: &str| l.thread.tokens.at(k).as_f64().unwrap_or(0.0) + reply.usage.at(from).as_f64().unwrap_or(0.0);
-            l.thread.tokens = json!({"in": add("in", "prompt_tokens"), "out": add("out", "completion_tokens"), "context": used.round(), "window": window(&model)});
+            let by = inside.asked.lock().map(|m| m.clone()).unwrap_or_default();
+            let by = if by.is_empty() { &model } else { &by };
+            let before = if body.has("tools") { before } else { Before { tools: 0, ..before } };
+            l.thread.tokens = room::counted(&l.thread.tokens, &model, by, &room, &sent, before, &reply.usage);
         });
         chat.tell();
 
@@ -544,7 +546,7 @@ async fn work(chat: &Chat, local: bool) -> Result<(), String> {
 }
 
 /// Asks the model and shows the answer as it comes. Tries again when nothing had come yet.
-async fn answer(chat: &Chat, body: &Value, key: Option<&str>) -> Result<Reply, String> {
+async fn answer(chat: &Chat, body: &Value, key: Option<&str>, inside: &Inside) -> Result<Reply, String> {
     let mut tries = 0;
     loop {
         let mut reply = Reply::default();
@@ -558,7 +560,7 @@ async fn answer(chat: &Chat, body: &Value, key: Option<&str>) -> Result<Reply, S
                 });
             }
         };
-        let done = stream(body, key, &mut reply, &mut |part| match part {
+        let done = stream(body, key, inside, &mut reply, &mut |part| match part {
             Part::Thought(t) => {
                 let i = *thought.get_or_insert_with(|| chat.push(json!({"type": "think", "text": "", "state": "running"})));
                 chat.append(i, "text", t);
@@ -892,7 +894,7 @@ fn words(message: &Value) -> &str {
 }
 
 /// Not what the program says in the place of the user.
-fn is_from_user(message: &Value) -> bool {
+pub fn is_from_user(message: &Value) -> bool {
     message.at("role").eq_str("user") && ![SUMMARY, PICTURES, CHECKED, UNDONE].iter().any(|p| words(message).starts_with(p))
 }
 
@@ -1002,9 +1004,7 @@ pub fn rewind(chat: &Chat, turn: usize, files: bool, whole: bool) -> Result<Take
         if turn == 0 && t.title == first_line(&taken.text) {
             t.title.clear();
         }
-        if t.tokens.has("context") {
-            t.tokens.set("context", (size(&t.messages) as f64 / 3.6).round());
-        }
+        room::recount(&mut t.tokens, &t.messages);
         // What it read then, it does not know any more.
         l.seen.clear();
         Ok::<_, String>((taken, gone))

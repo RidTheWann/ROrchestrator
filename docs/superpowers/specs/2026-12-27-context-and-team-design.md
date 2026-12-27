@@ -34,7 +34,7 @@ Failure would be: secrets reach a member of the team, a combo that worked stops 
 | What | Value | Why |
 |---|---|---|
 | What the model takes in | its window. For GPT-5 and later outside of Codex the window less the longest answer | OpenAI takes 272k of 400k; the Codex entries are such limits already. Claude takes input up to the window. |
-| Kept free | 10% of that, or the longest answer up to 16k tokens, if that is more | Codex makes room at 90% too. A step of the agent is rarely longer than 16k. |
+| Kept free | 10% of that, or the longest answer up to 16k tokens, if that is more, but at most a quarter | Codex makes room at 90% too. A step of the agent is rarely longer than 16k. |
 | Size of the conversation | as the model counted it for the last request, plus what came since | A guess is only needed for the first request (3.3 bytes a token). |
 | After making room | 60% | So that it happens rarely: each time costs the cache of the provider. |
 
@@ -47,7 +47,8 @@ Room is made in this order: results of tools, the oldest first and only as many 
 last request and the latest steps word for word (up to a quarter of the room, at most 100k tokens). `/compact` keeps only the
 summary, as before: whoever asks for it wants room.
 
-For a combo the window is that of the member that answered last, or of its first model (the lead).
+For a combo the window is that of its largest member, because a conversation that is too long for the others goes there. If
+that one is not available, the refusal of the next one makes room as described above.
 
 ## Approaches for the team
 

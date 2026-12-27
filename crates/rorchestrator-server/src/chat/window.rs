@@ -2,7 +2,7 @@
 //! a member that can hold it.
 
 use super::client::split_context_marker;
-use super::{capacity, log, resolve};
+use super::{capacity, leftover, log, resolve};
 use jsval::{Js, Value, re};
 use rorchestrator_providers::capabilities::capabilities_for;
 use rorchestrator_translator::concerns::thinking_unified::strip_thinking_suffix;
@@ -22,9 +22,9 @@ pub struct Window {
 
 impl Window {
     /// The safe spot: up to here a conversation may grow. A tenth stays free, as Codex does it, or
-    /// what a long step of an agent needs if that is more.
+    /// what a long step of an agent needs if that is more, but never over a quarter.
     pub fn room(&self) -> f64 {
-        (self.input - (self.input * 0.1).max(self.output.min(16_000.0))).max(self.input * 0.5)
+        self.input - (self.input * 0.1).max(self.output.min(16_000.0).min(self.input * 0.25))
     }
 }
 
@@ -62,8 +62,10 @@ pub fn of(name: &str) -> Window {
     // Codex is that limit already.
     let shares = provider != Some("codex") && whole >= 400_000.0 && re!(r"(^|/)gpt-([5-9]|\d\d)", "i").test(model);
     let input = if shares && output <= whole / 2.0 { whole - output } else { whole };
-    let input = learned().get(name).map_or(input, |most| input.min(*most));
-    Window { whole, input, output }
+    match learned().get(name) {
+        Some(most) if *most < input => Window { whole: *most, input: *most, output },
+        _ => Window { whole, input, output },
+    }
 }
 
 /// The models behind a name: of a combo all members, through combos inside of it, and the lead of a
@@ -89,9 +91,13 @@ pub fn models(name: &str) -> Vec<String> {
     out
 }
 
-/// What fits into a member, which may be a combo itself.
-fn most(name: &str) -> f64 {
-    models(name).iter().map(|m| of(m).input).fold(0.0, f64::max)
+/// The window of the member that takes in most, which is who gets a conversation in the end that
+/// fits nobody else. A model stands for itself.
+pub fn largest(name: &str) -> Window {
+    let members = models(name);
+    let here: Vec<&String> = members.iter().filter(|m| !leftover::out_of_reach(m)).collect();
+    let here = if here.is_empty() { members.iter().collect() } else { here };
+    here.into_iter().map(|m| of(m)).max_by(|a, b| a.input.total_cmp(&b.input)).unwrap_or_else(|| of(name))
 }
 
 /// Members that are clearly too small for a request of `need` tokens go behind the others. None is
@@ -101,7 +107,7 @@ pub fn fitting_first(models: Vec<String>, need: f64) -> Vec<String> {
     if models.len() < 2 || need < 4_000.0 {
         return models;
     }
-    let (mut fit, small): (Vec<String>, Vec<String>) = models.into_iter().partition(|m| most(m) >= need);
+    let (mut fit, small): (Vec<String>, Vec<String>) = models.into_iter().partition(|m| largest(m).input >= need);
     if !fit.is_empty() && !small.is_empty() {
         log::info("COMBO", &format!("about {need:.0} tokens are too much for {}, trying the others first", small.join(", ")));
     }
@@ -132,7 +138,7 @@ mod tests {
         assert_eq!(room(272_000.0, 128_000.0), 244_800.0);
         assert_eq!(room(64_000.0, 32_000.0), 48_000.0);
         // A model can be so small that a long answer would take all of it.
-        assert_eq!(room(16_000.0, 16_000.0), 8_000.0);
+        assert_eq!(room(16_000.0, 16_000.0), 12_000.0);
     }
 
     #[test]
