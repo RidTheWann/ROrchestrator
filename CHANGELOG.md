@@ -1,4 +1,4 @@
-# Unreleased
+# ROrchestrator 1.2.0 (2026-12-27)
 
 ## Features
 - **More room in a chat**: Agent Chat uses about 90% of what the model can hold, by the count of the model itself. Before, it stopped at 75% of a guess, and took every combo for a small model with 128,000 tokens. When a chat is full, the oldest results of tools go first, and only as many as needed. A summary now leaves the latest steps as they are, not only your last message.
