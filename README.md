@@ -147,13 +147,35 @@ which one. None of these undoes what commands did.
 - Chats are grouped by project, and those that need you are on top. The question of another chat also shows above
   the composer, where you can answer it for this one step. **Steps** shows all that the agent did on one line; a click
   goes there. Ctrl+/ lists the keyboard shortcuts.
-- Type `/` for commands and skills and `@` for files. Attach text files and pictures, or drop them on the page.
+- **The web**: the agent can read a public page, and search if you have connected a search service or a model that can search
+  (**Media providers → Web Fetch & Search**). It asks first, for a page once per site, except in Full and Ultra access.
+  Pages of this computer and its network are refused.
+- Type `/` for commands and skills and `@` for files. `/model`, `/mode`, `/context`, `/voice` and `/call` open what they are named after, and `/help` lists all of them. Attach text files and pictures, or drop them on the page.
   A message sent during work is read at the next step. Esc stops.
 
 Files, commands, skills and MCP servers are only for a user on the computer of the server, and for a device that this
 user has connected with **Remote control**. On any other computer Agent Chat is a plain chat. The conversation, including files the agent reads, goes to the provider
 of the selected model. Chats are saved in `DATA_DIR/agent` until you delete them from the menu (⋯)
 of each one in the list.
+
+### Talking
+
+- **Dictate**: click the microphone in the message field, speak, and click **Done**. The text appears in the field, and nothing is sent
+  until you press Send.
+- **Read out**: the loudspeaker below an answer reads it to you, without code and addresses.
+- **Call**: the agent listens, answers aloud, and stops when you speak. Everything that is said stands in the chat. A step that needs
+  your yes waits for a click: **nothing you say counts as permission**. Mute and end the call in the strip above the message field.
+  A call without a word for five minutes ends by itself.
+
+To understand you, it needs a connected service for speech to text, such as Groq, Gemini, OpenAI or Deepgram. The voices of Microsoft Edge in
+your language need no account. `/voice` chooses both.
+
+> The microphone is on only after your click and while the strip shows it. **What you say goes to the service that writes it down, and what is
+> read out goes to the service of the voice**, with everything that an answer contains, and both count towards their limits. Recordings are not
+> kept here. Without headphones the call can hear other people in the room.
+
+The browser allows the microphone only on this computer or over HTTPS. A device with **Remote control** has no voice, and the desktop program for
+macOS sends you to the browser for it.
 
 ### Answers that are checked
 
@@ -264,7 +286,15 @@ history. The optional `--save` stores the dashboard password in plain text.
 ## Desktop and updates
 
 Download the desktop program for Windows or Linux from
-[ROrchestrator releases](https://github.com/RidTheWann/ROrchestrator/releases). Updates refer to the same page.
+[ROrchestrator releases](https://github.com/RidTheWann/ROrchestrator/releases). When there is a new version, **Update now** at the top of the
+dashboard shows what is new. One click downloads it, compares it with the checksum that GitHub gives for the file, installs it, and opens
+ROrchestrator again. Nothing is installed without that click, and it waits for up to ten minutes until the agent has finished. Your data stays.
+
+This works for the installers for Windows, the AppImage, and the server on its own. For `.deb` and `.rpm` packages, macOS, containers and
+programs that your user may not replace, the button says what to do instead.
+
+> The checksum shows that a file arrived as it was published. The files are not signed, so it cannot show who published it.
+
 See [desktop/README.md](desktop/README.md) to build the installers yourself.
 The update endpoint does not install upstream npm packages.
 

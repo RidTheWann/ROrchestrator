@@ -469,7 +469,7 @@ fn models() -> Result<Vec<String>> {
 /// What `/api/version` says about a newer version.
 fn update_note(version: &Value) -> Option<String> {
     let latest = version.at("latestVersion").non_empty().filter(|_| version.at("hasUpdate").truthy())?;
-    Some(format!("⬆ Version {} is available. Choose 4 to exit, then run: rorchestrator update", clean(latest)))
+    Some(format!("⬆ Version {} is available. Open the dashboard to update, or choose 4 to exit and run: rorchestrator update", clean(latest)))
 }
 
 /// The tray only answers this computer. A server for others too must not disappear unasked.

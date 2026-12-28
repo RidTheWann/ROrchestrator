@@ -17,6 +17,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WindowEvent};
+use rorchestrator_server::update::Next;
 use tauri_plugin_dialog::DialogExt;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -29,6 +30,10 @@ const KEEP: Duration = Duration::from_secs(180);
 
 /// Stops the server, and ends when it has stopped.
 struct Server(Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>);
+
+/// What is started when everything has ended: the installer of an update, or the new program.
+#[derive(Default)]
+struct After(Mutex<Option<Next>>);
 
 /// Where the window was when it was closed, and how often it was: an older timer does nothing.
 #[derive(Default)]
@@ -53,6 +58,14 @@ fn main() {
             let handle = app.handle().clone();
             let _ = rorchestrator_server::ON_BROWSER.set(Box::new(move |look| {
                 browser::toggle(&handle, serde_json::from_str(look).unwrap_or_default());
+            }));
+            app.manage(After::default());
+            let handle = app.handle().clone();
+            let _ = rorchestrator_server::update::ON_UPDATE.set(Box::new(move |next| {
+                if let Ok(mut after) = handle.state::<After>().0.lock() {
+                    *after = Some(next);
+                }
+                handle.exit(0);
             }));
             app.manage(Closed::default());
             let (stop, stopped) = oneshot::channel();
@@ -92,9 +105,47 @@ fn main() {
                 let _ = stop.send(());
                 let _ = block_on(server);
             }
+            // The database is closed and the port is free now.
+            if let Some(next) = app.state::<After>().0.lock().ok().and_then(|mut n| n.take()) {
+                start_after(&next);
+            }
         }
         _ => {}
     });
+}
+
+/// Starts what takes the place of this program. The arguments are those that the update of Tauri
+/// gives to its installers: no questions, and the program opens again.
+fn start_after(next: &Next) {
+    use std::process::{Command, Stdio};
+    let mut command = match next {
+        Next::Installer(file) => {
+            let mut c = Command::new(file);
+            c.args(["/P", "/R", "/UPDATE"]);
+            c
+        }
+        Next::Package(file) => {
+            // By its full path, so that no other program of this name is started.
+            let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from);
+            let mut c = Command::new(system.join("System32").join("msiexec.exe"));
+            c.arg("/i").arg(file).args(["/passive", "/promptrestart", "AUTOLAUNCHAPP=True"]);
+            c
+        }
+        // Only one ROrchestrator can run, so the new one waits until this one is gone.
+        Next::Program(file) => {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec \"$2\"", "sh"]);
+            c.arg(std::process::id().to_string()).arg(file);
+            // What the old AppImage has set would lead into its folder, which is gone then.
+            for name in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
+                c.env_remove(name);
+            }
+            c
+        }
+    };
+    if let Err(e) = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        eprintln!("The update does not start: {e}");
+    }
 }
 
 async fn run_server(app: AppHandle, stopped: oneshot::Receiver<()>) {
@@ -264,9 +315,34 @@ fn open_window(app: &AppHandle, url: Url) {
         });
     #[cfg(windows)]
     let builder = builder.additional_browser_args(&web_view_arguments());
-    if let Err(e) = builder.build() {
-        fail(app, &format!("Cannot open the window: {e}"));
+    match builder.build() {
+        Ok(_window) => {
+            #[cfg(target_os = "linux")]
+            allow_microphone(&_window);
+        }
+        Err(e) => fail(app, &format!("Cannot open the window: {e}")),
     }
+}
+
+/// Windows asks the user itself. The web view of Linux has no question of its own and refuses, so
+/// the dashboard, which only listens after a click and shows it, may have the microphone. Nobody
+/// gets the camera, and the pages of the small browser get neither.
+#[cfg(target_os = "linux")]
+fn allow_microphone(window: &tauri::WebviewWindow) {
+    use gtk::glib::object::Cast;
+    use webkit2gtk::{PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebViewExt};
+    let _ = window.with_webview(|view| {
+        let view = view.inner();
+        if let Some(settings) = WebViewExt::settings(&view) {
+            settings.set_enable_media_stream(true);
+        }
+        view.connect_permission_request(|view, asked| {
+            let Some(media) = asked.downcast_ref::<UserMediaPermissionRequest>() else { return false };
+            let own = view.uri().and_then(|u| Url::parse(&u).ok()).is_some_and(|u| u.origin().ascii_serialization() == ORIGIN);
+            if own && media.is_for_audio_device() && !media.is_for_video_device() { media.allow() } else { media.deny() }
+            true
+        });
+    });
 }
 
 /// `name` in `dir`, with a number in front if there already is such a file.

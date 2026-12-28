@@ -26,7 +26,7 @@ pub fn routes() -> Router {
         .route("/api/v1/audio/transcriptions", post(transcriptions).options(preflight))
 }
 
-async fn transcriptions(req: Request) -> Response {
+pub async fn transcriptions(req: Request) -> Response {
     serve(req, handle).await
 }
 

@@ -401,6 +401,7 @@ pub(super) async fn submit(c: &Context, fields: &Form) -> Result<Response> {
         mode: "plan".into(),
         folder: None,
         instead: None,
+        spoken: false,
         once: String::new(),
     };
     match agent::accept(&who, message).await {

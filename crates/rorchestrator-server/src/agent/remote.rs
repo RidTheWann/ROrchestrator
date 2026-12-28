@@ -406,7 +406,7 @@ fn a_device_gets_only_what_the_chat_needs() {
     for (method, route) in [
         ("DELETE", chat("")), ("GET", chat("/events")), ("GET", chat("")), ("GET", chat("/send")), ("POST", chat("/next")), ("POST", chat("/send/x")), ("HEAD", "/dashboard/agent".into()),
         ("POST", "/dashboard/agent".into()), ("GET", "/dashboard".into()), ("GET", "/dashboard/agent/x".into()), ("GET", "/dashboard/providers".into()), ("GET", "/api/agent/folders".into()),
-        ("GET", "/api/agent/extensions".into()), ("POST", "/api/agent/browser".into()), ("GET", "/api/agent/remote".into()), ("POST", "/api/agent/remote".into()), ("POST", "/api/agent/remote/code".into()),
+        ("GET", "/api/agent/extensions".into()), ("POST", "/api/agent/browser".into()), ("GET", "/api/agent/remote".into()), ("GET", "/api/agent/voice".into()), ("POST", "/api/agent/voice/hear".into()), ("POST", "/api/version/update".into()), ("POST", "/api/agent/remote".into()), ("POST", "/api/agent/remote/code".into()),
         ("PUT", "/api/wallpaper".into()), ("GET", "/api/keys".into()), ("GET", "/api/settings".into()), ("GET", "/api/providers".into()), ("POST", "/v1/chat/completions".into()), ("POST", "/api/tunnel/enable".into()),
         ("POST", "/api/agent/threads/../../keys/send".into()), ("POST", "/api/agent/threads//send".into()),
     ] {

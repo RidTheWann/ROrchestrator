@@ -6,8 +6,6 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use http::{HeaderValue, StatusCode, header};
 use jsval::{Js, json, to_number};
-use std::sync::Mutex;
-use std::time::Duration;
 
 const CORS: [(&str, &str); 3] = [
     ("Access-Control-Allow-Origin", "*"),
@@ -27,24 +25,6 @@ pub async fn init() -> Response {
     ([(header::CONTENT_TYPE, "text/plain;charset=UTF-8")], "Initialized").into_response()
 }
 
-const LATEST_TTL_MS: i64 = 3_600_000;
-/// The latest published version and when it was read.
-static LATEST: Mutex<Option<(String, i64)>> = Mutex::new(None);
-
-async fn latest_version() -> Option<String> {
-    let now = jsval::env::now_ms();
-    let cached = LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some((version, at)) = cached
-        && now - at < LATEST_TTL_MS
-    {
-        return Some(version);
-    }
-    let release = tokio::time::timeout(Duration::from_secs(4), crate::update::latest()).await.ok()?;
-    let version = release.ok()?.version;
-    *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some((version.clone(), now));
-    Some(version)
-}
-
 /// `compareVersions(a, b) > 0`
 pub(crate) fn is_newer(a: &str, b: &str) -> bool {
     let part = |v: &str, i: usize| v.split('.').nth(i).map_or(f64::NAN, |p| to_number(&p.into()));
@@ -62,7 +42,7 @@ pub(crate) fn is_newer(a: &str, b: &str) -> bool {
 
 pub async fn version() -> Response {
     let current = env!("CARGO_PKG_VERSION");
-    let latest = latest_version().await;
+    let latest = crate::update::known().await.map(|r| r.version);
     let has_update = latest.as_deref().is_some_and(|l| is_newer(l, current));
     json(StatusCode::OK, &json!({"currentVersion": current, "latestVersion": latest, "hasUpdate": has_update}))
 }

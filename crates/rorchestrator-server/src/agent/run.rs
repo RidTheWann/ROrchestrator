@@ -52,7 +52,7 @@ pub fn key(id: &str) -> Result<Option<String>, String> {
 }
 
 /// Why a request failed, in words for the user.
-fn problem(status: u16, bytes: &[u8]) -> String {
+pub fn problem(status: u16, bytes: &[u8]) -> String {
     let v = jsval::parse_body(bytes).unwrap_or_default();
     let said = v.at("error").at("message").non_empty().or(v.at("error").non_empty()).or(v.at("message").non_empty());
     let said: String = said.unwrap_or_default().chars().take(600).collect();
@@ -758,6 +758,8 @@ async fn call(chat: &Chat, folder: Option<&Path>, mode: &str, catalog: &Catalog,
             rgecosystem::guide(args.at("topic").text()).map_or_else(|| Done::error("There is no guide for that"), Done::ok)
         }
         (DELEGATE, _) if let Some(team) = team => team.run(chat, i, folder, &args).await,
+        (super::web::SEARCH, _) => super::web::search(&args, key(&chat.with(|l| l.thread.key_id.clone())).unwrap_or_default().as_deref()).await,
+        (super::web::PAGE, _) => super::web::page(&args).await,
         ("use_skill", _) => match catalog.skills.iter().find(|s| s.on && s.name == args.at("name").text()) {
             Some(skill) => use_skill(chat, skill),
             None => Done::error("There is no such skill"),

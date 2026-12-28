@@ -1,26 +1,46 @@
-//! Updates of the program itself: `src/lib/appUpdater.js` and `src/lib/updater/updater.js`,
-//! with the releases of this fork in place of the npm package. The file is only replaced when
-//! its hash is the one that GitHub states for it and it starts.
+//! Updates of the program itself, from the releases of this fork. Nothing is installed without a
+//! click. The new file is loaded and checked while the program goes on working: its hash has to be
+//! the one that GitHub states for it. Only then does the program end, and starts again as the new one.
 
-use jsval::{Js, Value, env::now_ms, json};
+use jsval::{Js, JsMut, Value, env::now_ms, json};
 use rorchestrator_exec::http::{Request, fetch};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::process::ExitCode;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 pub const RELEASES: &str = "https://github.com/RidTheWann/ROrchestrator/releases";
 const LATEST: &str = "https://api.github.com/repos/RidTheWann/ROrchestrator/releases/latest";
 const MAX_BYTES: u64 = 300 << 20;
-/// Where the updater tells how far it is while the server is down.
-const STATUS_PORT: u16 = 20129;
-const RETRIES: u32 = 3;
+const FRESH_MS: i64 = 3_600_000;
+/// How long an update waits for the agent to finish.
+const PATIENCE: Duration = Duration::from_secs(600);
 
 type Result<T> = std::result::Result<T, String>;
 
+/// What the desktop program has to start once it has ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Next {
+    /// The installer of Windows, with what makes it install without questions and open the program.
+    Installer(PathBuf),
+    /// The same as an `.msi`.
+    Package(PathBuf),
+    /// The program itself, which was replaced already.
+    Program(PathBuf),
+}
+
+/// Set by the desktop program: ends it, and starts what it is given.
+pub static ON_UPDATE: OnceLock<Box<dyn Fn(Next) + Send + Sync>> = OnceLock::new();
+/// Set when the server ends to come back as the new program.
+static RESTART: OnceLock<PathBuf> = OnceLock::new();
+
+#[derive(Clone)]
 pub struct Release {
     pub version: String,
+    /// What is new, as Markdown.
+    pub notes: String,
     assets: Value,
 }
 
@@ -38,7 +58,26 @@ pub async fn latest() -> Result<Release> {
     if version.split('.').count() != 3 || version.split('.').any(|n| n.parse::<u32>().is_err()) {
         return Err(format!("{tag} is not a version"));
     }
-    Ok(Release { version: version.into(), assets: info.at("assets").clone() })
+    let notes = info.at("body").text().chars().take(20_000).collect();
+    Ok(Release { version: version.into(), notes, assets: info.at("assets").clone() })
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The latest release, asked for once an hour at most.
+pub async fn known() -> Option<Release> {
+    static LATEST: Mutex<Option<(Release, i64)>> = Mutex::new(None);
+    let kept = lock(&LATEST).clone();
+    if let Some((release, at)) = kept
+        && now_ms() - at < FRESH_MS
+    {
+        return Some(release);
+    }
+    let release = tokio::time::timeout(Duration::from_secs(4), latest()).await.ok()?.ok()?;
+    *lock(&LATEST) = Some((release.clone(), now_ms()));
+    Some(release)
 }
 
 /// The name of the program for this computer in a release.
@@ -52,26 +91,37 @@ fn sibling(target: &Path, ending: &str) -> PathBuf {
     target.with_file_name(name)
 }
 
-/// Replaces `target` with the program of the release.
-pub async fn install(release: &Release, target: &Path) -> Result<()> {
-    let name = asset_name();
-    let asset = release.assets.items().iter().find(|a| a.at("name").eq_str(&name));
+/// Loads the file `name` of the release to `dest`, and only keeps it when it is the right one.
+async fn load(release: &Release, name: &str, dest: &Path, tell: &(dyn Fn(u64, u64) + Sync)) -> Result<()> {
+    let asset = release.assets.items().iter().find(|a| a.at("name").eq_str(name));
     let asset = asset.ok_or_else(|| format!("Release {} has no {name}. See {RELEASES}", release.version))?;
     let digest = asset.at("digest").text().strip_prefix("sha256:").filter(|d| d.len() == 64);
     let digest = digest.ok_or("GitHub states no hash for the file")?.to_lowercase();
+    let size = asset.at("size").as_u64().unwrap_or(0);
+    let done = download(asset.at("browser_download_url").text(), dest, &digest, &|n| tell(n, size)).await;
+    if done.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    done
+}
+
+/// Loads the server program of the release beside `target`, where [`swap`] takes it from.
+async fn prepare(release: &Release, target: &Path, tell: &(dyn Fn(u64, u64) + Sync)) -> Result<()> {
     let new = sibling(target, ".new");
+    load(release, &asset_name(), &new, tell).await?;
     let done = async {
-        download(asset.at("browser_download_url").text(), &new, &digest).await?;
         let check = tokio::process::Command::new(&new).arg("--version").kill_on_drop(true).output();
         let check = tokio::time::timeout(Duration::from_secs(20), check).await;
         let answer = check.map_err(|_| "The new program does not answer")?.map_err(|e| format!("The new program does not start: {e}"))?;
         if String::from_utf8_lossy(&answer.stdout).trim() != release.version {
             return Err("The new program is not the announced version".into());
         }
-        swap(target, &new)
+        Ok(())
     };
     let done = done.await;
-    let _ = std::fs::remove_file(&new);
+    if done.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
     done
 }
 
@@ -85,11 +135,12 @@ fn swap(target: &Path, new: &Path) -> Result<()> {
         let _ = std::fs::rename(&old, target);
         return Err(refused(e));
     }
+    // Windows keeps the file of a program that still runs; the next update takes it away.
     let _ = std::fs::remove_file(&old);
     Ok(())
 }
 
-async fn download(url: &str, dest: &Path, digest: &str) -> Result<()> {
+async fn download(url: &str, dest: &Path, digest: &str, tell: &(dyn Fn(u64) + Sync)) -> Result<()> {
     let client = reqwest::Client::builder().https_only(test_url().is_none()).read_timeout(Duration::from_secs(60)).user_agent("ROrchestrator");
     let client = client.build().map_err(|e| e.to_string())?;
     let mut res = client.get(url).send().await.map_err(|e| e.to_string())?;
@@ -108,6 +159,7 @@ async fn download(url: &str, dest: &Path, digest: &str) -> Result<()> {
             return Err("The file is too large".into());
         }
         hash.update(&chunk);
+        tell(size);
         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
     }
     file.sync_all().await.map_err(|e| e.to_string())?;
@@ -135,129 +187,185 @@ pub async fn run() -> Result<()> {
     }
     println!("Installing ROrchestrator {}…", release.version);
     let target = std::env::current_exe().map_err(|e| e.to_string())?;
-    install(&release, &target).await?;
+    prepare(&release, &target, &|_, _| {}).await?;
+    swap(&target, &sibling(&target, ".new"))?;
     println!("Updated {current} → {}. Start rorchestrator again.", release.version);
     Ok(())
 }
 
-/// Starts a copy of this program that installs the update once the server has ended.
-pub fn spawn_updater(port: u16) -> Result<()> {
+/// How this program is replaced.
+#[derive(Debug, PartialEq)]
+enum Way {
+    Server(PathBuf),
+    /// The name of the file in the release, and where it goes.
+    AppImage(PathBuf),
+    Setup,
+    Msi,
+}
+
+/// Who may not be replaced is told what to do instead.
+fn way() -> std::result::Result<Way, &'static str> {
+    const BY_HAND: &str = "Download the new version and install it over this one. Your settings and chats stay.";
+    let exe = std::env::current_exe().map_err(|_| BY_HAND)?;
+    if ON_UPDATE.get().is_some() {
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            // Only the setup program leaves this behind.
+            return Ok(if exe.with_file_name("uninstall.exe").exists() { Way::Setup } else { Way::Msi });
+        }
+        let image = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file());
+        return match image {
+            Some(image) if cfg!(all(target_os = "linux", target_arch = "x86_64")) && replaceable(&image) => Ok(Way::AppImage(image)),
+            _ => Err(BY_HAND),
+        };
+    }
+    if Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists() {
+        return Err("This runs in a container. Load the new image and start the container again.");
+    }
+    if !replaceable(&exe) {
+        return Err("This user may not replace the program. Run “rorchestrator update” as the user who installed it, then start ROrchestrator again.");
+    }
+    Ok(Way::Server(exe))
+}
+
+/// Whether there can be a new file beside `target`.
+fn replaceable(target: &Path) -> bool {
+    let probe = sibling(target, ".new");
+    let made = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&probe).is_ok();
+    made && std::fs::remove_file(probe).is_ok()
+}
+
+/// How far the update is: `phase` is empty, `loading`, `waiting`, `installing` or `failed`.
+static STATE: Mutex<Value> = Mutex::new(Value::Null);
+
+fn step(phase: &str, more: &[(&str, Value)]) {
+    let mut state = json!({"phase": phase});
+    for (name, value) in more {
+        state.set(name, value.clone());
+    }
+    *lock(&STATE) = state;
+}
+
+fn is_running() -> bool {
+    !matches!(lock(&STATE).at("phase").text(), "" | "failed")
+}
+
+/// What the dashboard shows: the new version, how it gets here, and how far that is.
+pub async fn state() -> Value {
+    let mut out = json!({"current": env!("CARGO_PKG_VERSION"), "page": RELEASES});
+    if !is_running()
+        && let Some(release) = known().await
+    {
+        out.set("version", release.version.clone());
+        out.set("newer", crate::api::manage::is_newer(&release.version, env!("CARGO_PKG_VERSION")));
+        out.set("notes", release.notes);
+        // Looking writes a file, so not while an update writes the same one.
+        out.set("byHand", allowed().err().or_else(|| way().err().map(str::to_string)));
+    }
+    let state = lock(&STATE).clone();
+    for (name, value) in state.as_object().into_iter().flatten() {
+        out.set(name, value.clone());
+    }
+    out
+}
+
+/// Starts the update, or says why there is none.
+pub fn start() -> Result<()> {
     allowed()?;
-    if crate::ON_CALLBACK.get().is_some() {
-        return Err(format!("Install the desktop program from {RELEASES}"));
+    {
+        let mut state = lock(&STATE);
+        if !matches!(state.at("phase").text(), "" | "failed") {
+            return Ok(());
+        }
+        *state = json!({"phase": "loading", "percent": 0});
     }
-    let target = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = rorchestrator_db::data_dir::data_dir().join("runtime").join("updater");
-    let copy = dir.join(target.file_name().unwrap_or_default());
-    std::fs::create_dir_all(&dir).and_then(|()| std::fs::copy(&target, &copy)).map_err(|e| e.to_string())?;
-    let arguments: Value = std::env::args().skip(1).collect();
-    let mut command = std::process::Command::new(copy);
-    command
-        .args(["update", "--detached"])
-        .env("UPDATER_TARGET", target)
-        .env("UPDATER_APP_PORT", port.to_string())
-        .env("UPDATER_RELAUNCH_ARGS", jsval::stringify(&arguments));
-    detach(&mut command);
-    command.spawn().map(drop).map_err(|e| e.to_string())
+    tokio::spawn(async {
+        if let Err(e) = replace().await {
+            tracing::warn!("[Update] {e}");
+            step("failed", &[("error", e.into())]);
+        }
+    });
+    Ok(())
 }
 
-fn detach(command: &mut std::process::Command) {
-    use std::process::Stdio;
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000 | 0x0000_0200);
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(command, 0);
-}
-
-type Status = Arc<Mutex<Value>>;
-
-fn note(status: &Status, phase: &str, line: &str) {
-    let mut status = status.lock().unwrap_or_else(|e| e.into_inner());
-    status["phase"] = phase.into();
-    if let Some(tail) = status["logTail"].as_array_mut() {
-        tail.push(format!("[updater] {line}").into());
-        let extra = tail.len().saturating_sub(8);
-        tail.drain(..extra);
+async fn replace() -> Result<()> {
+    let way = way()?;
+    let release = latest().await?;
+    if !crate::api::manage::is_newer(&release.version, env!("CARGO_PKG_VERSION")) {
+        return Err("This is the latest version already".into());
     }
-    let file = rorchestrator_db::data_dir::data_dir().join("update").join("status.json");
-    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).and_then(|()| std::fs::write(&file, jsval::stringify_pretty(&status, 2)));
-}
-
-/// The copy started by [`spawn_updater`].
-pub async fn run_detached() -> Result<()> {
-    allowed()?;
-    let var = |name: &str| std::env::var(name).map_err(|_| format!("{name} is missing"));
-    let target = PathBuf::from(var("UPDATER_TARGET")?);
-    let port: u16 = var("UPDATER_APP_PORT")?.parse().map_err(|_| "UPDATER_APP_PORT is not a port")?;
-    let dir = rorchestrator_db::data_dir::from_env().and_then(std::path::absolute).map_err(|e| e.to_string())?;
-    rorchestrator_db::init(&dir).map_err(|e| e.to_string())?;
-    let status: Status = Arc::new(Mutex::new(json!({
-        "phase": "starting", "packageName": "rorchestrator", "startedAt": now_ms(), "finishedAt": null, "attempt": 0,
-        "maxRetries": RETRIES, "done": false, "success": false, "exitCode": null, "error": null, "logTail": [],
-    })));
-    if let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", STATUS_PORT)).await {
-        tokio::spawn(report(listener, status.clone()));
-    }
-    note(&status, "waitingForExit", "waiting for the server to end");
-    for _ in 0..40 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
-            break;
+    let version = release.version.clone();
+    let tell = |done: u64, size: u64| {
+        let percent = (done * 100).checked_div(size).unwrap_or(0).min(100);
+        step("loading", &[("percent", percent.into()), ("version", version.as_str().into())]);
+    };
+    let file = |ending: &str| format!("ROrchestrator_{}_{ending}", release.version);
+    let kept = rorchestrator_db::data_dir::data_dir().join("update");
+    let fetched = async |name: String| -> Result<PathBuf> {
+        // Installers of earlier updates.
+        let _ = std::fs::remove_dir_all(&kept);
+        std::fs::create_dir_all(&kept).map_err(|e| format!("Cannot write to {}: {e}", kept.display()))?;
+        let path = kept.join(&name);
+        load(&release, &name, &path, &tell).await?;
+        Ok(path)
+    };
+    let next = match &way {
+        Way::Server(target) => {
+            prepare(&release, target, &tell).await?;
+            None
+        }
+        Way::AppImage(target) => {
+            load(&release, &file("amd64.AppImage"), &sibling(target, ".new"), &tell).await?;
+            Some(Next::Program(target.clone()))
+        }
+        Way::Setup => Some(Next::Installer(fetched(file("x64-setup.exe")).await?)),
+        Way::Msi => Some(Next::Package(fetched(file("x64_en-US.msi")).await?)),
+    };
+    // What the agent does in a project would be cut off in the middle.
+    let since = tokio::time::Instant::now();
+    while crate::agent::is_busy() {
+        step("waiting", &[("version", version.as_str().into())]);
+        if since.elapsed() > PATIENCE {
+            if let Way::Server(target) | Way::AppImage(target) = &way {
+                let _ = std::fs::remove_file(sibling(target, ".new"));
+            }
+            return Err("The agent is still working. Update again when it has finished.".into());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    let mut result = Err(String::new());
-    for attempt in 1..=RETRIES {
-        status.lock().unwrap_or_else(|e| e.into_inner())["attempt"] = attempt.into();
-        note(&status, "installing", &format!("attempt {attempt}/{RETRIES}"));
-        result = match latest().await {
-            Ok(release) => install(&release, &target).await,
-            Err(e) => Err(e),
-        };
-        match &result {
-            Ok(()) => break,
-            Err(e) => note(&status, "installing", e),
-        }
-        if attempt < RETRIES {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+    step("installing", &[("version", version.as_str().into())]);
+    if let Way::Server(target) | Way::AppImage(target) = &way {
+        swap(target, &sibling(target, ".new"))?;
+    }
+    // The page learns that it is time to wait for the new program.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    match (next, ON_UPDATE.get()) {
+        (Some(next), Some(end)) => end(next),
+        _ => {
+            if let Way::Server(target) = way {
+                let _ = RESTART.set(target);
+            }
+            crate::run::SHUTDOWN.notify_one();
         }
     }
-    {
-        let mut status = status.lock().unwrap_or_else(|e| e.into_inner());
-        status["done"] = true.into();
-        status["success"] = result.is_ok().into();
-        status["error"] = result.as_ref().err().map_or(Value::Null, |e| e.as_str().into());
-        status["finishedAt"] = now_ms().into();
-    }
-    // The old program is still there after an error, so the server comes back either way.
-    let arguments = jsval::parse(&std::env::var("UPDATER_RELAUNCH_ARGS").unwrap_or_default()).unwrap_or_default();
-    let mut command = std::process::Command::new(&target);
-    command.args(arguments.items().iter().map(Value::text)).env_remove("UPDATER_TARGET");
-    detach(&mut command);
-    let started = command.spawn();
-    note(&status, if result.is_ok() { "done" } else { "error" }, if started.is_ok() { "started again" } else { "cannot start again" });
-    rorchestrator_db::close();
-    tokio::time::sleep(Duration::from_secs(30)).await;
-    result
+    Ok(())
 }
 
-/// Answers `GET /update/status` for the page that is still open.
-async fn report(listener: tokio::net::TcpListener, status: Status) {
-    while let Ok((mut tcp, _)) = listener.accept().await {
-        let body = jsval::stringify(&status.lock().unwrap_or_else(|e| e.into_inner()));
-        tokio::spawn(async move {
-            let mut head = [0; 2048];
-            let read = tokio::time::timeout(Duration::from_secs(5), tcp.read(&mut head)).await;
-            let n = read.ok().and_then(|r| r.ok()).unwrap_or(0);
-            let found = head[..n].starts_with(b"GET /update/status ") || head[..n].starts_with(b"GET / ");
-            let (code, body) = if found { ("200 OK", body.as_str()) } else { ("404 Not Found", "{}") };
-            let answer = format!(
-                "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = tcp.write_all(answer.as_bytes()).await;
-        });
-    }
+/// After the server has ended: goes on as the new program, if there is one. It keeps the terminal,
+/// and for a service manager it is still the same process.
+pub fn restart() -> Option<ExitCode> {
+    let target = RESTART.get()?;
+    let mut command = std::process::Command::new(target);
+    command.args(std::env::args_os().skip(1));
+    #[cfg(unix)]
+    let failed = std::os::unix::process::CommandExt::exec(&mut command);
+    // Windows cannot replace a process: this one waits for the new one.
+    #[cfg(not(unix))]
+    let failed = match command.status() {
+        Ok(status) => return Some(if status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE }),
+        Err(e) => e,
+    };
+    eprintln!("The update is installed, but it does not start: {failed}. Start rorchestrator again.");
+    Some(ExitCode::FAILURE)
 }
 
 #[cfg(test)]
@@ -272,12 +380,13 @@ mod tests {
         std::fs::write(&target, "old").unwrap();
         let release = |digest: &str| Release {
             version: "9.9.9".into(),
+            notes: String::new(),
             assets: json!([{"name": asset_name(), "digest": digest, "browser_download_url": "http://127.0.0.1:9/x"}]),
         };
-        assert!(install(&release(""), &target).await.unwrap_err().contains("no hash"));
+        assert!(prepare(&release(""), &target, &|_, _| {}).await.unwrap_err().contains("no hash"));
         // Plain HTTP is refused before anything is asked.
-        assert!(install(&release(&format!("sha256:{}", "0".repeat(64))), &target).await.is_err());
-        assert!(install(&Release { version: "9.9.9".into(), assets: json!([]) }, &target).await.unwrap_err().contains("has no"));
+        assert!(prepare(&release(&format!("sha256:{}", "0".repeat(64))), &target, &|_, _| {}).await.is_err());
+        assert!(prepare(&Release { assets: json!([]), ..release("") }, &target, &|_, _| {}).await.unwrap_err().contains("has no"));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
         std::fs::write(sibling(&target, ".new"), "new").unwrap();
         swap(&target, &sibling(&target, ".new")).unwrap();

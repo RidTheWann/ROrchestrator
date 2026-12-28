@@ -304,6 +304,12 @@ async fn voices(req: Request) -> Response {
 }
 
 /// `listTtsVoices(provider, langFilter, apiKey)`
+/// The voices for a language that need no account, as `{id, name}`.
+pub async fn free(lang: &str) -> Vec<Value> {
+    let found = tts_voices("edge-tts", Some(lang), "").await.unwrap_or_default();
+    found.at("voices").items().iter().map(|v| js!({"id": format!("edge-tts/{}", v.at("id").text()), "name": v.at("name")})).collect()
+}
+
 async fn tts_voices(provider: &str, lang: Option<&str>, key: &str) -> Listed {
     let mut voices: Vec<Value> = match provider {
         "edge-tts" => web_speech::edge_voices().await.map_err(broken)?.items().iter().map(edge_voice).collect(),

@@ -97,6 +97,7 @@ pub fn list(folder: bool, mode: &str, catalog: &Catalog, servers: &[Arc<Connecti
         json!({"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "description": "Up to 4 short answers to pick from, the best first"}}),
         &["question"],
     ));
+    out.extend(super::web::tools());
     if skills {
         out.push(tool("use_skill", "Load the instructions of a skill from the list of skills. Do so before you start work that a skill covers.", json!({"name": {"type": "string"}}), &["name"]));
     }
@@ -175,6 +176,9 @@ pub fn permit(folder: Option<&Path>, mode: &str, name: &str, args: &Value, alway
                 _ => ask(Some(format!("run {command}")), ""),
             }
         }
+        // What is asked for leaves this computer. In the mode `auto` commands may do that as well.
+        super::web::SEARCH if mode != "auto" => ask(Some("web".into()), ""),
+        super::web::PAGE if mode != "auto" => ask(super::web::site(args), ""),
         // The members only read, and `team::look` refuses them what the user would be asked for here.
         super::team::DELEGATE => Permit::Run,
         // Text of this program.
@@ -558,6 +562,7 @@ mod tests {
             ("ultra", "read_file", json!({"path": ".env"}), false), ("ultra", "write_file", json!({"path": ".git/hooks/post-commit"}), false),
             ("ultra", "run_command", run("rm -rf build && git push"), false), ("ultra", "mcp__a__b", json!({}), false),
             ("edits", "write_file", json!({"path": ".mcp.json"}), true), ("ask", "mcp__a__b", json!({}), true), ("auto", "mcp__a__b", json!({}), false),
+            ("plan", "web_search", json!({"query": "x"}), true), ("edits", "read_page", json!({"url": "https://a.example/x"}), true), ("auto", "read_page", json!({"url": "https://a.example/x"}), false),
             ("plan", "read_file", edit.clone(), false), ("plan", "update_plan", json!({}), false), ("ask", "shell_guide", json!({}), false),
         ] {
             assert_eq!(asks(&permit(Some(&calm), mode, name, &args, &none)), expected, "{mode} {name} {args}");
@@ -569,6 +574,11 @@ mod tests {
         assert_eq!(permit(Some(&calm), "ask", "run_command", &run("npm test"), &always), Permit::Run);
         assert!(asks(&permit(Some(&calm), "ask", "run_command", &run("npm test && x"), &always)));
         assert!(asks(&permit(Some(&calm), "auto", "run_command", &run("git push"), &always)));
+        // Yes to one site is not yes to another.
+        let (page, always) = (|url: &str| json!({"url": url}), vec!["page docs.example.com".to_string()]);
+        assert_eq!(permit(None, "ask", "read_page", &page("https://www.docs.example.com/b"), &always), Permit::Run);
+        assert!(asks(&permit(None, "ask", "read_page", &page("https://docs.example.com.evil.example/"), &always)));
+        assert!(asks(&permit(None, "ask", "read_page", &page("https://docs.example.com@evil.example/"), &always)));
         std::fs::remove_dir_all(calm).unwrap();
     }
 

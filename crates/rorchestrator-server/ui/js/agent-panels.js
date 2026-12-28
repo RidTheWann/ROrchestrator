@@ -32,6 +32,8 @@ const AgentPanels = (() => {
       case "read_file": return ["article", now ? "Reading" : "Read", a.path + (a.offset ? `:${a.offset}` : "")];
       case "find_files": return ["folder_open", now ? "Listing files" : "Listed files", a.pattern || ""];
       case "search": return ["search", now ? "Searching" : "Searched", a.pattern];
+      case "web_search": return ["travel_explore", now ? "Searching the web" : "Searched the web", a.query];
+      case "read_page": return ["public", now ? "Reading a page" : "Read a page", a.url];
       case "edit_file": return ["edit", now ? "Editing" : "Edited", a.path];
       case "write_file": return ["edit", now ? "Writing" : (item.output || "").startsWith("Created") ? "Created" : "Wrote", a.path];
       case "run_command": return ["terminal", a.why || (now ? "Running" : "Ran"), a.command];
@@ -49,7 +51,7 @@ const AgentPanels = (() => {
     (c) => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
 
   /** What a step waits for: the tool, the command, the file or the question. The server says the same in `asked`. */
-  const asked = (item) => plainly(item.tool || item.args?.command || item.args?.path || item.args?.question || item.name).slice(0, 200);
+  const asked = (item) => plainly(item.tool || item.args?.command || item.args?.path || item.args?.url || item.args?.query || item.args?.question || item.name).slice(0, 200);
 
   const ended = (part) => part.state === "done" || part.state === "failed";
 
@@ -89,7 +91,7 @@ const AgentPanels = (() => {
 
   const MARK = { done: "check", failed: "error", denied: "close", stopped: "stop" };
 
-  const WANTS = { read_file: "Wants to read", edit_file: "Wants to edit", write_file: "Wants to write", run_command: "Wants to run a command", ask_user: "Question" };
+  const WANTS = { read_file: "Wants to read", edit_file: "Wants to edit", write_file: "Wants to write", run_command: "Wants to run a command", ask_user: "Question", web_search: "Wants to search the web", read_page: "Wants to read a web page" };
 
   /** @param act (decision, text, more) sends the answer of the user. */
   function tool(item, act, open) {
@@ -313,11 +315,12 @@ const AgentPanels = (() => {
   }
 
   /** The keys, for people who like to stay on them. */
-  function shortcuts() {
+  function shortcuts(commands = []) {
     const mac = /Mac|iPhone|iPad/.test(navigator.platform), ctrl = mac ? "⌘" : "Ctrl", shift = mac ? "⇧" : "Shift", alt = mac ? "⌥" : "Alt";
     const all = [["New chat", ctrl, shift, "O"], ["Search chats", ctrl, "K"], ["Chat above or below", alt, "↑ ↓"], ["Rename a chat", "F2"], ["Show or hide the chats", ctrl, "B"], ["Enhance prompt", ctrl, shift, "E"],
       ["New line", shift, "Enter"], ["Edit your last message", "↑"], ["Commands and skills", "/"], ["Name a file", "@"], ["Stop the agent", "Esc"], ["Keyboard shortcuts", ctrl, "/"]];
-    dialog("Keyboard shortcuts", "small", el("dl", { class: "ag-keys" }, all.flatMap(([label, ...keys]) => [el("dt", {}, label), el("dd", skip, keys.map((k) => el("kbd", skip, k)))])));
+    dialog(commands.length ? "Commands and keys" : "Keyboard shortcuts", "small",
+      commands.length ? el("dl", { class: "ag-keys ag-commands" }, commands.flatMap(([name, about]) => [el("dt", {}, about), el("dd", skip, el("kbd", skip, `/${name}`))])) : null, el("dl", { class: "ag-keys" }, all.flatMap(([label, ...keys]) => [el("dt", {}, label), el("dd", skip, keys.map((k) => el("kbd", skip, k)))])));
   }
 
   return { headline, asked, doing, words, tool, plan, stats, button, pickFolder, extensions, dialog, context, short, shortcuts };

@@ -223,6 +223,7 @@ fn main() {
         ("/ui/connect.css", "text/css", read("ui/connect.css")),
         ("/ui/connect.js", "text/javascript", read("ui/connect.js")),
         ("/ui/first.js", "text/javascript", minify_js(&read("ui/first.js"))),
+        ("/ui/listen.js", "text/javascript", minify_js(&read("ui/listen.js"))),
         ("/ui/icons.svg", "image/svg+xml", read("ui/icons.svg")),
         ("/ui/logo.svg", "image/svg+xml", read("ui/logo.svg")),
         ("/ui/changelog.md", "text/markdown; charset=utf-8", read("../../CHANGELOG.md")),
