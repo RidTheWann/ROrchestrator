@@ -46,7 +46,7 @@ pub async fn parse() -> Result<Option<Options>> {
                 continue;
             }
             "--skip-update" => continue,
-            "--detached" | "--json" | "--reset" | "--print-env" | "--save" => {
+            "--json" | "--reset" | "--print-env" | "--save" => {
                 opts.insert(s, String::new());
                 continue;
             }
@@ -128,11 +128,7 @@ pub async fn parse() -> Result<Option<Options>> {
             }
         }
         "update" if pos.len() == 1 => {
-            if opts.contains_key("--detached") {
-                rorchestrator_server::update::run_detached().await?;
-            } else {
-                rorchestrator_server::update::run().await?;
-            }
+            rorchestrator_server::update::run().await?;
         }
         "connect" if pos.len() <= 2 => {
             if tools.is_empty() {

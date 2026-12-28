@@ -129,3 +129,12 @@ body:has(>.scene:not(.glow)) .dock{border-color:transparent;border-radius:26px;b
 
 /* Less transparency was asked for: the same shapes, solid. */
 @media(prefers-reduced-transparency:reduce){:root{--pane:var(--color-surface);--pane-rim:inset 0 0 0 1px var(--color-border)}.glow{background:var(--color-bg)!important}}
+.update{width:min(32rem,calc(100vw - 2rem))}
+.update-news{max-height:40vh;overflow:auto;margin:.25rem 0 1rem;font-size:.875rem;line-height:1.55;overflow-wrap:anywhere}
+.update-news h1,.update-news h2{margin:.75rem 0 .25rem;font-weight:600}.update-news ul{padding-left:1.1rem;list-style:disc}
+.update-news[hidden],.update progress[hidden]{display:none}
+.update progress{width:100%;height:6px;margin-bottom:.75rem;accent-color:currentColor}
+.update-say{font-size:.875rem;color:var(--color-text-muted)}
+.update progress{height:.4rem;appearance:none;border:0;border-radius:99px;overflow:hidden;background:var(--color-border);accent-color:var(--action)}
+.update progress::-webkit-progress-bar{background:var(--color-border)}
+.update progress::-webkit-progress-value,.update progress::-moz-progress-bar{background:var(--action)}

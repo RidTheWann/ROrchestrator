@@ -564,3 +564,21 @@ body:has(>.photo) .agent-turns>.agent-welcome{padding:1.6rem;border-radius:24px}
  .agent-places a{height:2.5rem}
  .agent-own .agent-icon{height:2.5rem}
 }
+
+/* Dictation and calls: a strip above the composer, so that the chat and its questions stay in reach. */
+.ag-voice{display:flex;align-items:center;gap:.6rem;margin-bottom:.5rem;padding:.55rem .6rem .55rem .9rem;border:1px solid var(--line);border-radius:16px;background:var(--sheet);font-size:.85rem}
+.ag-voice>div{flex:1;min-width:0;display:grid}
+.ag-voice b{font-weight:500}
+.ag-voice small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--color-text-muted);font-variant-numeric:tabular-nums}
+.ag-voice small:empty{display:none}
+.ag-orb{flex:none;width:.8rem;height:.8rem;margin:.35rem;border-radius:50%;background:var(--good);transition:scale .09s linear}
+.ag-voice[data-state=think] .ag-orb{background:var(--work)}
+.ag-voice[data-state=ask] .ag-orb{background:var(--ask);border-radius:3px}
+.ag-voice[data-state=mute] .ag-orb{background:none;box-shadow:inset 0 0 0 2px var(--color-text-muted)}
+.ag-voice[data-state=speak] .ag-orb{background:var(--color-text-main)}
+.ag-hang{border-color:transparent;background:#b3261e;color:#fff}
+.ag-mic[aria-pressed=true]{background:var(--soft);color:var(--bad)}
+.ag-field{display:grid;gap:.3rem;margin-bottom:.8rem;font-size:.85rem}
+.ag-field select{width:100%;height:2.3rem;padding:0 .6rem;border:1px solid var(--color-border);border-radius:9px;background:var(--color-surface)}
+@media(max-width:560px){.ag-hang{font-size:0;gap:0}}
+.ag-commands{margin-bottom:1rem;padding-bottom:1rem;border-bottom:1px solid var(--line)}

@@ -117,6 +117,11 @@ pub(super) fn write(path: PathBuf, value: &Value) {
     }
 }
 
+/// Whether an agent works in any chat, of whomever.
+pub fn is_busy() -> bool {
+    lock(&LIVE).values().any(|c| c.with(|l| l.busy))
+}
+
 /// `{id, title, updated, folder}`, the latest first.
 pub fn list(owner: &str) -> Vec<Value> {
     let index = read(dir(owner).join("index.json"));

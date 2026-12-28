@@ -97,6 +97,25 @@ async fn resolve_public(url: &Url) -> Result<IpAddr, &'static str> {
     Ok(first)
 }
 
+/// Gets a public page. A redirect to a host that is not the same for `same` ends it with that address.
+pub async fn get_on_site(mut req: Request, same: fn(&str, &str) -> bool) -> Result<Result<Response, Url>, ExecError> {
+    req.redirect = Redirect::Manual;
+    let mut url = Url::parse(&req.url).map_err(|_| ExecError::new("Invalid URL"))?;
+    for _ in 0..6 {
+        req.url = url.to_string();
+        let address = resolve_public(&url).await.map_err(ExecError::new)?;
+        let res = http::fetch_pinned(req.clone(), address).await?;
+        let location = res.header("location").filter(|l| !l.is_empty() && (300..400).contains(&res.status));
+        let Some(location) = location.map(str::to_string) else { return Ok(Ok(res)) };
+        let next = url.join(&location).map_err(|_| ExecError::new("Invalid URL"))?;
+        if !same(&host_of(&url), &host_of(&next)) {
+            return Ok(Err(next));
+        }
+        url = next;
+    }
+    Err(ExecError::new("Too many redirects"))
+}
+
 /// `fetchPublic(url, init, options)`: checks the target and every redirect.
 /// `trusted` is the configured endpoint, whose origin may be internal.
 pub async fn fetch_public(mut req: Request, trusted: &str, max_redirects: u64) -> Result<Response, ExecError> {

@@ -45,7 +45,7 @@ pub fn routes() -> Router {
         .route("/api/mcp/{plugin}/message", local(post(mcp::message)))
         .route("/api/shutdown", post(refuse_shutdown))
         .route("/api/version/shutdown", post(shutdown))
-        .route("/api/version/update", post(update));
+        .route("/api/version/update", get(update_state).post(update));
     {
         router = router
             .route("/api/tunnel/status", get(tunnel::status))
@@ -182,15 +182,18 @@ async fn shutdown() -> Response {
     json(StatusCode::OK, &json!({"success": true, "message": "Shutting down for manual update..."}))
 }
 
-/// Ends the server; a copy of the program installs the latest release and starts it again.
+/// What is new, and how far an update is.
+async fn update_state() -> Response {
+    let mut res = json(StatusCode::OK, &crate::update::state().await);
+    res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    res
+}
+
+/// Loads the latest release, checks it, and starts again as the new program.
 async fn update() -> Response {
-    let port = crate::run::LISTEN_PORT.load(std::sync::atomic::Ordering::Acquire);
-    match crate::update::spawn_updater(port) {
-        Ok(()) => {
-            crate::run::SHUTDOWN.notify_one();
-            json(StatusCode::OK, &json!({"success": true, "message": "Updater started. This app will exit shortly."}))
-        }
-        Err(message) => json(StatusCode::FORBIDDEN, &json!({"success": false, "message": message})),
+    match crate::update::start() {
+        Ok(()) => json(StatusCode::ACCEPTED, &json!({"success": true})),
+        Err(message) => json(StatusCode::FORBIDDEN, &json!({"success": false, "error": message})),
     }
 }
 

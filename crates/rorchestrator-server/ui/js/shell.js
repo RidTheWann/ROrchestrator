@@ -70,35 +70,54 @@
     });
   });
 
-  // Shows the command; the server has to end before the file can be replaced.
-  async function update(version) {
-    const command = "rorchestrator update", program = document.documentElement.dataset.desktop !== undefined;
-    if (program) return void open("https://github.com/RidTheWann/ROrchestrator/releases/latest", "_blank", "noopener");
-    const note = el("p", { class: "text-xs text-text-muted" }, "Click the button below to copy the install command and shutdown.");
-    const cancel = el("button", { type: "button", onclick: () => { dialog.close(); dialog.remove(); } }, "Cancel");
-    const go = el("button", { type: "button", class: "primary", onclick: stop }, "Copy & Shutdown");
+  /** What is new, one button, and how far it is. The server says who has to install it by hand. */
+  async function update(info) {
+    const PHASES = { loading: "Downloading…", waiting: "Waiting until the agent has finished…", installing: "Installing. ROrchestrator starts again by itself…" };
+    const news = el("div", { class: "update-news", tabindex: "0", "data-i18n-skip": true }), say = el("p", { class: "update-say", role: "status" }), bar = el("progress", { max: "100", hidden: true, "aria-label": t("Update") });
+    const later = el("button", { type: "button", class: "ag-btn", onclick: () => dialog.close() }, "Later"), go = el("button", { type: "button", class: "ag-btn main" }, "Update now");
     const dialog = el("dialog", { class: "picker lg-surface update", "aria-label": "Update ROrchestrator" },
-      el("header", {}, el("h3", {}, `${t("Update ROrchestrator to")} v${version}`)), note,
-      el("p", {}, "Install command:"), el("code", { "data-i18n-skip": true }, command),
-      el("ol", {}, el("li", {}, "Click Copy & Shutdown below."), el("li", {}, "Paste the command into your terminal and press Enter."), el("li", {}, "Run rorchestrator again after the install.")),
-      el("div", { class: "flex items-center justify-end gap-3 mt-6" }, cancel, go));
-    async function stop() {
-      try { await navigator.clipboard.writeText(command); } catch { /* it can be typed */ }
-      cancel.disabled = go.disabled = true;
-      for (let left = 3; left > 0; left--) {
-        go.textContent = `${t("Shutting down in")} ${left}s`;
-        await new Promise((r) => setTimeout(r, 1000));
+      el("header", {}, el("h3", {}, `${t("Update ROrchestrator to")} v${info.version}`)), news, bar, say,
+      el("div", { class: "flex items-center justify-end gap-3 mt-6" }, later, go));
+    let open = true;
+    dialog.addEventListener("close", () => { open = false; dialog.remove(); });
+    news.replaceChildren(...markdown(info.notes || ""));
+    news.hidden = !info.notes;
+    const rest = (ms) => new Promise((r) => setTimeout(r, ms));
+    const idle = () => { say.textContent = info.byHand ? t(info.byHand) : t("Your settings and chats stay. ROrchestrator is away for a moment and then opens again."); };
+    /** Until the new program answers, or the update says why it failed. */
+    async function follow() {
+      go.disabled = true;
+      let away = 0;
+      while (open) {
+        let now;
+        try { now = await RO.api("/api/version/update"); away = 0; } catch { away++; }
+        if (now?.phase === "failed") {
+          bar.hidden = true;
+          say.textContent = `${t("The update did not work. Nothing was changed.")} ${t(now.error)}`;
+          go.disabled = false;
+          go.textContent = t("Try again");
+          return;
+        }
+        if (now && now.current !== info.current) return location.reload();
+        bar.hidden = false;
+        if (now?.phase === "loading") bar.value = now.percent || 0; else bar.removeAttribute("value");
+        say.textContent = t(away > 120 ? "ROrchestrator does not come back. Start it again yourself." : PHASES[now?.phase || "installing"]);
+        later.textContent = t("Close");
+        await rest(700);
       }
-      try { await RO.api("/api/version/shutdown", { method: "POST" }); } catch (e) {
-        // A broken connection is what was wanted; an answer means that it needs a sign-in.
-        if (!(e instanceof TypeError)) return void (location.href = `/login?next=${location.pathname}`);
-      }
-      note.textContent = t("Server stopped. Paste the command into a terminal to install.");
-      cancel.remove();
-      go.replaceWith(el("button", { type: "button", onclick: () => location.reload() }, "Reload Page"));
     }
+    idle();
+    if (info.byHand) {
+      go.textContent = t("Open the download page");
+      go.onclick = () => window.open(info.page, "_blank", "noopener");
+    } else go.onclick = async () => {
+      go.disabled = true;
+      try { await RO.api("/api/version/update", { method: "POST" }); } catch (e) { say.textContent = e.message; go.disabled = false; return; }
+      follow();
+    };
     document.body.append(dialog);
     dialog.showModal();
+    if (info.phase && info.phase !== "failed") follow();
   }
 
   RO.on("#update-notice", (notice) => setTimeout(async () => {
@@ -107,7 +126,10 @@
       if (!hasUpdate) return;
       notice.textContent = `${t("Update now")} v${latestVersion}`;
       notice.hidden = false;
-      notice.addEventListener("click", () => update(latestVersion));
+      notice.addEventListener("click", async () => {
+        // Whoever has not signed in may see that there is a new version, and no more.
+        try { update({ version: latestVersion, ...await RO.api("/api/version/update") }); } catch { location.href = `/login?next=${encodeURIComponent(location.pathname)}`; }
+      });
     } catch { /* offline */ }
   }, 2500));
 

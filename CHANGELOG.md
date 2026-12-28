@@ -1,3 +1,18 @@
+# ROrchestrator 1.3.0 (2026-12-28)
+
+## Features
+- **Update in one click**: **Update now** shows what is new, downloads the new version, checks it, installs it and opens ROrchestrator again. It waits while the agent works, and never installs without your click. For `.deb`, `.rpm`, macOS and containers it says what to do instead.
+- **Dictate** in Agent Chat: click the microphone and speak. The text appears in the message field, and you send it yourself.
+- **Read out**: the loudspeaker below an answer reads it to you. The voices of Microsoft Edge need no account.
+- **Call** the agent: it listens, answers aloud and stops when you speak. It works with every model and combo. Steps that need your yes still wait for a click, whatever is said.
+- **The web for the agent**: it can read public pages, and search with a service that you have connected. It asks first, except in Full and Ultra access.
+- **More commands**: `/model`, `/mode`, `/context`, `/voice`, `/call` and `/help`.
+
+## Security
+- The microphone is only on after a click. Recordings go to the speech service that you chose and are not kept here. Paired devices cannot use voice or start an update.
+- The agent cannot read pages of this computer or its network, also not through a redirect or a name that leads there. A page that moves to another site needs a new yes.
+- The old updater, which ran as a second program with a page of its own on port 20129, is gone.
+
 # ROrchestrator 1.2.0 (2026-12-27)
 
 ## Features

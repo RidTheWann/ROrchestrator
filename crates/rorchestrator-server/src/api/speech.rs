@@ -25,7 +25,7 @@ pub fn routes() -> Router {
     Router::new().route("/api/v1/audio/speech", post(speech).options(preflight))
 }
 
-async fn speech(req: Request) -> Response {
+pub async fn speech(req: Request) -> Response {
     serve(req, handle).await
 }
 

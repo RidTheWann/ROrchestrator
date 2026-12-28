@@ -285,6 +285,7 @@ RO.on(".agent-app", (app) => {
           items[from]?.undone ? el("small", {}, "Undone") : button("Undo", { class: "ag-btn quiet", onclick: () => undo(from) }, "undo")),
         all.length > 1 ? el("ul", {}, all.map((one) => el("li", skip, file(one, AgentPanels.stats(one[1]))))) : null));
       }
+      if (answer && voice) foot.append(AgentVoice.readout(answer, () => key?.value || ""));
       if (answer) foot.append(el("button", { type: "button", class: "ag-btn quiet", "data-copy": answer, title: "Copy the answer", "aria-label": "Copy the answer" }, icon("content_copy")));
       if (foot.childNodes.length) section.append(foot);
     });
@@ -406,6 +407,7 @@ RO.on(".agent-app", (app) => {
         items[m.i][m.f] = (items[m.i][m.f] || "") + m.text;
         later(m.i);
       } else if (m.t === "head") head(m);
+      voice?.sync();
     };
     if (far) {
       source = AgentRemote.listen(base(), uuid(), {
@@ -465,6 +467,8 @@ RO.on(".agent-app", (app) => {
       return prompt.focus();
     }
     improving?.abort();
+    voice?.stop();
+    AgentVoice.hush();
     // Pictures and files that were not sent wait for the way back.
     const left = [files.splice(0), images.splice(0)];
     if (!sending.has(thread)) bags.set(kept(), left);
@@ -548,15 +552,42 @@ RO.on(".agent-app", (app) => {
     try { await api("/api/agent/browser", { method: "POST", body: { dark: root.classList.contains("dark"), still: root.dataset.effects === "off", lang: root.lang, words: Object.fromEntries(BAR.map((w) => [w, t(w)])) } }); } catch (e) { toast(e.message, false); }
   } }, "public"));
   $("header", $(".agent-main", app)).after(score.box);
+  const phone = button("Call", { title: t("Talk with the agent"), "aria-pressed": "false", onclick: () => voice.call() }, "call");
+  if (!far) tools.append(phone);
   title.addEventListener("dblclick", () => { if (saved) side.rename(thread); });
 
   // ---- composer ----
   const attach = el("input", { type: "file", multiple: true, hidden: true });
   const place = el("button", { type: "button", class: "ag-chip" });
   const enhance = el("button", { type: "button", class: "ag-enhance", title: `${t("Enhance prompt")} (Ctrl+Shift+E)`, onclick: () => (improving ? improving.abort() : improve()) }, icon("sparkles"), el("span", {}, "Enhance"));
+  // A phone that is far away has no way to the speech models.
+  const voice = far ? null : AgentVoice.open({
+    dock, keyId: () => key?.value || "", items: () => items, busy: () => busy, waits: () => waits, ready,
+    write: (text) => {
+      const at = prompt.selectionStart, before = prompt.value.slice(0, at), after = prompt.value.slice(prompt.selectionEnd);
+      const said = `${before}${/\S$/.test(before) ? " " : ""}${text}`;
+      prompt.value = said + (/^\S/.test(after) ? " " : "") + after;
+      prompt.focus();
+      prompt.setSelectionRange(said.length, said.length);
+      prompt.dispatchEvent(new Event("input"));
+    },
+    send: async (text) => {
+      if (fresh) return;
+      const mine = thread;
+      await api(`${base()}/send`, { method: "POST", body: { ...how(), text, spoken: true, once: uuid() } });
+      store.set("model", model.value.trim());
+      if (thread === mine) arrived(); else side.refresh();
+    },
+    answer: (item, text) => act(item, items.indexOf(item))("answer", text),
+    changed: (kind) => {
+      for (const [b, name] of [[mic, "dictate"], [phone, "call"]]) b.setAttribute("aria-pressed", String(kind === name));
+      buttons();
+    },
+  });
+  const mic = el("button", { type: "button", class: "agent-icon ag-mic", title: "Dictate", "aria-label": "Dictate", "aria-pressed": "false", onclick: () => voice.dictate() }, icon("mic"));
   const clip = el("button", { type: "button", class: "agent-icon", title: "Attach files or pictures", "aria-label": "Attach files or pictures", onclick: () => attach.click() }, icon("attach_file"));
   const added = el("div", { class: "ag-added", hidden: true });
-  options.prepend(clip, ...(config.local ? [place] : []));
+  options.prepend(clip, ...(voice ? [mic] : []), ...(config.local ? [place] : []));
   send.before(enhance);
   prompt.before(added);
   form.append(attach);
@@ -674,7 +705,17 @@ RO.on(".agent-app", (app) => {
   const pop = el("div", { class: "ag-pop", role: "listbox", hidden: true });
   form.append(pop);
   let choices = [], chosen = 0, asked = 0;
-  const OWN = [["enhance", "Rewrite your draft into a clear prompt"], ["review", "Review the uncommitted changes"], ["init", "Write an AGENTS.md for this project"], ["compact", "Summarize the conversation to make room"], ["new", "Start a new chat"]];
+  const OWN = [["enhance", "Rewrite your draft into a clear prompt"], ["review", "Review the uncommitted changes"], ["init", "Write an AGENTS.md for this project"], ["compact", "Summarize the conversation to make room"], ["new", "Start a new chat"],
+    ["model", "Choose the model or combo"], ["mode", "Choose what the agent may do without asking"], ["context", "See what fills the context"], ["voice", "Choose the voice and what writes down your speech"], ["call", "Talk with the agent"], ["help", "All commands and keys"]]
+    .filter(([n]) => !far || !["voice", "call"].includes(n));
+  const pickModel = () => $(".agent-model button", form)?.click();
+  /** What the commands of this page do. The others go to the agent as text. */
+  const run = {
+    enhance: () => improve(), new: () => go(null), compact, model: pickModel, help: () => AgentPanels.shortcuts(OWN),
+    mode: () => { mode.focus(); try { mode.showPicker(); } catch { /* it has the focus */ } },
+    context: () => (filled ? used.click() : toast("The context is empty until the first message")),
+    voice: () => AgentVoice.choose(key?.value || ""), call: () => voice.call(),
+  };
   const close = () => { pop.hidden = true; choices = []; };
   function pick(i) {
     const c = choices[i];
@@ -709,7 +750,6 @@ RO.on(".agent-app", (app) => {
     }
     if (here && !installed) installed = await api(`/api/agent/extensions?folder=${encodeURIComponent(folder)}`).catch(() => null);
     if (turn !== asked) return;
-    const run = { enhance: () => improve(), new: () => go(null), compact };
     const all = [
       ...OWN.filter(([n]) => config.local || !["review", "init"].includes(n)).map(([name, about]) => ({ icon: "bolt", label: `/${name}`, about, own: true, insert: `/${name}`, run: run[name] })),
       ...(installed?.commands || []).map((c) => ({ icon: "terminal", label: `/${c.name}`, about: c.description || c.source, insert: `/${c.name}` })),
@@ -867,7 +907,7 @@ RO.on(".agent-app", (app) => {
     const text = prompt.value.trim();
     if (improving) return;
     if (!text) return prompt.focus();
-    if (!model.value.trim() && !store.get("enhancer")) { toast("Choose a model first", false); return $("button", $(".agent-model", form))?.click(); }
+    if (!model.value.trim() && !store.get("enhancer")) { toast("Choose a model first", false); return pickModel(); }
     improving = new AbortController();
     form.classList.add("improving");
     prompt.readOnly = true;
@@ -934,17 +974,29 @@ RO.on(".agent-app", (app) => {
   let once;
   /** Whether there is all that a message needs: a model, a key, and a yes to the mode. */
   async function ready() {
-    if (!model.value.trim()) { toast("Choose a model first", false); $(".agent-model button", form)?.click(); return false; }
+    if (!model.value.trim()) { toast("Choose a model first", false); pickModel(); return false; }
     if (key?.required && !key.value) { toast("Select an active API key", false); key.focus(); return false; }
     return agreed(mode?.value);
   }
   const how = () => ({ model: model.value.trim(), keyId: key?.value || "", mode: mode?.value || "ask", folder });
+  /** The server has the message. */
+  function arrived() {
+    if (!saved) {
+      saved = true;
+      more.hidden = false;
+      history.replaceState({}, "", `/dashboard/agent?thread=${thread}`);
+    }
+    side.gone();
+    bottom();
+    if (!source) connect();
+  }
   async function submit() {
     const text = prompt.value.trim();
     // A chat that is still loading does not have its own mode and folder yet.
     if (improving || fresh) return;
     if (!text && !files.length && !images.length) return busy ? stop() : prompt.focus();
-    if (/^\/(new|compact|enhance)$/.test(text)) { write(""); return text === "/new" ? go(null) : text === "/compact" ? compact() : undefined; }
+    const own = text[0] === "/" && Object.hasOwn(run, text.slice(1)) && OWN.some(([n]) => n === text.slice(1)) ? run[text.slice(1)] : null;
+    if (own) { write(""); return text === "/enhance" ? undefined : own(); }
     const here = thread;
     if (!await ready() || thread !== here) return;
     const body = { ...how(), text, draft: better && better.draft !== text ? better.draft : "", images: [...images], files: [...files] };
@@ -966,14 +1018,7 @@ RO.on(".agent-app", (app) => {
       shown();
       if (prompt.value.trim() === text) write("");
       dismiss();
-      if (!saved) {
-        saved = true;
-        more.hidden = false;
-        history.replaceState({}, "", `/dashboard/agent?thread=${thread}`);
-      }
-      side.gone();
-      bottom();
-      if (!source) connect();
+      arrived();
     } catch (e) {
       toast(e.message, false);
       if (!store.get(draft)) store.set(draft, text);
@@ -1017,6 +1062,7 @@ RO.on(".agent-app", (app) => {
       // Somebody who leaves the list or a card does not mean the agent.
       else if (e.target.closest?.(".agent-side,.ag-ask,.ag-away")) prompt.focus();
       else if (improving) improving.abort();
+      else if (voice?.on === "dictate") voice.stop();
       else if (busy) stop();
     }
   });

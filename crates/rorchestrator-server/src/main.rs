@@ -83,6 +83,7 @@ async fn run() -> ExitCode {
         }
     };
     match rorchestrator_server::serve(&host, port, stop).await {
+        Ok(()) if let Some(code) = rorchestrator_server::update::restart() => code,
         Ok(()) if hide.load(Ordering::Acquire) => tray(port),
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

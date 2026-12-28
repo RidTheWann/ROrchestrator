@@ -31,8 +31,12 @@ enum Kind {
     Fetch,
 }
 
+/// Also for Agent Chat.
+pub async fn search(req: ClientRequest) -> axum::response::Response {
+    serve(req, async |c| handle(c, Kind::Search).await).await
+}
+
 pub fn routes() -> Router {
-    let search = |req: ClientRequest| serve(req, async |c| handle(c, Kind::Search).await);
     let fetch = |req: ClientRequest| serve(req, async |c| handle(c, Kind::Fetch).await);
     Router::new()
         .route("/api/v1/search", post(search).options(preflight))

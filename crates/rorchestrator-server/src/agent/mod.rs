@@ -19,6 +19,8 @@ mod room;
 mod run;
 mod team;
 mod tools;
+mod voice;
+mod web;
 
 use crate::client_ip::{Client, first, is_loopback_name};
 use crate::{auth, json as reply, json_error};
@@ -28,6 +30,7 @@ use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
+pub use chats::is_busy;
 use chats::{Answer, Chat, Input};
 use extensions::Launch;
 use http::{HeaderMap, Method, StatusCode, header};
@@ -57,6 +60,9 @@ pub fn routes() -> Router {
         .route("/api/agent/threads/{id}/undo", post(undo))
         .route("/api/agent/threads/{id}/rewind", post(rewind))
         .route("/api/agent/threads/{id}/compact", post(compact))
+        .route("/api/agent/voice", get(voice::list))
+        .route("/api/agent/voice/hear", post(voice::hear).layer(DefaultBodyLimit::max(voice::MAX_SOUND)))
+        .route("/api/agent/voice/speak", post(voice::speak))
         .route("/api/agent/enhance", post(enhance_draft))
         .route("/api/agent/folders", get(folders).post(new_folder))
         .route("/api/agent/files", get(find))
@@ -347,6 +353,8 @@ pub struct Message {
     /// It takes the place of the message at this index, with all that came after that. `true`: the
     /// files that the agent changed since are put back too.
     pub instead: Option<(usize, bool)>,
+    /// It was said in a call, so the answer is read out.
+    pub spoken: bool,
     /// Tells this message apart, so that it counts once however often it is sent. May be empty.
     pub once: String,
 }
@@ -369,6 +377,7 @@ async fn send(Extension(who): Extension<Who>, Path(id): Path<String>, bytes: Byt
         key_id: text("keyId"),
         mode: text("mode"),
         once: text("once"),
+        spoken: body.at("spoken").truthy(),
         folder: body.at("folder").as_str().map(str::to_string),
         instead: body.at("instead").as_u64().map(|turn| (turn as usize, body.at("putBack").truthy())),
     };
@@ -417,6 +426,9 @@ pub async fn accept(who: &Who, m: Message) -> Result<Working, String> {
         let name: String = name.chars().filter(|c| !matches!(c, '"' | '<' | '>') && !c.is_control()).take(200).collect();
         text += &format!("\n\n<file name=\"{name}\">\n{content}\n</file>");
         names.push(name);
+    }
+    if m.spoken {
+        text += voice::SPOKEN;
     }
     chat.with(|l| {
         if l.thread.title.is_empty() {
