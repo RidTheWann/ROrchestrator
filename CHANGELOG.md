@@ -1,4 +1,4 @@
-# Unreleased
+# ROrchestrator 1.3.0 (2026-12-28)
 
 ## Features
 - **Update in one click**: **Update now** shows what is new, downloads the new version, checks it, installs it and opens ROrchestrator again. It waits while the agent works, and never installs without your click. For `.deb`, `.rpm`, macOS and containers it says what to do instead.
