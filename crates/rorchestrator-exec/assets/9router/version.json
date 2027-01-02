@@ -1,7 +1,8 @@
 {
- "version": "0.6.5",
- "commit": "e6214d74f583",
- "ported": "e6214d74f583",
+ "version": "0.6.13",
+ "commit": "42a5751f63e938d7d5159a2c5f6882ac182c5c66",
+ "ported": "e6214d74f5830fb8f2301cdf449d471031f0e154",
+ "newer": [],
  "only": [],
  "flows": {
   "claude": "authorization_code_pkce",
@@ -23,7 +24,6 @@
   "kilocode": "device_code",
   "cline": "authorization_code",
   "clinepass": "authorization_code",
-  "gitlab": "authorization_code_pkce",
   "codebuddy-cn": "device_code",
   "codebuddy-intl": "device_code",
   "kimchi": "browser_token",

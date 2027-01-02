@@ -479,6 +479,14 @@
     "capabilities": [
      "textToImage"
     ]
+   },
+   {
+    "id": "gemini-nano-banana-3",
+    "name": "Nano Banana 3",
+    "imageGen": true,
+    "capabilities": [
+     "textToImage"
+    ]
    }
   ],
   "oauth": {
@@ -2629,11 +2637,30 @@
     "id": "nova",
     "name": "Nova",
     "kind": "stt"
+   },
+   {
+    "id": "flux-sienna-en",
+    "name": "Flux Sienna (English)",
+    "kind": "tts"
+   },
+   {
+    "id": "flux-camille-fr",
+    "name": "Flux Camille (French)",
+    "kind": "tts"
    }
   ],
   "serviceKinds": [
-   "stt"
+   "stt",
+   "tts"
   ],
+  "ttsConfig": {
+   "baseUrl": "https://api.deepgram.com/v2/speak",
+   "auraUrl": "https://api.deepgram.com/v1/speak",
+   "authType": "apikey",
+   "authHeader": "token",
+   "format": "deepgram",
+   "maxCharacters": 2000
+  },
   "sttConfig": {
    "baseUrl": "https://api.deepgram.com/v1/listen",
    "authType": "apikey",
@@ -3723,38 +3750,6 @@
   },
   "features": {
    "usage": true
-  }
- },
- {
-  "id": "gitlab",
-  "hidden": true,
-  "priority": 100,
-  "display": {
-   "name": "GitLab Duo",
-   "icon": "code",
-   "color": "#FC6D26",
-   "textIcon": "GL",
-   "website": "https://gitlab.com",
-   "notice": {
-    "signupUrl": "https://gitlab.com"
-   }
-  },
-  "category": "oauth",
-  "transport": {
-   "baseUrl": "https://gitlab.com/api/v4/chat/completions",
-   "auth": {
-    "combined": true,
-    "header": "Authorization",
-    "scheme": "bearer"
-   }
-  },
-  "oauth": {
-   "defaultBaseUrl": "https://gitlab.com",
-   "authorizeUrlPath": "/oauth/authorize",
-   "tokenUrlPath": "/oauth/token",
-   "userInfoUrlPath": "/api/v4/user",
-   "scope": "api read_user",
-   "codeChallengeMethod": "S256"
   }
  },
  {
@@ -5141,6 +5136,10 @@
    {
     "id": "k3.1-pro-highspeed",
     "name": "Kimi K3.1 Pro Highspeed (Code)"
+   },
+   {
+    "id": "k3.2-flash",
+    "name": "Kimi K3.2 Flash (Code)"
    },
    {
     "id": "kimi-for-coding",
@@ -9036,8 +9035,48 @@
     "targetFormat": "openai-responses"
    },
    {
+    "id": "muse-ember-1.1-free",
+    "name": "Muse Ember 1.1 Free",
+    "targetFormat": "openai-responses"
+   },
+   {
+    "id": "crouton-alpha-free",
+    "name": "Crouton Alpha Free",
+    "targetFormat": "openai-responses"
+   },
+   {
+    "id": "tinsel-alpha-free",
+    "name": "Tinsel Alpha Free",
+    "targetFormat": "openai-responses"
+   },
+   {
     "id": "union-alpha",
     "name": "Union Alpha Free",
+    "targetFormat": "claude"
+   },
+   {
+    "id": "minimax-m2.1-free",
+    "name": "MiniMax M2.1 Free",
+    "targetFormat": "claude"
+   },
+   {
+    "id": "minimax-m2.5-free",
+    "name": "MiniMax M2.5 Free",
+    "targetFormat": "claude"
+   },
+   {
+    "id": "minimax-m3-free",
+    "name": "MiniMax M3 Free",
+    "targetFormat": "claude"
+   },
+   {
+    "id": "qwen3.6-plus-free",
+    "name": "Qwen3.6 Plus Free",
+    "targetFormat": "claude"
+   },
+   {
+    "id": "qwen4-max-free",
+    "name": "Qwen4 Max Free",
     "targetFormat": "claude"
    },
    {
@@ -9051,10 +9090,10 @@
    "systemone"
   ],
   "systemoneConfig": {
-   "baseUrl": "https://opencode.ai/zen/v1/systemone",
+   "baseUrl": "https://opencode.ai/inference/systemone/v1/systemone",
    "headers": {
-    "x-opencode-client": "desktop",
-    "User-Agent": "opencode/1.18.31"
+    "x-opencode-client": "cli",
+    "User-Agent": "opencode/latest/2.7.0/cli"
    }
   },
   "modelsFetcher": {
@@ -10093,6 +10132,7 @@
    "textIcon": "SA",
    "website": "https://stability.ai",
    "notice": {
+    "text": "Stability AI retired its image API on December 10, 2026. Select a different image provider.",
     "apiKeyUrl": "https://platform.stability.ai/account/keys"
    }
   },
@@ -10146,6 +10186,7 @@
    "image"
   ],
   "imageConfig": {
+   "retiredMessage": "Stability AI retired its image API on December 10, 2026. Select a different image provider.",
    "baseUrl": "https://api.stability.ai/v2beta/stable-image/generate"
   }
  },
@@ -10472,6 +10513,9 @@
   "transport": {
    "baseUrl": "https://ai-gateway.vercel.sh/v1/chat/completions",
    "thinkingFormat": "openai",
+   "quirks": {
+    "reasoningAliasFields": true
+   },
    "retry": {
     "429": 2
    },
@@ -10766,22 +10810,86 @@
    {
     "id": "voyage-3-large",
     "name": "Voyage 3 Large",
-    "kind": "embedding"
+    "kind": "embedding",
+    "dimensions": 1024,
+    "outputDimensions": [
+     256,
+     512,
+     1024,
+     2048
+    ]
+   },
+   {
+    "id": "voyage-4-large",
+    "name": "Voyage 4 Large",
+    "kind": "embedding",
+    "dimensions": 1024,
+    "outputDimensions": [
+     256,
+     512,
+     1024,
+     2048
+    ]
+   },
+   {
+    "id": "voyage-4",
+    "name": "Voyage 4",
+    "kind": "embedding",
+    "dimensions": 1024,
+    "outputDimensions": [
+     256,
+     512,
+     1024,
+     2048
+    ]
+   },
+   {
+    "id": "voyage-4-lite",
+    "name": "Voyage 4 Lite",
+    "kind": "embedding",
+    "dimensions": 1024,
+    "outputDimensions": [
+     256,
+     512,
+     1024,
+     2048
+    ]
    },
    {
     "id": "voyage-3.5",
     "name": "Voyage 3.5",
-    "kind": "embedding"
+    "kind": "embedding",
+    "dimensions": 1024,
+    "outputDimensions": [
+     256,
+     512,
+     1024,
+     2048
+    ]
    },
    {
     "id": "voyage-3.5-lite",
     "name": "Voyage 3.5 Lite",
-    "kind": "embedding"
+    "kind": "embedding",
+    "dimensions": 1024,
+    "outputDimensions": [
+     256,
+     512,
+     1024,
+     2048
+    ]
    },
    {
     "id": "voyage-code-3",
     "name": "Voyage Code 3",
-    "kind": "embedding"
+    "kind": "embedding",
+    "dimensions": 1024,
+    "outputDimensions": [
+     256,
+     512,
+     1024,
+     2048
+    ]
    },
    {
     "id": "voyage-finance-2",
@@ -15402,11 +15510,11 @@
   "transport": {
    "baseUrl": "https://api.openai.com/v1/responses",
    "format": "openai-responses",
+   "thinkingFormat": "openai-responses",
    "forceStream": true,
    "headers": {
     "User-Agent": "ROrchestrator"
-   },
-   "thinkingFormat": "openai-responses"
+   }
   },
   "oauth": {
    "clientId": "dynamic_agent_client",
@@ -15465,5 +15573,37 @@
    }
   ],
   "passthroughModels": true
+ },
+ {
+  "id": "upstage",
+  "alias": "upstage",
+  "priority": 80,
+  "category": "apikey",
+  "display": {
+   "name": "Upstage",
+   "icon": "wb_sunny",
+   "color": "#5941E5",
+   "textIcon": "UP",
+   "website": "https://www.upstage.ai",
+   "notice": {
+    "apiKeyUrl": "https://console.upstage.ai/api-keys"
+   }
+  },
+  "transport": {
+   "baseUrl": "https://api.upstage.ai/v1/chat/completions",
+   "quirks": {
+    "dropClientMetadata": true
+   }
+  },
+  "models": [
+   {
+    "id": "solar-mini-4-5",
+    "name": "Solar Mini 4.5"
+   },
+   {
+    "id": "solar-pro-4",
+    "name": "Solar Pro 4"
+   }
+  ]
  }
 ]
