@@ -556,6 +556,14 @@
    "contextWindow": 1048576,
    "maxOutput": 131072
   },
+  "k3.2-flash": {
+   "vision": true,
+   "videoInput": true,
+   "reasoning": true,
+   "thinkingFormat": "kimi",
+   "thinkingCanDisable": false,
+   "contextWindow": 1048576
+  },
   "kimi-for-coding": {
    "vision": true,
    "videoInput": true,
@@ -1151,6 +1159,14 @@
    }
   },
   "alims-intl": {
+   "qwen4-35b-a3b": {
+    "vision": true,
+    "videoInput": true,
+    "reasoning": true,
+    "thinkingFormat": "qwen",
+    "contextWindow": 1000000,
+    "maxOutput": 262144
+   },
    "qwen4-max": {
     "vision": true,
     "videoInput": true,
@@ -1231,6 +1247,42 @@
     "thinkingFormat": "openai",
     "contextWindow": 1048576,
     "maxOutput": 1048576
+   }
+  },
+  "upstage": {
+   "solar-mini-4-5": {
+    "tools": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": true,
+    "thinkingLevels": [
+     "none",
+     "minimal",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "contextWindow": 524288,
+    "maxOutput": 131072
+   },
+   "solar-pro-4": {
+    "tools": true,
+    "reasoning": true,
+    "thinkingFormat": "openai",
+    "thinkingCanDisable": true,
+    "thinkingLevels": [
+     "none",
+     "minimal",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "contextWindow": 524288,
+    "maxOutput": 131072
    }
   },
   "cerebras": {
@@ -2377,64 +2429,6 @@
     "maxOutput": 128000
    }
   },
-  "devin-cli": {
-   "gpt-5.4-high": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.4-medium": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.4-low": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-xhigh": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-high": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-medium": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-low": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   }
-  },
   "codebuddy-cn": {
    "hy4std": {
     "tools": true,
@@ -3262,6 +3256,14 @@
    }
   },
   "alitp-intl": {
+   "qwen4-35b-a3b": {
+    "vision": true,
+    "videoInput": true,
+    "reasoning": true,
+    "thinkingFormat": "qwen",
+    "contextWindow": 1000000,
+    "maxOutput": 262144
+   },
    "qwen4-max": {
     "vision": true,
     "videoInput": true,
@@ -3316,6 +3318,14 @@
    }
   },
   "qwencloud": {
+   "qwen4-35b-a3b": {
+    "vision": true,
+    "videoInput": true,
+    "reasoning": true,
+    "thinkingFormat": "qwen",
+    "contextWindow": 1000000,
+    "maxOutput": 262144
+   },
    "qwen4-max": {
     "vision": true,
     "videoInput": true,
@@ -4351,122 +4361,6 @@
     "maxOutput": 128000
    }
   },
-  "dv": {
-   "gpt-5.4-high": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.4-medium": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.4-low": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-xhigh": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-high": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-medium": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-low": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   }
-  },
-  "devin": {
-   "gpt-5.4-high": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.4-medium": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.4-low": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-xhigh": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-high": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-medium": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   },
-   "gpt-5.5-low": {
-    "vision": true,
-    "reasoning": true,
-    "search": true,
-    "thinkingFormat": "openai",
-    "contextWindow": 200000,
-    "maxOutput": 128000
-   }
-  },
   "minimax-cn": {
    "MiniMax-M4": {
     "vision": true,
@@ -4758,6 +4652,15 @@
    "caps": {
     "vision": true,
     "imageOutput": true,
+    "contextWindow": 1048576
+   }
+  },
+  {
+   "pattern": "*gemini*nano-banana*",
+   "caps": {
+    "vision": true,
+    "imageOutput": true,
+    "search": true,
     "contextWindow": 1048576
    }
   },
